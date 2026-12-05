@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Preto",
+  "autor": "Roquetify",
+  "descricao": "Preto puro, para tela OLED.",
+  "aparencia": {
+    "theme": "black",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

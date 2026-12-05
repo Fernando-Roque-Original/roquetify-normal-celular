@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Hazy",
+  "autor": "Spicetify (MIT)",
+  "descricao": "Portado do Spicetify. Tema CLARO: fundo #e8ecf2 e superficies brancas.",
+  "aparencia": {
+    "theme": "hazy",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "light",
+    "green"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Galaxy",
+  "autor": "Spicetify (MIT)",
+  "descricao": "Portado do Spicetify. Roxo profundo, com brilho de nebulosa.",
+  "aparencia": {
+    "theme": "galaxy",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

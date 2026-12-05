@@ -1,0 +1,22 @@
+# Build outputs and signing keystores (never commit)
+app-android/build/
+app-android/assets/
+*.apk
+*.idsig
+*.dex
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Dependencies and OS/IDE noise
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

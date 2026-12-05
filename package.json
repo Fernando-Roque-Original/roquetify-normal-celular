@@ -1,0 +1,97 @@
+{
+  "name": "roquetify",
+  "version": "5.1.0",
+  "description": "Player desktop independente para música pública e biblioteca pessoal.",
+  "author": "Roquetify",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "desktop": "electron .",
+    "dist:win": "electron-builder --win portable zip",
+    "dev:mobile": "set HOST=0.0.0.0&& node server.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "electron": "44.9.1",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.roquetify.desktop",
+    "productName": "Roquetify",
+    "asar": true,
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
+    ],
+    "directories": {
+      "output": "dist-windows"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "icons/**/*",
+      "presets/**/*",
+      "index.html",
+      "styles.css",
+      "mobile.css",
+      "server.mjs",
+      "manifest.webmanifest",
+      "sw.js",
+      "package.json",
+      "bin/**/*"
+    ],
+    "asarUnpack": [
+      "bin/**/*"
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "zip"
+      ],
+      "icon": "icons/roquetify-512.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Roquetify"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "icon": "icons/roquetify-512.png",
+      "category": "AudioVideo",
+      "synopsis": "Musica publica, do seu jeito",
+      "description": "Roquetify - player de musica publica e independente",
+      "maintainer": "Roquetify",
+      "desktop": {
+        "entry": {
+          "Name": "Roquetify",
+          "Comment": "Musica publica, do seu jeito",
+          "Categories": "AudioVideo;Audio;Player;"
+        }
+      }
+    }
+  },
+  "pkg": {
+    "assets": [
+      "index.html",
+      "styles.css",
+      "sw.js",
+      "manifest.webmanifest",
+      "icons/**/*",
+      "src/**/*.mjs",
+      "src/**/*.css"
+    ],
+    "targets": [
+      "node24-linux-arm64"
+    ],
+    "outputPath": "dist-android"
+  }
+}

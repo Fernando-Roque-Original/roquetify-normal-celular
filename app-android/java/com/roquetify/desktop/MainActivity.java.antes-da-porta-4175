@@ -1,0 +1,232 @@
+package com.roquetify.desktop;
+
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * ===========================================================================
+ * O ROQUETIFY NO ANDROID — um WebView que fala com o servidor do PC
+ * ===========================================================================
+ *
+ * ***O que este Activity faz:*** *pergunta o endereço do PC uma vez, guarda-o,
+ * e carrega o app dentro de um WebView.*
+ *
+ * ***Porque o endereço não vem fixo:*** *o IP do PC muda com a rede.* *Um valor
+ * fixo no código seria um APK que funciona no dia em que foi compilado e falha
+ * no dia seguinte — *e o utilizador não teria como saber porquê.*
+ *
+ * ---------------------------------------------------------------------------
+ * AS TRÊS DECISÕES QUE ESTE FICHEIRO TOMA
+ * ---------------------------------------------------------------------------
+ *
+ * 1. **`setDomStorageEnabled(true)` e `setJavaScriptEnabled(true)`**
+ *    *O Roquetify guarda preferências em `localStorage` — *sem o DOM storage o
+ *    tema, o destaque e a «busca expandida» perdiam-se a cada arranque.*
+ *
+ * 2. **`setMediaPlaybackRequiresUserGesture(false)`**
+ *    *Sem isto, o `<audio>` do app só tocava **depois** de um toque no ecrã.*
+ *    *O app já só toca depois de um toque no «Ouvir» — *logo esta opção não
+ *    cria autoplay indesejado, e evita que o primeiro play falhe.*
+ *
+ * 3. **`onReceivedError` volta ao ecrã de ajuda**
+ *    *Se o `server.mjs` não estiver a correr, o utilizador tem de **ver isso**,
+ *    e não uma página em branco.* *É o estado mais provável de falhar.*
+ * ===========================================================================
+ */
+public class MainActivity extends Activity {
+
+    private static final String CHAVE = "roquetify:endereco";
+    // ***O valor por omissao e o `127.0.0.1`, e nao o IP do PC.***
+    // *Com `adb reverse tcp:4173 tcp:4173`, o celular ve o PC em `localhost`
+    // — e isso vale tanto no emulador como num telefone ligado por USB, sem
+    // depender da rede. Um IP fixo (`192.168.x.y`) so funciona naquela
+    // rede e naquele dia.*
+    private static final String PADRAO = "http://127.0.0.1:4173";
+
+    private SharedPreferences guardado;
+    private WebView vista;
+
+    @Override
+    protected void onCreate(Bundle estado) {
+        super.onCreate(estado);
+        guardado = getSharedPreferences("roquetify", MODE_PRIVATE);
+
+        vista = new WebView(this);
+        WebSettings s = vista.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setUserAgentString(s.getUserAgentString() + " RoquetifyAndroid/5.1.0");
+
+        // ***ECRA CHEIO IMERSIVO***  ·  o operador escolheu esta via.
+        //
+        // *MEDIDO no emulador, duas vezes:* o campo de busca do app ficava a
+        // `y~60`, **atras** do relogio e da bateria do Android, e nenhum
+        // toque lhe chegava.
+        //
+        // *Tentei primeiro `setFitsSystemWindows(true)` e **nao resolveu**:
+        // funciona num `LinearLayout` (o ecra de ajuda corrigiu-se), mas num
+        // `WebView` o conteudo HTML continua a ocupar o ecra inteiro.*
+        //
+        // ***A via certa e' nao ter barra para respeitar:*** *o app passa a
+        // ocupar o ecra todo, e a barra do Android aparece **meio
+        // transparente** se o utilizador deslizar do topo — *e some sozinha
+        // ao fim de segundos.* *E' o comportamento do Spotify.*
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+          | View.SYSTEM_UI_FLAG_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        vista.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+                // ***Tudo o que o app escrever na consola aparece no `logcat`.***
+                // *Sem isto, um erro de JS deixa o ecrã preto e nao ha' pista nenhuma.*
+                android.util.Log.i("RoquetifyJS", m.message() + "  (" + m.sourceId() + ":" + m.lineNumber() + ")");
+                return true;
+            }
+        });
+        vista.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView v, String url, Bitmap icone) {
+                // *nada: o carregamento é rápido na rede local*
+            }
+
+            @Override
+            public void onReceivedError(WebView v, int codigo, String descricao, String url) {
+                // ***O caso que interessa: o `server.mjs` não está a correr.***
+                // *Uma página em branco não diz nada; este ecrã diz o que fazer.*
+                if (url != null && url.startsWith("http")) mostrarAjuda("Não consegui falar com o servidor.\n" + descricao);
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                // ***Mede-se: o HTML chegou.*** *O que vem depois (o `app.js`, os 63
+                // modulos) pode falhar — *e o `logcat` diz qual.*
+                android.util.Log.i("Roquetify", "PAGINA CARREGADA: " + url);
+                // *E injeta-se um espião: *se o `#app` ficar vazio, o JS não correu.*
+                v.evaluateJavascript(
+                    "(function(){var a=document.getElementById('app');" +
+                    "return JSON.stringify({temApp:!!a, filhos:a?a.children.length:-1," +
+                    "vista:(document.querySelector('.route-view:not([hidden])')||{}).id||null," +
+                    "erros:(window.__erros||[]).slice(0,3)});})()",
+                    valor -> android.util.Log.i("Roquetify", "ESTADO DO DOM: " + valor));
+            }
+        });
+
+        String endereco = guardado.getString(CHAVE, null);
+        if (endereco == null) mostrarAjuda(null);
+        else carregar(endereco);
+    }
+
+    /** *Carrega o app e fica com ele no ecrã.* */
+    private void carregar(String endereco) {
+        setContentView(vista);
+        vista.loadUrl(endereco);
+    }
+
+    /**
+     * *O ecrã de ajuda — *e é também o ecrã de configuração do endereço.*
+     *
+     * *Mostra-se:*
+     *   - na primeira abertura (*não há endereço guardado*)
+     *   - quando o servidor não responde
+     *   - e sempre que o utilizador carrega em «Mudar endereço»
+     */
+    private void mostrarAjuda(String erro) {
+        LinearLayout caixa = new LinearLayout(this);
+        caixa.setOrientation(LinearLayout.VERTICAL);
+        caixa.setPadding(48, 96, 48, 48);
+        caixa.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView titulo = new TextView(this);
+        titulo.setText("Roquetify");
+        titulo.setTextSize(28);
+        titulo.setGravity(Gravity.CENTER);
+        caixa.addView(titulo);
+
+        TextView explicacao = new TextView(this);
+        explicacao.setText(
+            (erro == null ? "" : erro + "\n\n") +
+            "O app no celular fala com o servidor que corre no seu computador.\n\n" +
+            "No PC, abra a pasta do app e execute:\n\n" +
+            "    node server.mjs\n\n" +
+            "Depois escreva aqui o endereço que aparecer — normalmente\n" +
+            "    http://<ip-do-pc>:4173\n\n" +
+            "O celular tem de estar na MESMA rede Wi-Fi do PC.");
+        explicacao.setTextSize(15);
+        explicacao.setPadding(0, 32, 0, 24);
+        caixa.addView(explicacao);
+
+        EditText campo = new EditText(this);
+        campo.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        campo.setHint(PADRAO);
+        String actual = guardado.getString(CHAVE, null);
+        campo.setText(actual == null ? PADRAO : actual);
+        caixa.addView(campo, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button botao = new Button(this);
+        botao.setText("Ligar");
+        botao.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String texto = campo.getText().toString().trim();
+                if (texto.isEmpty()) { Toast.makeText(MainActivity.this, "Escreva o endereço do PC.", Toast.LENGTH_SHORT).show(); return; }
+                // *Aceita «192.168.1.8:4173» sem o esquema — *e o teclado do
+                // celular não tem a barra inclinada fácil de encontrar.*
+                if (!texto.startsWith("http://") && !texto.startsWith("https://")) texto = "http://" + texto;
+                guardado.edit().putString(CHAVE, texto).apply();
+                carregar(texto);
+            }
+        });
+        caixa.addView(botao, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(caixa);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focada) {
+        super.onWindowFocusChanged(focada);
+        // *O `IMMERSIVE_STICKY` perde-se quando a janela sai e volta
+        // (teclado, notificacao, mudanca de app). Reaplica-se aqui — *e'
+        // o que a documentacao do Android manda.*
+        if (focada) getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+          | View.SYSTEM_UI_FLAG_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // *O «voltar» do Android anda para trás **dentro do app**, e só sai
+        // quando não há mais histórico — *que é o que o utilizador espera.*
+        if (vista != null && vista.canGoBack()) vista.goBack();
+        else super.onBackPressed();
+    }
+}

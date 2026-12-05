@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Painel suave",
+  "autor": "Roquetify",
+  "descricao": "Cinza-azulado claro, para sessões longas.",
+  "aparencia": {
+    "theme": "soft",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

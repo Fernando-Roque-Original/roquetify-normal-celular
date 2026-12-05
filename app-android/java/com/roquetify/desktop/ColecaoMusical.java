@@ -1,0 +1,463 @@
+package com.roquetify.desktop;
+
+// ===========================================================================
+// /api/music-collection — A PAGINA DE ALBUM, ARTISTA E PLAYLIST
+// ===========================================================================
+//
+// ***A auditoria encontrou esta rota em falta (501) e o impacto e' grande:***
+//
+//     app.js L6371  async function renderCollection(route) {
+//     app.js L6378    sourceStatus.textContent = "Carregando colecao publica…";
+//     app.js L6380    const response = await fetch(`/api/music-collection?type=…&id=…`);
+//     app.js L6385    if (!response.ok) throw new Error(data.error ?? "Colecao indisponivel");
+//
+// *Ou seja: **tocar num album ou num artista da' erro**.*
+//
+// ---------------------------------------------------------------------------
+// O CONTRATO (lido do `server.mjs` L3462)
+// ---------------------------------------------------------------------------
+//     GET /api/music-collection?type=artists|albums|playlists&id=deezer:123
+//
+//     -> { collection: {...}, tracks: [...], related?: [...], provider: "Deezer" }
+//
+// *O `type` decide o caminho; o `id` traz o prefixo do provedor.*
+//
+// ---------------------------------------------------------------------------
+// O QUE O DEEZER DEVOLVE (medido em `server.mjs` L974)
+// ---------------------------------------------------------------------------
+//     artistas : artist/ID  +  artist/ID/top?limit=50  +  artist/ID/related?limit=8
+//     albuns   : album/ID      -> `.tracks.data[]`
+//     playlists: playlist/ID   -> `.tracks.data[]`
+//
+// ---------------------------------------------------------------------------
+// OS MAPEADORES (copiados de `src/providers.js` L667-L790)
+// ---------------------------------------------------------------------------
+//   *mapDeezerTrack*
+//     id -> "deezer:<id>", type "tracks", name, creator,
+//     tags [album.title, "Explicita"], tone "#a238ff",
+//     artworkUrl (maior capa), streamUrl "resolve:<isrc|id>",
+//     previewUrl, externalUrl, durationSeconds, popularity,
+//     source "deezer", sourceLabel "Deezer · resolver ao tocar"
+//
+//   *mapDeezerArtist* -> id "deezer:artist:<id>", type "artists", ...
+//   *mapDeezerAlbum*  -> id "deezer:album:<id>",  type "albums", ...
+//   *mapDeezerPlaylist* -> id "deezer:playlist:<id>", type "playlists", ...
+// ===========================================================================
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class ColecaoMusical {
+
+    private static final String UA = "Roquetify/5.1.0 (Android)";
+
+    /**
+     * *Monta a resposta JSON de uma colecao do Deezer.*
+     *
+     * @param tipo  `artists`, `albums` ou `playlists`
+     * @param idPuro *o id **sem** o prefixo `deezer:`*
+     * @return o JSON, ou `null` se falhou
+     */
+    public static String doDeezer(String tipo, String idPuro) {
+        if (idPuro == null || !idPuro.matches("\\d+")) return null;
+        if (!tipo.equals("artists") && !tipo.equals("albums") && !tipo.equals("playlists")) {
+            return null;
+        }
+
+        if (tipo.equals("artists")) {
+            String artista = pedir("https://api.deezer.com/artist/" + idPuro);
+            if (artista == null || artista.contains("\"error\"")) return null;
+            String topo = pedir("https://api.deezer.com/artist/" + idPuro + "/top?limit=50");
+            String relacionados = pedir("https://api.deezer.com/artist/" + idPuro + "/related?limit=8");
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"provider\":\"Deezer\",\"collection\":")
+                    .append(artista(artista))
+                    .append(",\"tracks\":").append(listaDeFaixas(topo));
+            if (relacionados != null) {
+                sb.append(",\"related\":").append(listaDeArtistas(relacionados));
+            }
+            sb.append('}');
+            return sb.toString();
+        }
+
+        String entidade = pedir("https://api.deezer.com/"
+                + (tipo.equals("albums") ? "album/" : "playlist/") + idPuro);
+        if (entidade == null || entidade.contains("\"error\"")) return null;
+
+        String colecao = tipo.equals("albums") ? album(entidade) : playlist(entidade);
+        return "{\"provider\":\"Deezer\",\"collection\":" + colecao
+                + ",\"tracks\":" + listaDeFaixas(entidade) + "}";
+    }
+
+    // -----------------------------------------------------------------------
+    // as listas
+    // -----------------------------------------------------------------------
+
+    /** *Le' `{"data":[…],…}` e mapeia cada elemento como faixa.* */
+    private static String listaDeFaixas(String json) {
+        if (json == null) return "[]";
+        String dados = blocoDeDados(json);
+        StringBuilder sb = new StringBuilder("[");
+        int n = 0;
+        for (String obj : objectosDe(dados)) {
+            String t = faixa(obj);
+            if (t == null) continue;
+            if (n++ > 0) sb.append(',');
+            sb.append(t);
+        }
+        return sb.append(']').toString();
+    }
+
+    /** *Le' `{"data":[…],…}` e mapeia cada elemento como artista.* */
+    private static String listaDeArtistas(String json) {
+        if (json == null) return "[]";
+        String dados = blocoDeDados(json);
+        StringBuilder sb = new StringBuilder("[");
+        int n = 0;
+        for (String obj : objectosDe(dados)) {
+            String a = artista(obj);
+            if (a == null) continue;
+            if (n++ >= 8) break;
+            if (n > 1) sb.append(',');
+            sb.append(a);
+        }
+        return sb.append(']').toString();
+    }
+
+    // -----------------------------------------------------------------------
+    // os mapeadores — `src/providers.js` L667-L790
+    // -----------------------------------------------------------------------
+
+    private static String faixa(String o) {
+        String id = texto(o, "id");
+        String nome = texto(o, "title");
+        String criador = textoAninhado(o, "artist", "name");
+        if (id == null || !id.matches("\\d+")) return null;
+        if (nome == null || nome.isEmpty()) return null;
+        if (criador == null || criador.isEmpty()) return null;
+
+        String previa = campoString(o, "preview");
+        String isrc = texto(o, "isrc");
+        String artistaId = textoAninhadoNum(o, "artist", "id");
+        String albumTitulo = textoAninhado(o, "album", "title");
+        String capa = maiorCapa(o);
+        String link = campoString(o, "link");
+        int dur = (int) numero(o, "duration");
+        int rank = (int) numero(o, "rank");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"id\":\"deezer:").append(id).append('"')
+                .append(",\"remoteId\":\"deezer:").append(id).append('"');
+        if (artistaId != null && artistaId.matches("\\d+")) {
+            sb.append(",\"artistRemoteId\":\"deezer:").append(artistaId).append('"');
+        }
+        sb.append(",\"type\":\"tracks\"")
+                .append(",\"name\":\"").append(esc(nome)).append('"')
+                .append(",\"creator\":\"").append(esc(criador)).append('"')
+                .append(",\"tags\":[")
+                .append(albumTitulo != null && !albumTitulo.isEmpty()
+                        ? "\"" + esc(albumTitulo) + "\"" : "")
+                .append("]")
+                .append(",\"tone\":\"#a238ff\"")
+                .append(",\"artworkUrl\":\"").append(esc(capa)).append('"')
+                .append(",\"streamUrl\":\"resolve:")
+                .append(esc(isrc != null && !isrc.isEmpty() ? isrc : id)).append('"');
+        if (previa != null && previa.startsWith("https://")) {
+            sb.append(",\"previewUrl\":\"").append(esc(previa)).append('"');
+        }
+        sb.append(",\"externalUrl\":\"")
+                .append(esc(link != null ? link : "https://www.deezer.com/track/" + id)).append('"')
+                .append(",\"durationSeconds\":").append(dur)
+                .append(",\"source\":\"deezer\"")
+                .append(",\"sourceLabel\":\"Deezer · resolver ao tocar\"")
+                .append(",\"popularity\":").append(rank);
+        if (isrc != null && !isrc.isEmpty()) {
+            sb.append(",\"isrc\":\"").append(esc(isrc)).append('"');
+        }
+        return sb.append('}').toString();
+    }
+
+    private static String artista(String o) {
+        String id = texto(o, "id");
+        String nome = texto(o, "name");
+        if (id == null || !id.matches("\\d+")) return null;
+        if (nome == null || nome.isEmpty()) return null;
+        int fas = (int) numero(o, "nb_fan");
+        String capa = campoString(o, "picture_medium");
+        if (capa == null) capa = campoString(o, "picture");
+        return "{\"id\":\"deezer:artist:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
+                + ",\"type\":\"artists\",\"name\":\"" + esc(nome) + "\""
+                + ",\"creator\":\"" + (fas > 0 ? esc(String.format("%,d", fas) + " seguidores") : "Deezer") + "\""
+                + ",\"tags\":[\"Deezer\"],\"tone\":\"#a238ff\""
+                + ",\"artworkUrl\":\"" + esc(capa == null ? "" : capa) + "\""
+                + ",\"externalUrl\":\"https://www.deezer.com/artist/" + id + "\""
+                + ",\"source\":\"deezer\",\"sourceLabel\":\"Deezer\""
+                + ",\"popularity\":" + fas + "}";
+    }
+
+    private static String album(String o) {
+        String id = texto(o, "id");
+        String nome = texto(o, "title");
+        String criador = textoAninhado(o, "artist", "name");
+        if (id == null || !id.matches("\\d+")) return null;
+        if (nome == null || nome.isEmpty()) return null;
+        if (criador == null || criador.isEmpty()) return null;
+        String data = campoString(o, "release_date");
+        String link = campoString(o, "link");
+        return "{\"id\":\"deezer:album:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
+                + ",\"type\":\"albums\",\"name\":\"" + esc(nome) + "\""
+                + ",\"creator\":\"" + esc(criador) + "\""
+                + ",\"tags\":[" + (data != null ? "\"" + esc(data) + "\"" : "") + "]"
+                + ",\"tone\":\"#a238ff\""
+                + ",\"artworkUrl\":\"" + esc(maiorCapa(o)) + "\""
+                + ",\"externalUrl\":\"" + esc(link != null ? link : "https://www.deezer.com/album/" + id) + "\""
+                + ",\"durationSeconds\":0"
+                + ",\"source\":\"deezer\",\"sourceLabel\":\"Deezer\"}";
+    }
+
+    private static String playlist(String o) {
+        String id = texto(o, "id");
+        String nome = texto(o, "title");
+        if (id == null || !id.matches("\\d+")) return null;
+        if (nome == null || nome.isEmpty()) return null;
+        String criador = textoAninhado(o, "user", "name");
+        if (criador == null || criador.isEmpty()) criador = "Deezer";
+        String link = campoString(o, "link");
+        String capa = campoString(o, "picture_medium");
+        if (capa == null) capa = campoString(o, "picture");
+        int dur = (int) numero(o, "duration");
+        int nFaixas = (int) numero(o, "nb_tracks");
+        return "{\"id\":\"deezer:playlist:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
+                + ",\"type\":\"playlists\",\"name\":\"" + esc(nome) + "\""
+                + ",\"creator\":\"" + esc(criador) + "\""
+                + ",\"tags\":[],\"tone\":\"#a238ff\""
+                + ",\"artworkUrl\":\"" + esc(capa == null ? "" : capa) + "\""
+                + ",\"externalUrl\":\"" + esc(link != null ? link : "https://www.deezer.com/playlist/" + id) + "\""
+                + ",\"durationSeconds\":" + dur + ",\"trackCount\":" + nFaixas
+                + ",\"source\":\"deezer\",\"sourceLabel\":\"Deezer\"}";
+    }
+
+    /** *A maior capa disponivel do album (`cover_xl` > `cover_big` > ...).* */
+    private static String maiorCapa(String o) {
+        int iAlbum = o.indexOf("\"album\":");
+        String alvo = o;
+        if (iAlbum >= 0) {
+            int fim = o.indexOf("\"artist\":", iAlbum);
+            alvo = fim > iAlbum ? o.substring(iAlbum, fim) : o.substring(iAlbum);
+        }
+        for (String campo : new String[]{"cover_xl", "cover_big", "cover_medium", "cover", "picture_xl", "picture_big", "picture_medium", "picture"}) {
+            String v = campoString(alvo, campo);
+            if (v != null && v.startsWith("http")) return v;
+        }
+        return "";
+    }
+
+    // -----------------------------------------------------------------------
+    // leitura de JSON
+    // -----------------------------------------------------------------------
+
+    /**
+     * O conteudo do array `"tracks":{"data":[ … ]}` — equilibrando os `[]`.
+     *
+     * MEDIDO (a causa de o ALBUM sair com 0 faixas):
+     *
+     *     o primeiro `"data"` do JSON em cru esta' na posicao **854**, e e'
+     *     o dos GENEROS:
+     *
+     *         "genres":{"data":[{"id":106,"name":"Electro", …}]}
+     *
+     *     O `tracks.data` (14 faixas) vem muito depois.
+     *
+     *     A versao anterior procurava o PRIMEIRO `"data"` — e por isso
+     *     o album, o artista e a playlist passavam a ler a lista errada
+     *     (o artista e a playlist davam 50 porque os seus `data` sao o
+     *     primeiro — mas o album dava **0**).
+     *
+     * Cura: ancorar no `"tracks"` e so' depois procurar o `"data"` dele.
+     */
+    private static String blocoDeDados(String json) {
+        int i = json.indexOf("\"tracks\":");
+        if (i < 0) i = 0;   // sem `tracks` -> procura o primeiro `data`
+        int d = json.indexOf("\"data\":", i);
+        if (d < 0) d = json.indexOf("\"data\":");
+        if (d < 0) return "";
+        int abre = json.indexOf('[', d);
+        if (abre < 0) return "";
+        int nivel = 0;
+        for (int k = abre; k < json.length(); k++) {
+            char c = json.charAt(k);
+            if (c == '[') nivel++;
+            else if (c == ']') {
+                nivel--;
+                if (nivel == 0) return json.substring(abre, k + 1);
+            }
+        }
+        return "";
+    }
+
+    /** *Parte um array JSON nos seus objectos de topo.* */
+    private static java.util.List<String> objectosDe(String array) {
+        java.util.List<String> r = new java.util.ArrayList<>();
+        int nivel = 0, ini = -1;
+        for (int k = 0; k < array.length(); k++) {
+            char c = array.charAt(k);
+            if (c == '{') {
+                if (nivel == 0) ini = k;
+                nivel++;
+            } else if (c == '}') {
+                nivel--;
+                if (nivel == 0 && ini >= 0) {
+                    r.add(array.substring(ini, k + 1));
+                    ini = -1;
+                }
+            }
+        }
+        return r;
+    }
+
+    /**
+     * Le um campo que pode ser STRING OU NUMERO.
+     *
+     * MEDIDO (a causa de a colecao sair vazia):
+     *     o Deezer manda o `id` SEM ASPAS:
+     *
+     *         {"id":302127,"title":"Discovery", ... "artist":{"id":27, ...}}
+     *
+     *     O `campoString` procura `"id":"..."` e NAO ENCONTRA NADA — logo
+     *     todos os mapeadores devolviam `null` e a resposta era
+     *
+     *         {"provider":"Deezer","collection":null,"tracks":[]}
+     *
+     *     (O mesmo defeito da `duration` no importador do Spotify.)
+     */
+    private static String texto(String o, String campo) {
+        String v = campoString(o, campo);
+        if (v != null) return v;
+        Matcher m = Pattern.compile("\"" + Pattern.quote(campo) + "\"\\s*:\\s*(-?\\d+)")
+                .matcher(o);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** *`"campo":"valor"` (so' valores string).* */
+    private static String campoString(String o, String campo) {
+        Matcher m = Pattern.compile("\"" + Pattern.quote(campo) + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+                .matcher(o);
+        if (!m.find()) return null;
+        return desescapar(m.group(1));
+    }
+
+    /** *`"pai":{"…","campo":"valor"}` — *procura o campo dentro do objecto pai.* */
+    private static String textoAninhado(String o, String pai, String campo) {
+        int i = o.indexOf("\"" + pai + "\":");
+        if (i < 0) return null;
+        int p = o.indexOf('{', i);
+        if (p < 0) return null;
+        int nivel = 0, fim = -1;
+        for (int k = p; k < o.length(); k++) {
+            char c = o.charAt(k);
+            if (c == '{') nivel++;
+            else if (c == '}') {
+                nivel--;
+                if (nivel == 0) { fim = k; break; }
+            }
+        }
+        if (fim < 0) return null;
+        return texto(o.substring(p, fim), campo);
+    }
+
+    private static String textoAninhadoNum(String o, String pai, String campo) {
+        String v = textoAninhado(o, pai, campo);
+        if (v != null) return v;
+        // *o `id` do artista pode vir como NUMERO*
+        int i = o.indexOf("\"" + pai + "\":");
+        if (i < 0) return null;
+        int p = o.indexOf('{', i);
+        if (p < 0) return null;
+        Matcher m = Pattern.compile("\"" + Pattern.quote(campo) + "\"\\s*:\\s*(\\d+)")
+                .matcher(o.substring(p, Math.min(o.length(), p + 400)));
+        return m.find() ? m.group(1) : null;
+    }
+
+    private static long numero(String o, String campo) {
+        Matcher m = Pattern.compile("\"" + Pattern.quote(campo) + "\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)")
+                .matcher(o);
+        if (!m.find()) return 0;
+        try { return Math.round(Double.parseDouble(m.group(1))); } catch (Throwable t) { return 0; }
+    }
+
+    private static String desescapar(String s) {
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '\\' || i + 1 >= s.length()) { b.append(c); continue; }
+            char p = s.charAt(++i);
+            switch (p) {
+                case 'n': b.append('\n'); break;
+                case 't': b.append('\t'); break;
+                case 'r': b.append('\r'); break;
+                case '"': b.append('"'); break;
+                case '\\': b.append('\\'); break;
+                case '/': b.append('/'); break;
+                case 'u':
+                    if (i + 4 < s.length()) {
+                        try {
+                            b.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } catch (NumberFormatException e) { b.append(p); }
+                    } else b.append(p);
+                    break;
+                default: b.append(p);
+            }
+        }
+        return b.toString().replace('\u00a0', ' ');
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    private static String pedir(String url) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(12000);
+            c.setReadTimeout(15000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", UA);
+            if (c.getResponseCode() != 200) return null;
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+                return new String(b.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "colecao pedir falhou: " + t);
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+}

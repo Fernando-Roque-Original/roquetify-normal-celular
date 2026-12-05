@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Retroblur",
+  "autor": "Spicetify (MIT)",
+  "descricao": "Portado do Spicetify. Marrom quente, com sabor de madeira e valvula.",
+  "aparencia": {
+    "theme": "retroblur",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

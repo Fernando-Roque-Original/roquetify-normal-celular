@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Roquetify</title>
+  <rect width="512" height="512" rx="76" fill="#000"/>
+  <g fill="#fff">
+    <rect x="94" y="224" width="44" height="96"/>
+    <rect x="156" y="156" width="44" height="232"/>
+    <rect x="218" y="96" width="44" height="352"/>
+    <rect x="280" y="184" width="44" height="176"/>
+    <rect x="342" y="238" width="44" height="68"/>
+  </g>
+</svg>

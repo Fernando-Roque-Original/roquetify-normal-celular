@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Fluent",
+  "autor": "Spicetify (MIT)",
+  "descricao": "Portado do Spicetify. Cinza neutro, ao estilo do Fluent Design.",
+  "aparencia": {
+    "theme": "fluent",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

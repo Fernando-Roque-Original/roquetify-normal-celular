@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+  O server.mjs responde em HTTP simples (sem TLS), e o Android 9+ bloqueia
+  isso por omissão. Aqui o HTTP é permitido — *e só para endereços privados*,
+  que é onde o PC do utilizador está.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

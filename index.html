@@ -1,0 +1,2564 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      =========================================================================
+      A CSP — o que ela cobre e o que ela deliberadamente nao cobre
+      =========================================================================
+      O cofre registrava "CSP no Electron" como pendencia. Esta e a politica, e
+      ela e UMA SO para os dois alvos: navegador e Electron.
+
+      POR QUE `'unsafe-inline'` EM `style-src`: o app escreve estilo inline em
+      pontos legitimos (`element.style.background` no toast, as `--var` do
+      tema, larguras medidas em runtime). Tirar isso exigiria migrar cada um
+      para classe, e o ganho seria contra injecao de ESTILO — que nao executa
+      codigo.
+
+      O QUE **NAO** TEM `'unsafe-inline'` E O `script-src`. Isto e o que
+      importa: sem ele, um `<script>` injetado nao roda. O app ja tem tres
+      camadas contra injecao de HTML (allowlist, blocklist e o middleware de
+      origem) — a CSP e a quarta, e a unica que o NAVEGADOR aplica sozinho.
+
+      `connect-src *` E AMPLO DE PROPOSITO: o app fala com oito fontes de
+      musica mais APIs de letras, e a lista muda quando uma fonte entra ou sai.
+      Fechar demais aqui quebraria a busca sem aviso, e o risco que a CSP cobre
+      e EXECUCAO, nao conexao.
+
+      `frame-ancestors` NAO ESTA AQUI — e o navegador avisa por que: a diretiva
+      e **ignorada quando vem por `<meta>`**. Ela so vale por cabecalho HTTP, e
+      por isso e enviada pelo `server.mjs`. Deixa-la aqui seria uma linha que
+      nao protege nada e faz o console acusar.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src *; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#080808" />
+    <meta name="description" content="Roquetify: player independente para música pública e biblioteca pessoal." />
+    <!-- ===================================================================
+         O `#116` — *o `[U+FFFD?]` no titulo, em vez de um travessao*
+
+         ***O que estava escrito:*** *`Roquetify —**[U+FFFD?]** música pública`*
+         ***MEDIDO em 23/10/2026:*** *o `document.title` no ecra dizia*
+         *`Biblioteca —[U+FFFD?] Roquetify`.*
+
+         > ### ***"E o certo e `Roquetify — música pública, do seu jeito`:
+         > ### *o travessao com ESPACO dos dois lados, *e sem o `[U+FFFD?]`."***
+
+         ***E o `[U+FFFD?]` e um `"` que virou aspas curvas** — *e ao lado do `—` fica
+         `—[U+FFFD?]`, *que parece um caracter a mais e nao um separador.*
+
+         ***Isto e o primeiro texto que o operador ve** — *está na barra da
+         janela — *e e o que ele descreveu como «textos do app desalinhados».*
+         =================================================================== -->
+    <title>Roquetify — música pública, do seu jeito</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icons/roquetify.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icons/roquetify-180.png" />
+  <script src="./src/theme-bootstrap.js?v=75"></script>
+  <link rel="stylesheet" href="./styles.css?v=275" />
+  <link rel="stylesheet" href="./src/theme.css?v=73" />
+  <link rel="stylesheet" href="./mobile.css?v=420" />
+  </head>
+  <body>
+  <!-- =========================================================================
+       O `#2101` — A BARRA DA JANELA — *e o app passa a ter os seus controlos*
+
+       =========================================================================
+       ***O operador escolheu:*** *«frame: false — barra própria, como o
+       Spotify»* *— *depois de eu lhe mostrar o que o `?` era.*
+
+       ***E o `#2098` mediu-o:*** *a janela tinha `WS_CAPTION` e `WS_SYSMENU`
+       *— *e o `?` e o **botao de ajuda da barra de titulo do Windows**, *nao
+       um menu que se mude do `main.mjs`.*
+
+       -----------------------------------------------------------------------
+       O QUE ESTA BARRA TEM — *e cada peca e obrigatoria*
+       -----------------------------------------------------------------------
+           ** a marca ** ......... «Roquetify» *— *e a faixa e a zona de **arrastar**
+           ** `−` ** ............. minimizar
+           ** `□` / `❐` ** ....... maximizar / restaurar *— *e o rotulo alterna
+           ** `✕` ** ............. fechar
+
+       ***E ela nasce ESCONDIDA*** *(`hidden`) *— *porque no browser
+       (`npm run dev`) **nao ha** Electron *— *e uma barra sem os canais da
+       ponte seriam tres botoes mortos. *O `app.js` mostra-a quando o
+       `roquetify:janela:estado` responder `semMoldura: true`.*
+       ========================================================================= -->
+  <div id="janela-barra" class="janela-barra" hidden>
+    <!-- =======================================================================
+         O `#2202` — *e os TRES PONTINHOS ficam no TOPO, a ESQUERDA*
+
+         =======================================================================
+         ***O operador, com os tres pontos do Spotify circulados a vermelho:***
+
+         > ### ***"eu queria no topo superior e nao nos 3 pontos que temos
+         > ### inferiores ali o menu de ajuda, queria que nem no spotify so que
+         > ### adaptado para nos"***
+
+         ***E o `#2202`: *eu tinha lido «os 3 pontinhos» e ido buscar os
+         OUTROS*** *— *o `more-button` da **barra do player** *— *e os que ele
+         aponta sao os da **barra de topo**, *ao lado das setas de navegacao.*
+
+         ***Logo: os tres pontos vivem AQUI*** *— *na barra da janela, a
+         esquerda, *e o menu de ajuda abre deles. *E a «Ajuda» **sai** do `⋯`
+         de baixo (`#tools-panel`), *que volta a ser so velocidade, temporizador,
+         crossfade e volume.*
+         ======================================================================= -->
+    <div class="janela-esquerda">
+      <button id="menu-3-pontos" class="janela-botao janela-botao--menu" type="button" aria-label="Mais opções" aria-expanded="false" aria-controls="menu-do-topo" title="Mais opções"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M3 8a1.25 1.25 0 1 1-2.5 0A1.25 1.25 0 0 1 3 8zm6.25 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0zm6.25 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0z"/></svg></button>
+      <span class="janela-marca">Roquetify</span>
+    </div>
+    <!-- ***E o menu que ele abre*** *— *`role="menu"`, *`hidden`, *e fecha no
+         `Esc` e no clique fora, *como o `⋯` de baixo.* -->
+    <div id="menu-do-topo" class="menu-do-topo" role="menu" aria-label="Mais opções" hidden>
+      <button id="ajuda-abrir" class="menu-item" type="button" role="menuitem">Ajuda e atalhos<kbd>F1</kbd></button>
+      <button id="menu-sobre" class="menu-item" type="button" role="menuitem">Sobre o Roquetify</button>
+      <div class="menu-separador" role="separator"></div>
+      <button id="menu-recarregar" class="menu-item" type="button" role="menuitem">Recarregar<kbd>F5</kbd></button>
+    </div>
+    <div class="janela-botoes">
+      <!-- =====================================================================
+           ***O `title` DIZ O ATALHO*** — e nao e' decoracao
+           =====================================================================
+           *Com um `<dialog>` modal aberto, o clique na barra **nao chega** aos
+           botoes: *a top layer tira-os do hit-test.* *Isso foi medido **sete
+           vezes**, com sete tecnicas diferentes (dialog, backdrop x4, inert,
+           markup, `show()`, `popover`, `app-region`) — *e a barra esta' sempre
+           la', com o mesmo `rect`; *so' o `elementsFromPoint` deixa de a ver.*
+
+           ***Logo o atalho e' o caminho que funciona** — *e ninguem o descobre
+           sem estar escrito.* *
+           ===================================================================== -->
+      <button id="janela-minimizar" class="janela-botao" type="button" aria-label="Minimizar (Ctrl+Alt+N)" title="Minimizar (Ctrl+Alt+N)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2.5 6h7"/></svg></button>
+      <!-- =====================================================================
+           O `#2208` — *e o `□` tem DOIS desenhos, *um por estado*
+
+           =====================================================================
+           ***O operador, com as duas imagens:***
+
+           > ### ***"atualmente o emoji de minimizar e maximar é igual nao tem
+           > ### como saber qual aba é procure icons melhores para por la algo
+           > ### do tipo foto 1 maxim, foto 2 mini"***
+
+           ***E o `#2208`: *eu trocava o `aria-label` e o `title` (`#2104`) *mas
+           o **desenho era o mesmo** *— *e quem olha nao sabe se o clique
+           maximiza ou restaura.***
+
+           ***Logo: dois `<path>` com `data-icon`*** *— *e o `app.js` troca-os
+           com a **mesma** `mostrarIcone` que ja serve o `heart`/`heart-filled`
+           (`#176`: *a peca ja esta no ficheiro).*
+
+               ** `maximizar` ** ... *um quadrado so*  *(*a foto 1)*
+               ** `restaurar` ** ... *dois quadrados sobrepostos*  *(*a foto 2)*
+           ===================================================================== -->
+      <button id="janela-maximizar" class="janela-botao" type="button" aria-label="Maximizar (Ctrl+Alt+M)" aria-pressed="false" title="Maximizar (Ctrl+Alt+M)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><rect data-icon="maximizar" x="2.6" y="2.6" width="6.8" height="6.8" rx="1"/><path data-icon="restaurar" hidden d="M4.4 4.4V3.2A.7.7 0 0 1 5.1 2.5h4.2a.7.7 0 0 1 .7.7v4.2a.7.7 0 0 1-.7.7H8.1"/><rect data-icon="restaurar" hidden x="2.2" y="4.2" width="5.6" height="5.6" rx="1"/></svg></button>
+      <button id="janela-fechar" class="janela-botao janela-botao--fechar" type="button" aria-label="Fechar (Ctrl+Alt+W)" title="Fechar (Ctrl+Alt+W)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+    </div>
+  </div>
+    <!-- O alvo e o `<main>`, e nao a secao de resultados:
+     MEDIDO — `#results` so tem area na rota de BUSCA; nas outras cinco
+     ele existe com 0x0. **O `<main>` tem area em todas.**
+     Um skip-link que depende da rota e um link que as vezes funciona. -->
+  <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
+
+    <div class="desktop-shell">
+      <aside class="sidebar" aria-label="Navegação principal">
+        <a class="brand" href="#/home" aria-label="Roquetify, início">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span>Roquetify</span>
+        </a>
+
+        <nav class="primary-nav">
+          <!-- ===============================================================
+               OS QUATRO ICONES DA NAVEGACAO — e eram CARACTERES
+
+               ===============================================================
+               **MEDIDO em 22/10/2026, com a `varredura-premium.py`:**
+
+                   CARACTERE SOZINHO .... **5 a 7** por tela
+                       SPAN "⌂"   SPAN "⌕"   SPAN "◇"   SPAN "▷"
+
+               > ***E sao os QUATRO icones da navegacao principal*** — *o que o
+               > operador usa para andar no app.*
+
+               ***E este e o item (7) dele, que ele ja tinha pedido:***
+               *"os 5 caracteres (`⇩ ☷ ▦ ⌫ ✓`) viraram `svg`".*
+
+               **Por que estes escaparam:** *a sonda daquele item olhava so
+               `<button>`, e estes estao em `<span>` — dentro de um `<a>`.*
+               ***"O `CARACTERE SOZINHO: 0` que eu registrei era `0` nos BOTOES,
+               e nunca olhou a navegacao."***
+
+               ***E o `⌂` e o `◇` sao os piores:*** *eles dependem da FONTE ter o
+               glifo — *e numa fonte que nao tenha, aparece um retangulo.*
+               =============================================================== -->
+          <a href="#/home" data-route-link="home"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 1.6 1 7.4V14a.6.6 0 0 0 .6.6h4.2V10h4.4v4.6h4.2A.6.6 0 0 0 15 14V7.4z"/></svg></span> Início</a>
+          <a href="#/search" data-route-link="search"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span> Buscar</a>
+          <a href="#/library" data-route-link="library"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2.4 2.2h1.9v11.6H2.4zm4.3 0h1.9v11.6H6.7zm4.3 3.1 1.8-.5 3.1 8.2-1.8.5z"/></svg></span> Biblioteca <b id="favorite-count">0</b></a>
+          <a href="#/history" data-route-link="history"><span aria-hidden="true"><svg viewBox="-2.286 -2.286 28.571 28.571" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="none" d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z"></path><path fill="none" d="M12 6v6l3 3"></path></svg></span> Recentes</a>
+        </nav>
+
+        <section class="sidebar-library" aria-labelledby="sidebar-library-title">
+          <div class="sidebar-library-heading">
+            <strong id="sidebar-library-title">Sua biblioteca</strong>
+            <!-- 2026-10-27 - O `+` DA SIDEBAR FAZIA UMA COISA SO'
+                 Era `<a href="#/library">+</a>` — *um link que so' navegava.*
+                 ***Estando JA' na Biblioteca, o link nao fazia nada:*** *a rota
+                 era a mesma, e o clique morria ali.*
+                 Agora e' um BOTAO: *fora da Biblioteca vai para la', e DENTRO
+                 dela cria uma playlist nova — *chamando o `#playlist-create`,
+                 para haver UM fluxo so' de criar.* -->
+            <button id="sidebar-nova-playlist" type="button"
+                    aria-label="Criar uma playlist nova"
+                    title="Criar uma playlist nova">＋</button>
+          </div>
+          <!--
+            As curtidas sao uma SECAO propria, nao um filtro da biblioteca.
+            Antes este link levava a `#/library`, o que fazia "Musicas
+            curtidas" abrir a mesma grade generica —“ o usuario clicava numa
+            coisa e chegava em outra.
+          -->
+          <a class="liked-shortcut" href="#/playlist/local-curtidas">
+            <span class="liked-badge" aria-hidden="true"><svg viewBox="0 0 512 512" focusable="false" fill="currentColor"><path d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></span>
+            <!-- O ESPACO ENTRE O NOME E A CONTAGEM E OBRIGATORIO.
+                 MEDIDO em 20/10/2026, numa captura do app rodando: o texto saia
+                 como "Musicas curtidas1 faixas" — sem separacao alguma.
+                 `strong` e `small` sao inline, e o HTML colapsa a quebra de
+                 linha entre eles... **exceto quando nao ha nenhuma**. Aqui nao
+                 havia: a tag `</strong>` estava colada na `<small>`.
+
+                 =========================================================
+                 E O `&nbsp;` **SAIU** — *MEDIDO em 23/10/2026, foto 1 do operador*
+                 =========================================================
+                 O `&nbsp;` garantia a separacao quando o `<span>` era INLINE.
+                 Mas o `.liked-shortcut > span:last-child` (styles.css L806)
+                 virou **`display: grid`** — e numa grelha **cada filho E cada
+                 no de texto** vira uma LINHA.
+
+                 MEDIDO, com `getComputedStyle(span).gridTemplateRows`:
+                     ** `18px 21px 15px` **   <<< ** TRES linhas, e nao duas **
+                     *as `18px` sao o `<strong>`, *as `15px` o `<small>` —
+                     *e as **`21px` do meio sao o `&nbsp;`**, que virou conteudo.
+
+                 E o resultado era a linha da barra com **72px** em vez de **56** —
+                 *o «musicas curtidas estao deslinhadas» que ele fotografou.
+
+                 ** Quem separa agora e o `gap: 3px` da grelha. **
+                 ========================================================= -->
+            <!-- ===============================================================
+                 O `#1753` — *e a palavra «faixas» estava FIXA aqui*
+
+                 ***MEDIDO na ronda 14, no print:*** *com **uma** faixa guardada,
+                 *o cartao dizia **«1 faixas»**.*
+
+                     `index.html` (esta linha) ... `<b id="sidebar-liked-count">0</b> ** faixas **`
+                     `app.js` L1778 .............. `sidebarLikedCount.textContent = String(favorites.length)`
+
+                 > ### ***"E o `#1150`: *o **numero** era escrito pelo JS e a
+                 > ### **palavra** estava fixa aqui — *e os dois **nao podem**
+                 > ### concordar."***
+
+                 ***E o molde do singular ja existia em SEIS sitios do `app.js`***
+                 *(`L2878`, `L2967`, `L3010`, `L3057`, `L3440`, `L6356`):*
+                 *`length === 1 ? "faixa" : "faixas"`.*
+
+                 ***Agora o `<small>` leva um `id`*** *— *e o JS escreve o **par**,
+                 *com o molde que ja esta no ficheiro (`#176`).*
+
+                 ***E o `#1760` — *o `<b>` interno SAIU.*** *Ele existia so para
+                 * o JS escrever o **numero** — *e agora o `<small>` inteiro e
+                 * escrito pelo JS *(`app.js` L1798). *Deixar la o `<b>` era
+                 * deixar um **escritor** a escrever num no **destacado**:
+                 * o `textContent` do pai apaga os filhos, *e o
+                 * `byId("sidebar-liked-count")` passava a devolver `null`.
+                 =============================================================== -->
+            <span><strong>Músicas curtidas</strong><small id="sidebar-liked-meta">0 faixas</small></span>
+          </a>
+          <div id="sidebar-favorites" class="sidebar-favorites"></div>
+        </section>
+
+        <div class="sidebar-note">
+          <span class="live-dot" aria-hidden="true"></span>
+          <p>Música pública,<br />Creative Commons e rádio.</p>
+        </div>
+
+        <button id="install-app" class="install-button" type="button" hidden>Instalar no dispositivo</button>
+        <small id="desktop-version" class="desktop-version"></small>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <div class="history-controls" aria-label="Histórico de navegação">
+            <button id="history-back" type="button" aria-label="Voltar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m15 5-7 7 7 7" /></svg></button>
+            <button id="history-forward" type="button" aria-label="Avançar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m9 5 7 7-7 7" /></svg></button>
+          </div>
+          <form id="search-form" role="search">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="m20 20-4.3-4.3m2.3-5.2a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z" /></svg>
+            <label class="sr-only" for="search-input">Buscar músicas e artistas</label>
+            <input id="search-input" name="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Música, artista ou letra: trecho" title="Use letra: seguido de um trecho. Busca global requer provedor autorizado; sem ele, apenas letras já consultadas nesta sessão." />
+            <kbd>Enter</kbd>
+          </form>
+          <!-- ===================================================================
+               2026-10-29 — O BOTAO DA BUSCA EXPANDIDA
+               ===================================================================
+               *O operador:* ***«um botao que ativa a busca expandida — possibilita
+               achar aquelas musicas muito longas e outras aleatorias, exemplo
+               «LOFI 3 HORAS ESTUDO BRASIL»*».***
+
+               ***E o aspeto, dito por ele:*** ***«para confirmar que esta ligado ele
+               fica na cor do destaque; se estiver sem cor e' porque esta desligado
+               — *tipo o do cache*».***
+
+               *Logo usa a MESMA linguagem das marcas do download:*
+                   `.marca-do-download--local` ... `background: var(--brand)` (solida)
+                   `.marca-do-download--nuvem` ... contorno `var(--brand)`
+
+               *E `aria-pressed` diz o estado ao leitor de ecra' e ao CSS:*
+                   `[aria-pressed="true"]`  = ligada   -> solida, cor do destaque
+                   `[aria-pressed="false"]` = desligada -> so' contorno
+
+               -------------------------------------------------------------------
+               PORQUE ELE NAO FILTRA POR DURACAO
+               -------------------------------------------------------------------
+               *A primeira ideia era «so' resultados longos».* *O operador corrigiu:*
+
+               > ### ***«essa regra nao e obrigatoria, pois posso estar a procurar
+               > ### um lofi curto mas que nao seja especificamente uma faixa
+               > ### musical normal, entende»***
+
+               *Entao a busca expandida **nao filtra nem ordena por duracao** — *
+               *ela **acrescenta uma fonte**: o YouTube com a query LIMPA (sem o
+               sufixo ` music`), que e' o que hoje esconde tanto o video de 3 horas
+               como o loop de 4 minutos.*
+               =================================================================== -->
+          <button id="busca-expandida" class="busca-expandida" type="button" aria-pressed="false"
+                  title="Busca expandida: procura também em vídeos longos e gravações que não são faixas de catálogo">
+            Busca expandida
+          </button>
+          <div class="topbar-actions">
+            <p id="source-status" class="source-status" role="status">Seleção pública da semana.</p>
+            <button id="source-alternative" class="text-button" type="button" hidden>Tentar outra fonte completa</button>
+            <button id="recording-choose" class="text-button" type="button" disabled>Escolher gravação</button>
+            <div id="extension-actions" class="extension-actions"><button id="command-palette-toggle" type="button" aria-label="Abrir paleta de comandos (Ctrl+K)" title="Paleta de comandos (Ctrl+K)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Comandos</span><kbd>Ctrl+K</kbd></button><button id="source-settings" type="button" aria-label="Fontes e aparência" title="Fontes e aparência"><svg data-icon="menu" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="sr-only">Preferências</span></button><button id="source-configuracoes" class="icon-button" type="button" aria-label="Configurações: chaves de API e backup" title="Configurações: chaves de API e backup"><svg data-icon="engrenagem" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg></button></div>
+          </div>
+        </header>
+
+        <!-- O `tabindex="-1"` e o que faz o skip-link mover o FOCO.
+     Sem ele, o link rola ate aqui e o foco fica no `body` —
+     **rolar ate o lugar nao e o mesmo que estar no lugar.** -->
+    <main id="main-content" tabindex="-1">
+          <section id="home-view" class="route-view" aria-labelledby="home-title" hidden>
+            <div class="home-hero">
+              <div class="home-hero-copy">
+                <p>Rotação da semana</p>
+                <h1 id="home-title">Som aberto.<br />Sem ruído.</h1>
+                <span>Descubra música independente, faixas Creative Commons e rádios ao vivo em um só player.</span>
+                <div class="hero-actions">
+                  <!-- =====================================================
+                       O `(5)` DO OPERADOR — «e nao tem emoji»
+
+                       ***Estes DOIS estavam escritos a mao no HTML*** - *e por isso
+                       escaparam as correccoes do `createPlayButton` e companhia:*
+                       *eu corrigi os **tres** que o JavaScript cria, e o **quarto**
+                       e o **quinto** estavam aqui.*
+
+                       > ### ***"A sonda listou-os - *e eu li `icone=(sem data-icon)`
+                       > ### sem o ver como falha. *Vi o numero e nao o li."***
+                       ===================================================== -->
+                  <!-- =======================================================
+                       O `#2392` — *e o `▶` tinha METADE da pegada da lupa*
+
+                       =======================================================
+                       ***MEDIDO nas rondas 5 a 7, com o mapa de tinta:***
+
+                           ** o `▶` ** ... *tinta de `x 5,2` a `12,96` *— *largura ** `7,76` **
+                                         *e `y 2,32` a `13,68` *— *altura `11,36`*
+                           ** a lupa ** . *tinta de `x ** 2 **` a `x ** 16 **` *— *largura ** `14` **
+                                         *e `y 2` a `13,5` *— *altura `11,5`*
+
+                       ***E os dois estao no mesmo `viewBox="0 0 16 16"`*** *— *e cada um
+                       o preenche de forma **diferente** *— *e e' isso que se ve como
+                       desalinhamento: *nao e' o `align-items` (o centro das **caixas**
+                       e' `580` nos dois) *— *e' a **tinta** dentro da caixa.*
+
+                       > ### ***"E o `#2391`: *«centro da caixa igual» **nao e'**
+                       > ### «alinhado ao olho» — *e o `align-items: center` nao
+                       > ### arranja isto."***
+
+                       ***Antes:*** `M5.2 3.1a.9.9 0 0 1 1.36-.78l6.4 3.9a.9.9 0 0 1 0 1.56l-6.4 3.9A.9.9 0 0 1 5.2 10.9z`
+                       *— *tinta `x 5,2..12,96` (`7,76`), *centro `9,08`*
+
+                       ***E o `#2397` — *a primeira tentativa foi LONGE DEMAIS:***
+                       *eu pus o `▶` com a pegada da lupa (`x 2..16`) *— *e em ecra deu
+                       tinta de **`15`** px contra os `12` da lupa *— *e ficou **maior**
+                       que ela, *como o print `os-dois-botoes-depois-4x.png` mostra.*
+
+                       > ### ***"E o `#2398`: *igualar a **largura** nao e' igualar o
+                       > ### **peso** — *e um `▶` solido e uma lupa de contorno nunca
+                       > ### pesam igual."***
+
+                       ***Agora:*** *meio caminho *— *`x 3,6..14,4` (largura **`10,8`**)
+                       *— *que da tinta de ~`12` px em ecra, *o **mesmo** que a lupa
+                       *— *e o centro fica em **`9`**, *igual ao da lupa (`(2+16)/2`).
+                       ===================================================== -->
+                  <button id="play-featured" class="primary-button" type="button" disabled><svg viewBox="0.872 0.015 16 16" aria-hidden="true" focusable="false" data-icon="play" fill="currentColor"><path d="M3.6 3.1a.9.9 0 0 1 1.36-.78l9.6 4.9a.9.9 0 0 1 0 1.56l-9.6 4.9A.9.9 0 0 1 3.6 10.9z"/></svg><span>Ouvir destaque</span></button>
+                  <!-- **E este e um LINK** - *vai para a busca, e a lupa diz isso.* -->
+                  <a class="secondary-button" href="#/search"><svg viewBox="3.378 -0.274 16 16" aria-hidden="true" focusable="false" data-icon="busca" fill="currentColor"><path d="M10.5 2a5 5 0 1 0 3.02 8.98l2.25 2.25a.9.9 0 0 0 1.27-1.27l-2.25-2.25A5 5 0 0 0 10.5 2zm0 1.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z"/></svg><span>Explorar catálogo</span></a>
+                </div>
+              </div>
+              <div id="featured-art" class="featured-art" aria-hidden="true"><span>RQ</span></div>
+            </div>
+            <!-- ==========================================================
+                 O `#2646` — *as seccoes PERSONALIZADAS*
+
+                 ***Vazio de proposito:*** *estas seccoes dependem do **historico
+                 do utilizador**, *e nao podem estar fixas no HTML. *O
+                 `renderHomeSections` preenche-as — *e **so'** as que tiverem
+                 conteudo.
+
+                 > ### ***"E o modelo vem do Spotify (`#2633`): *`36` seccoes,
+                 > ### *e a personalizacao esta' nos **titulos** — *«**Suas**
+                 > ### músicas…», *«**Seus** artistas…», *«…**que você adora**»."***
+                 ========================================================== -->
+            <div id="home-sections"></div>
+
+            <section class="content-section" aria-labelledby="weekly-title">
+              <div class="section-heading"><h2 id="weekly-title">Em rotação</h2><span>Audius + rádios ao vivo</span></div>
+              <div id="weekly-grid" class="album-grid"></div>
+            </section>
+          </section>
+
+          <section id="search-view" class="route-view" aria-labelledby="search-title" hidden>
+            <div class="search-heading">
+              <p>Pesquisa do catálogo</p>
+              <h1 id="search-title">Encontre o próximo som.</h1>
+            </div>
+
+            <section id="recent-section" class="recent-panel" aria-labelledby="recent-title" hidden>
+              <div class="section-heading compact">
+                <h2 id="recent-title">Buscas recentes</h2>
+                <button id="clear-recent" class="text-button" type="button">Limpar</button>
+              </div>
+              <div id="recent-list" class="recent-list"></div>
+            </section>
+
+            <nav id="category-nav" class="category-nav" aria-label="Filtrar resultados" hidden></nav>
+            <nav id="catalog-links" class="catalog-links" aria-label="Buscar também em outros catálogos" hidden>
+              <span>Pesquisar também</span>
+              <a data-provider="spotify" target="_blank" rel="noopener noreferrer">Spotify</a>
+              <a data-provider="youtube" target="_blank" rel="noopener noreferrer">YouTube Music</a>
+              <a data-provider="soundcloud" target="_blank" rel="noopener noreferrer">SoundCloud</a>
+            </nav>
+
+            <!-- O `tabindex="-1"` e o que faz o skip-link FUNCIONAR.
+     MEDIDO: sem ele, o Enter no "Pular para o conteudo" rolava a pagina
+     (`scrollY` 416) mas o foco ia para o `BODY` — e o Tab seguinte voltava
+     ao comeco. **Rolar ate o lugar nao e o mesmo que estar no lugar.**
+     Com `tabindex="-1"`, o elemento recebe foco pelo link e NAO entra na
+     ordem natural do Tab. -->
+    <section id="results" class="results-layout" tabindex="-1" aria-live="polite" aria-busy="false">
+              <aside id="frequency-rail" class="frequency-rail" aria-label="Distribuição dos resultados" hidden></aside>
+              <div id="results-content" class="results-content">
+                <div class="welcome-state"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span><h2>Digite para começar.</h2><p>A busca combina músicas, artistas, playlists, Creative Commons e rádios ao vivo.</p></div>
+              </div>
+            </section>
+          </section>
+
+          <section id="library-view" class="route-view" aria-labelledby="library-title" hidden>
+            <div class="library-heading">
+              <p>Sua coleção neste computador</p>
+              <h1 id="library-title">Biblioteca</h1>
+              <span id="library-summary">Nenhuma faixa salva.</span>
+            </div>
+            <div class="library-toolbar" aria-label="Ferramentas da biblioteca">
+              <button id="offline-filter" class="secondary-button" type="button" aria-pressed="false">Baixadas</button>
+              <span id="offline-summary" aria-live="polite">0 baixadas · 0 MB</span>
+              <label class="library-filter"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span><input id="library-filter" type="search" placeholder="Buscar na sua biblioteca" autocomplete="off" /></label>
+              <label class="library-sort-label">Ordenar
+                <select id="library-sort">
+                  <option value="recent">Adicionadas recentemente</option>
+                  <option value="title">Título</option>
+                  <option value="artist">Artista</option>
+                </select>
+              </label>
+              <div class="library-view-switch" role="group" aria-label="Modo de visualização">
+                <button id="library-list-view" type="button" aria-pressed="true" aria-label="Visualizar como lista"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2 3h3v3H2V3zm0 4.5h3v3H2v-3zM2 12h3v3H2v-3zM6.5 3H14v1.5H6.5V3zm0 4.5H14V9H6.5V7.5zm0 4.5H14v1.5H6.5V12z" fill="currentColor"/></svg></button>
+                <button id="library-grid-view" type="button" aria-pressed="false" aria-label="Visualizar como grade"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M1.75 1.5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5a.75.75 0 0 1 .75-.75zm0 7.5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5a.75.75 0 0 1 .75-.75zm7.5-7.5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5a.75.75 0 0 1 .75-.75zm0 7.5h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5a.75.75 0 0 1 .75-.75z" fill="currentColor"/></svg></button>
+              </div>
+            </div>
+            <!--
+              AS PLAYLISTS VEM ANTES DA LISTA DE FAIXAS, como no Spotify: a
+              biblioteca abre nas LISTAS, e so depois nas faixas soltas.
+            -->
+            <section id="smart-playlists-host" class="smart-playlists-secao" aria-label="Playlists inteligentes" hidden></section>
+            <section class="playlist-section" aria-labelledby="playlist-section-title">
+              <div class="playlist-section-head">
+                <h2 id="playlist-section-title">Playlists</h2>
+                <!-- =====================================================
+                     O `(5)` — «nao sei o q é e nao tem emoji»
+
+                     ***E este e o botao que ele MAIS usa*** - *e o unico que
+                     abre uma funcionalidade inteira (o importar playlist).*
+
+                     > ### ***"Um botao cujo texto e claro nao precisa de desenho -
+                     > ### *mas um que ABRE UMA COISA nova, sim."***
+                     ===================================================== -->
+                <button id="playlist-import-open" type="button" class="text-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="importar" fill="currentColor"><path d="M8 1.4a.9.9 0 0 1 .9.9v5.3l1.72-1.72a.9.9 0 1 1 1.27 1.27L8.64 10.4a.9.9 0 0 1-1.28 0L4.11 7.15a.9.9 0 0 1 1.27-1.27L7.1 7.6V2.3A.9.9 0 0 1 8 1.4z"/><path d="M2.6 10.4a.9.9 0 0 1 .9.9v1.4c0 .22.18.4.4.4h8.2a.4.4 0 0 0 .4-.4v-1.4a.9.9 0 0 1 1.8 0v1.4a2.2 2.2 0 0 1-2.2 2.2H3.9a2.2 2.2 0 0 1-2.2-2.2v-1.4a.9.9 0 0 1 .9-.9z"/></svg><span>Importar playlist</span></button>
+                <button id="playlist-create" type="button" class="playlist-create">
+                  <span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 2.6a.9.9 0 0 1 .9.9V7.1h3.6a.9.9 0 0 1 0 1.8H8.9v3.6a.9.9 0 0 1-1.8 0V8.9H3.5a.9.9 0 0 1 0-1.8h3.6V3.5A.9.9 0 0 1 8 2.6z"/></svg></span> Nova playlist
+                </button>
+              </div>
+              <ul id="playlist-list" class="playlist-list"></ul>
+            </section>
+
+            <h2 class="library-subtitle" id="library-tracks-title">Todas as faixas salvas</h2>
+            <div id="library-content" class="library-content"></div>
+          </section>
+
+          <section id="playlist-view" class="route-view collection-view" aria-labelledby="playlist-title" hidden>
+            <header class="collection-hero">
+              <img id="playlist-art" class="collection-art" alt="" />
+              <div class="collection-hero-copy">
+                <span id="playlist-kind">Playlist</span>
+                <h1 id="playlist-title">Playlist</h1>
+                <p id="playlist-summary"></p>
+              </div>
+            </header>
+            <div class="collection-toolbar">
+              <button id="playlist-play" type="button" class="collection-play" aria-label="Reproduzir playlist">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m7.05 3.606 13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>
+              </button>
+              <button id="playlist-rename" type="button" class="text-button">Renomear</button>
+              <button id="playlist-delete" type="button" class="text-button">Excluir</button>
+              <button id="playlist-export" type="button" class="text-button">Exportar JSON</button>
+              <button id="playlist-merge" type="button" class="text-button">Combinar com…</button>
+              <button id="playlist-sync" type="button" class="text-button" hidden>Sincronizar pelo link</button>
+            </div>
+            <div id="playlist-tracks" class="library-content"></div>
+          </section>
+
+          <section id="history-view" class="route-view" aria-labelledby="history-title" hidden>
+            <div class="library-heading history-heading">
+              <p>Reprodução neste computador</p>
+              <h1 id="history-title">Recentes</h1>
+              <span id="history-summary">Nenhuma faixa reproduzida.</span>
+            </div>
+            <div class="history-actions"><div class="extension-actions"><button id="mais-ouvidos-open" type="button" title="Artistas e faixas mais ouvidos" aria-expanded="false" aria-controls="mais-ouvidos">Mais ouvidos</button></div><button id="clear-history" class="text-button" type="button">Limpar histórico</button></div>
+            <div id="history-content" class="library-content"></div>
+            <!-- =========================================================
+                 2026-10-27 - OS MAIS OUVIDOS SAEM DA PAGINA E VIram PAINEL
+                 O operador: «em recentes eu nao gostei dessa parte pretona
+                 mostrando os que eu mais ouvi; eu prefiro que tenha um botao
+                 no mesmo molde de Preferencias e ai abra mostrando artistas
+                 mais ouvidos».
+
+                 A caixa preta era .history-stats { background: var(--surface,
+                 #141414) } - e --surface NAO EXISTE nos temas, logo caia no
+                 #141414 mesmo num tema claro.
+
+                 O conteudo NAO foi reescrito: o #history-stats mudou de sitio.
+                 A montarStatsDoHistorico() continua a escrever no mesmo id.
+                 ========================================================= -->
+          </section>
+
+          <section id="collection-view" class="route-view collection-view" aria-labelledby="collection-title" hidden>
+            <div id="collection-content" class="collection-content"></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- =====================================================================
+         2026-10-27 — O «MAIS OUVIDOS» SAIU DO `#history-view`, E PORQUE
+         =====================================================================
+         O operador, com print: «ao abrir quebrou a lateral do app, empurrou
+         tudo e ficou errado la».
+
+         MEDIDO:
+
+             o `offsetParent` do painel ....... `history-view`   (nao o body)
+             o pai do painel .................. SECTION#history-view .route-view
+             o `transform` desse pai .......... matrix(1, 0, 0, 1, 0, 0)
+
+         Um `position: fixed` dentro de um elemento com `transform` deixa de ser
+         relativo a JANELA e passa a ser relativo a esse elemento. Dai o
+         `bottom: 2822px` absurdo, o painel a nascer no sitio errado — e o
+         `main` a deslocar-se `146px` (o layout a quebrar).
+
+         A cura: o painel passa a viver FORA do `#history-view`, no fim do
+         `body` — como os outros paineis fixos do app. O
+         `alternarOMaisOuvidos()` encontra-o pelo `id`, nao pela posicao no DOM.
+         ===================================================================== -->
+    <div id="mais-ouvidos" class="mais-ouvidos" role="dialog"
+         aria-label="Artistas e faixas mais ouvidos" hidden>
+      <div class="mais-ouvidos-topo">
+        <h2>Mais ouvidos</h2>
+        <button id="mais-ouvidos-close" class="icon-button" type="button"
+                aria-label="Fechar os mais ouvidos">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
+            <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div id="history-stats" class="history-stats-host"></div>
+    </div>
+
+    <section id="youtube-stage" class="youtube-stage" aria-label="Reprodutor oficial do YouTube" hidden>
+      <header><div><small>Reprodução oficial</small><strong>YouTube</strong></div><button id="youtube-stage-close" type="button" aria-label="Fechar vídeo e pausar" title="Fechar vídeo e pausar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <div id="youtube-player"></div>
+      <p>O vídeo permanece visível conforme as regras do player oficial. Anúncios e controles pertencem ao YouTube.</p>
+    </section>
+
+    <section id="spotify-stage" class="spotify-stage" aria-label="Reprodutor oficial do Spotify" hidden>
+      <header><div><small>Reprodução oficial</small><strong>Spotify Embed</strong></div><button id="spotify-stage-close" type="button" aria-label="Fechar embed e pausar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <div id="spotify-player"></div>
+      <p>O Spotify controla disponibilidade, autenticação, anúncios e reprodução. O Roquetify não extrai o áudio.</p>
+    </section>
+
+    <section id="player-dock" class="player-dock" aria-label="Reprodutor" hidden>
+      <div id="player-gleam" class="gleam-barra" aria-hidden="true" hidden></div>
+      <div class="now-playing">
+        <img id="player-art" alt="" />
+        <button id="player-add-playlist" class="icon-button" type="button" aria-label="Adicionar a uma playlist" aria-pressed="false" title="Adicionar a uma playlist"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path data-icon="plus-circle" d="M8 .5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zm0 1.5a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm.75 1.75v3.5h3.5v1.5h-3.5v3.5h-1.5v-3.5h-3.5v-1.5h3.5v-3.5h1.5z"/><path data-icon="check-circle" hidden d="M8 .5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zm0 1.5a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm3.03 3.72-4.03 4.03-1.78-1.78-1.06 1.06 2.84 2.84 5.09-5.09-1.06-1.06z"/></svg></button>
+        <div class="player-copy"><strong id="player-title">Nenhuma faixa</strong><span id="player-artist"></span></div>
+        <!-- ===============================================================
+             O `#1985` — *e o CORACAO passa a ser o do Uiverse (Font Awesome)*
+
+             ===============================================================
+             ***O operador:*** *«resolva ai inspecione e faca a melhor
+             correcao quer somente o coracao o resto ja temos»* *— *e antes:
+             *«perceba que as bordas dele internas tem desalinhamentos ali»*.
+
+             ***E A MEDIDA QUE DECIDE*** *(`sondas/a-simetria-dos-coracoes.py`)*
+             *— *tinta a esquerda contra tinta a direita do eixo, *linha a linha:*
+
+                 ** o NOSSO (`16x16`) ** .......... ** `4.53` ** px de media · *pior linha ** `35` ** px
+                 ** o do UIVERSE (`512`) ** ....... ** `0.21` ** px de media · *pior linha *`2` px
+
+             > ### ***"E o `#1983`: *e era **`21` vezes** pior no medio *e **`17` vezes**
+             > ### pior no pior ponto *— *e nao era impressao dele: *era um numero."***
+
+             ---------------------------------------------------------------
+             DE ONDE VEM ESTE DESENHO — *e nao fui eu que o fiz*
+             ---------------------------------------------------------------
+             ***Do componente `uiverse.io/SalladShooter/hot-rattlesnake-30`***,
+             *lido **pelo Chrome dele** (`9222`) *— *porque o `web_fetch` bate no
+             Cloudflare (`403`, `#1957`) *e o painel so abre com **eventos de rato
+             a serio** (`#1975`: *um `.click()` a seco nao chega ao React).
+
+             ***E o `path` e o do **Font Awesome Heart**, *na versao de `512x512`***
+             *— *o `M225.8 468.2` e o `M47.6 300.4` sao a assinatura dele.*
+
+             ---------------------------------------------------------------
+             O QUE **NAO** MUDOU
+             ---------------------------------------------------------------
+                 ** a cor ** ......... *continua a ser a **da capa** (`currentColor`),
+                 *e nao o **`#f52121`** do Uiverse *— *para o botao nao destoar do app
+                 ** o `wiggle` ** ..... *nao foi trazido: *e do componente deles, *nao do botao
+                 ** e as duas marcas ** *`data-icon="heart"` / `"heart-filled"` *— *e o
+                 `mostrarIcone` do `app.js` **nao muda**: *continua a trocar por esses nomes
+             =============================================================== -->
+        <button id="player-favorite" class="icon-button" type="button" aria-label="Gostei" aria-pressed="false"><svg viewBox="0 0 512 512" aria-hidden="true" focusable="false" fill="currentColor"><path data-icon="heart" d="M225.8 468.2l-2.5-2.3L48.1 303.2C17.4 274.7 0 234.7 0 192.8v-3.3c0-70.4 50-130.8 119.2-144C158.6 37.9 198.9 47 231 69.6c9 6.4 17.4 13.8 25 22.3c4.2-4.8 8.7-9.2 13.5-13.3c3.7-3.2 7.5-6.2 11.5-9c0 0 0 0 0 0C313.1 47 353.4 37.9 392.8 45.4C462 58.6 512 119.1 512 189.5v3.3c0 41.9-17.4 81.9-48.1 110.4L288.7 465.9l-2.5 2.3c-8.2 7.6-19 11.9-30.2 11.9s-22-4.2-30.2-11.9zM239.1 145c-.4-.3-.7-.7-1-1.1l-17.8-20c0 0-.1-.1-.1-.1c0 0 0 0 0 0c-23.1-25.9-58-37.7-92-31.2C81.6 101.5 48 142.1 48 189.5v3.3c0 28.5 11.9 55.8 32.8 75.2L256 430.7 431.2 268c20.9-19.4 32.8-46.7 32.8-75.2v-3.3c0-47.3-33.6-88-80.1-96.9c-34-6.5-69 5.4-92 31.2c0 0 0 0-.1 .1s0 0-.1 .1l-17.8 20c-.3 .4-.7 .7-1 1.1c-4.5 4.5-10.6 7-16.9 7s-12.4-2.5-16.9-7z"/><path data-icon="heart-filled" hidden d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></button>
+      </div>
+      <div class="transport">
+        <div class="transport-buttons">
+          <button id="player-shuffle" class="icon-button small" type="button" aria-label="Ativar ordem aleatória" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a3.75 3.75 0 0 0-2.873 1.34l-6.173 7.356A2.25 2.25 0 0 1 .39 12.5H0V14h.391a3.75 3.75 0 0 0 2.873-1.34l6.173-7.356a2.25 2.25 0 0 1 1.724-.804h1.947l-1.017 1.018a.75.75 0 0 0 1.06 1.06L15.98 3.75 13.15.922zM.391 3.5H0V2h.391c1.109 0 2.16.49 2.873 1.34L4.89 5.277l-.979 1.167-1.796-2.14A2.25 2.25 0 0 0 .39 3.5z"/><path d="m7.5 10.723.98-1.167.957 1.14a2.25 2.25 0 0 0 1.724.804h1.947l-1.017-1.018a.75.75 0 1 1 1.06-1.06l2.829 2.828-2.829 2.828a.75.75 0 1 1-1.06-1.06L13.109 13H11.16a3.75 3.75 0 0 1-2.873-1.34l-.787-.937z"/></svg></button>
+          <button id="player-previous" class="icon-button" type="button" aria-label="Faixa anterior"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg></button>
+          <button id="player-toggle" class="player-toggle" type="button" aria-label="Pausar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="pause" fill="currentColor"><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="play" hidden fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg></button>
+          <button id="player-next" class="icon-button" type="button" aria-label="Próxima faixa"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg></button>
+          <button id="player-repeat" class="icon-button small" type="button" aria-label="Ativar repetição" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M7.5 3.5a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 7.5 3.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M8 4.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0v-5.5A.75.75 0 0 1 8 4.5z"/></svg></button>
+        </div>
+        <div class="timeline">
+          <span id="player-current">0:00</span>
+          <div class="timeline-trilha">
+            <canvas id="player-waveform" class="waveform-canvas" aria-hidden="true" width="240" height="28"></canvas>
+            <input id="player-progress" aria-label="Posição da faixa" type="range" min="0" max="100" value="0" />
+            <span id="player-hover-time" class="timeline-preview-tempo" aria-hidden="true" hidden>0:00</span>
+          </div>
+          <span id="player-duration">0:00</span>
+        </div>
+      </div>
+      <div class="player-tools">
+        <button id="player-audio-badge" class="audio-hud-badge" type="button" hidden aria-label="Perfil de áudio ativo — abrir equalizador" title="Perfil de áudio ativo — abrir equalizador"></button>
+        <button id="player-download" class="icon-button" type="button" aria-label="Baixar faixa para ouvir offline" title="Baixar faixa para ouvir offline" disabled><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="baixar" fill="currentColor"><path d="M8 1.5a.75.75 0 0 1 .75.75v7.4l2.72-2.72a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 0 1-1.06 0l-4-4a.75.75 0 0 1 1.06-1.06l2.72 2.72v-7.4A.75.75 0 0 1 8 1.5z" fill="currentColor"/><path d="M2 12.5a.75.75 0 0 1 .75.75v.25h10.5v-.25a.75.75 0 0 1 1.5 0v1a.75.75 0 0 1-.75.75H1.75a.75.75 0 0 1-.75-.75v-1A.75.75 0 0 1 2 12.5z" fill="currentColor"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="baixada" hidden fill="currentColor"><path d="M13.78 3.72a.75.75 0 0 1 0 1.06l-7 7a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 1 1 1.06-1.06l2.97 2.97 6.47-6.47a.75.75 0 0 1 1.06 0z" fill="currentColor"/></svg></button>
+        <button id="mini-player-toggle" class="icon-button" type="button" aria-label="Alternar miniplayer" title="Miniplayer — entra e sai (Ctrl+M, ou Esc para sair)" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M16 2.45A1.45 1.45 0 0 0 14.55 1H1.45A1.45 1.45 0 0 0 0 2.45v11.1A1.45 1.45 0 0 0 1.45 15h13.1A1.45 1.45 0 0 0 16 13.55V2.45zm-1.5.05v11H1.5v-11h13z"/><path d="M8 9.5h6v4H8z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="on" hidden fill="currentColor"><path d="M16 2.45A1.45 1.45 0 0 0 14.55 1H1.45A1.45 1.45 0 0 0 0 2.45v11.1A1.45 1.45 0 0 0 1.45 15h13.1A1.45 1.45 0 0 0 16 13.55V2.45zm-1.5.05v11H1.5v-11h13z"/><path d="M8 6.5h6v4H8z"/></svg></button>
+        <button id="lyrics-toggle" class="icon-button" type="button" aria-label="Abrir letras" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M13.426 2.574a2.831 2.831 0 0 0-4.797 1.55l3.247 3.247a2.831 2.831 0 0 0 1.55-4.797zM10.5 8.118l-2.619-2.62A63303.13 63303.13 0 0 0 4.74 9.075L2.065 12.12a1.287 1.287 0 0 0 1.816 1.816l3.06-2.688 3.56-3.129zM7.12 4.094a4.331 4.331 0 1 1 4.786 4.786l-3.974 3.493-3.06 2.689a2.787 2.787 0 0 1-3.933-3.933l2.676-3.045 3.505-3.99z"/></svg></button>
+        <!-- ===================================================================
+             O BOTAO (⋯) — as ferramentas RARAS saem da linha
+             ===================================================================
+             **O operador, duas vezes:** *"a barra inferior mt ruim e com botoes
+             dificeis de ver"* e *"desalinhado sem divs premium texto solto
+             icones invisiveis botoes que n sei pra quer servem".*
+
+             ***E a medicao disse o que estava errado:***
+
+                 o #player-dock ....... ** 113px **   (o Spotify tem **72**)
+                 o .player-tools ...... ** 92px **    em DUAS linhas
+                 as linhas de y ....... ** 6 **       (o Spotify tem **2**)
+                 os <select> .......... ** 3**, de 17px — *e o Spotify tem ZERO*
+
+             **A CONTA, e ela e aritmetica e nao gosto:**
+
+                 a soma dos 13 filhos ... 796px
+                 a largura da caixa ..... 549px
+                 -> quebra em DUAS linhas: 44 + 4 + 44 = **92**
+                 -> e 92 + 20 de padding = **113px**
+
+             > ***Um `flex-wrap` so faz os itens DESCEREM. Ele nao encolhe a
+             > barra.*** *Para encolher, e preciso TIRAR COISA DA LINHA.*
+
+             **O que sai para o (⋯):** *velocidade, timer, crossfade, volume e o
+             rotulo VOL — **~396px** dos 796.*
+
+             > ***E o Spotify faz o mesmo:*** *13 controles em 72px porque **so
+             > mostra o essencial**, e o resto vive num menu.*
+
+             ***E o `title` de cada um diz o que ele faz*** — *a queixa era
+             "botoes que n sei pra quer servem".*
+             =================================================================== -->
+        <button id="tools-toggle" class="icon-button" type="button" aria-label="Mais ferramentas" aria-expanded="false" aria-controls="tools-panel" title="Mais ferramentas — velocidade, timer, crossfade, volume"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 10.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5zm0-1.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" fill="currentColor"/><path d="M3 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm6 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm6 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0z" fill="currentColor"/></svg></button>
+        <!-- ===================================================================
+             O `#2035` — *e o `?` deixa de ser o do Electron, *e a AJUDA passa
+             a viver no menu do `⋯` (o `#tools-panel`)*
+
+             ===================================================================
+             ***O operador, com o `?` circulado a vermelho:***
+
+             > ### ***"o que seria esse ponto de navegaçao"*** *— *e depois:*
+             > ### ***"vamos deixar ele mais bonito ... que ele seja uma ajuda aos
+             > ### controles e funcionalidades do app *tal como os 3 pontinhos
+             > ### superior do spotify"***
+
+             ***E o `#2016` mediu de onde ele vinha:*** *o `main.mjs` tinha
+             `autoHideMenuBar: true` *e **nenhum** menu construido — *logo o `?`
+             era o menu **por omissao do Electron**, *vazio.*
+
+             -------------------------------------------------------------------
+             O `#2079` — *e a ajuda entrou no menu que JA EXISTE*
+             -------------------------------------------------------------------
+             ***O operador corrigiu-me:***
+
+             > ### ***"eu nao quero mais um botao na area inferior perto do
+             > ### player igual voce fez eu quero um menu que abre ao clicar nos
+             > ### 3 potinhos e la vai ter ajuda"***
+
+             *Logo: *o botao `#ajuda-toggle` que eu tinha posto na barra **saiu**
+             *— *e a Ajuda passou a ser um item do `⋯` (`#ajuda-abrir`, *dentro
+             * do `#tools-panel`).*
+
+             ***E os atalhos do painel foram MEDIDOS, nao lembrados*** *—
+             *lidos de `app.js` `L7305-7389`, *o unico `keydown` do documento:*
+
+                 `Ctrl+M` ... o mini player        |  `M` ......... Gostei
+                 `Esc` ...... sai do mini player   |  `Espaco` .... tocar/pausar
+                 `/` ........ a busca              |  `Ctrl+<-/->` . faixa anterior/seguinte
+                 `V` ........ a vitrine            |  `Ctrl+^/v` .. volume +/-5%
+             =================================================================== -->
+        <button id="queue-toggle" class="icon-button" type="button" aria-label="Abrir fila" aria-pressed="false" title="Fila"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M15 15H1v-1.5h14V15zm0-4.5H1V9h14v1.5zm-14-7A2.5 2.5 0 0 1 3.5 1h9a2.5 2.5 0 0 1 0 5h-9A2.5 2.5 0 0 1 1 3.5zm2.5-1a1 1 0 0 0 0 2h9a1 1 0 1 0 0-2h-9z"/></svg></button>
+        <!-- CROSSFADE, VOLUME E O ROTULO VOL — **foram para o (⋯)**.
+             O `id` de cada um NAO mudou: o `app.js` continua achando os tres
+             pelo mesmo nome. *O que mudou foi o PAI, e nao a identidade.* -->
+        <button id="eq-toggle" class="icon-button" type="button" aria-label="Abrir equalizador" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2 13h2V7H2v6zm5 0h2V3H7v10zm5 0h2V9h-2v4zM1 7h4v1.5H1V7zm5-4h4v1.5H6V3zm5 6h4v1.5h-4V9z"/></svg></button>
+        <!-- ===================================================================
+             O DISCO — a escolha do operador, pedida DUAS vezes
+             ===================================================================
+             **Pedido literal:** *"permitir a escolha do usuario se ele quer
+             deixar o disco quadrado ou o disco redondo ou somente a capa"*
+
+             **Ele cicla pelos tres**, e o ROTULO diz em qual esta — *o mesmo
+             desenho do filtro da biblioteca e da letra, que ja funcionam.*
+
+                 capa  ->  quadrado  ->  redondo  ->  capa
+
+             *E o `data-disco` no `body` governa o CSS — *seguindo o
+             `dataset.mini`, que e o padrao provado do projeto.*
+             =================================================================== -->
+        <button id="disco-toggle" class="icon-button" type="button" aria-label="Como desenhar o disco" title="Disco: só a capa — clique para alternar" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button>
+        <!-- A VITRINE.
+             Abre por CIMA, e nao como rota: o `#/` continua sendo o mesmo, e o
+             botao voltar nao muda de comportamento. **A decisao esta no ADR e
+             no documento de analise** — mexer no roteador custaria refazer os
+             testes de navegacao, que ja custaram tres defeitos.
+             `aria-expanded` no botao e `role="dialog"` com `aria-modal`: e o
+             que um leitor de tela precisa para saber que a tela mudou. -->
+        <!-- ===================================================================
+             A VITRINE — e o defeito era de DESCOBERTA, nao de existencia
+             ===================================================================
+             **O operador disse, literalmente:** *"ainda nao achei as vitrinis
+             de musica"* — *e a vitrine EXISTE (ele mesmo mandou print dela).*
+
+             **MEDIDO: o botao tinha `aria-label`, e nada mais.**
+
+                 aria-label="Abrir a vitrine"
+
+             > ***O `aria-label` serve ao LEITOR DE TELA. Para quem enxerga,
+             > havia so um retangulo com um triangulo de play dentro — ao lado
+             > de cinco outros icones pequenos e sem rotulo.***
+
+             *E o operador olhou para ele e viu "mais um icone de play" — nao
+             um lugar onde ha capa grande, letra sincronizada e a fila.*
+
+             **O que muda:**
+                 1. o `title` DESCREVE o que tem la dentro, e diz o atalho
+                 2. o atalho `V` — como o `Ctrl+M` do mini player e o `/` da busca
+                 3. e o `aria-label` fica, para quem usa leitor de tela
+             =================================================================== -->
+        <button id="vitrine-toggle" class="icon-button" type="button" aria-label="Abrir a vitrine" title="Vitrine — capa grande, letra sincronizada e a fila daqui pra frente (V)" aria-pressed="false" aria-expanded="false" aria-controls="vitrine"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h11A1.5 1.5 0 0 1 15 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9zM2.5 3.5v9h11v-9h-11z"/><path d="M6.3 5.9 10.6 8l-4.3 2.1V5.9z"/></svg></button>
+        <!-- ===================================================================
+             O LINK DA FONTE — e ele dizia so "Fonte", colado na borda
+
+             ===================================================================
+             **MEDIDO em 22/10/2026, no dock:**
+
+                 #player-source   **30x15**   em(1841,950)
+                 cor=rgba(255,255,255,.7)   font-size=**11.52px**
+                 distancia da borda direita do pai: **0px**
+                 ** esta cortado? SIM (encosta na borda)**
+
+             ***E o operador viu:***
+             *"deslinhado sem divs premium **texto solto** icones invisiveis botoes
+             que n sei pra quer servem"*
+
+             > ***"Fonte" sozinho, cortado na borda, e de `11,5px`:***
+             > ***e exactamente o "texto solto" que ele descreveu.***
+
+             ***Mas o link tem razao de existir:*** *e a **atribuicao** de quem
+             entrega o audio - *e o `app.js` o aponta para o YouTube ou para o
+             Audius conforme a faixa.*
+
+             **O conserto:** *ele ganha o **icone** de link externo (como os outros
+             botoes da barra tem icone), o **texto diz o que e**, e o **respiro**
+             que falta na borda direita.
+             =================================================================== -->
+        <a id="player-source" class="player-source" href="https://audius.co" target="_blank" rel="noopener noreferrer" title="Abrir a fonte desta faixa no site original"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M9.25 1.5a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V3.56L8.53 8.78a.75.75 0 0 1-1.06-1.06l5.22-5.22H10a.75.75 0 0 1-.75-.75zM3.25 3.5c-.69 0-1.25.56-1.25 1.25v8c0 .69.56 1.25 1.25 1.25h8c.69 0 1.25-.56 1.25-1.25V8.5a.75.75 0 0 1 1.5 0v4.25A2.75 2.75 0 0 1 11.25 15.5h-8A2.75 2.75 0 0 1 .5 12.75v-8A2.75 2.75 0 0 1 3.25 2h4.25a.75.75 0 0 1 0 1.5H3.25z"/></svg><span>Fonte</span></a>
+      </div>
+      <!-- ===================================================================
+           O PAINEL DO (⋯) — velocidade, timer, crossfade e volume
+
+           ===================================================================
+           ***E ele fica FORA do `.player-tools`.***
+
+           > *Isso e o ponto inteiro da mudanca:* dentro do `.player-tools`, os
+           > cinco itens continuariam contando na largura da linha — *e a barra
+           > nao encolheria.*
+
+           **MEDIDO:** *os cinco somam `~396px` dos `796` que nao cabiam em
+           `549`.* ***Tirando-os da linha, o `.player-tools` cai de `92px` (duas
+           linhas) para `44px` (uma) — e o dock vai de `113` para `~64`.***
+
+           > *O nosso alvo era o `72` do Spotify. **A conta da `64`.***
+
+           ***E o metodo de abrir e o mesmo do `#source-dialog`:*** *um botao com
+           `aria-expanded` e `aria-controls`, e o painel com `role="dialog"`.*
+           *O `Esc` fecha, e o clique fora tambem — o mesmo padrao que ja
+           funciona nos outros paineis do app.*
+           =================================================================== -->
+      <div id="tools-panel" class="tools-panel" role="dialog" aria-label="Mais ferramentas" hidden>
+        <p class="tools-titulo">Mais ferramentas</p>
+        <label class="tools-linha" for="playback-speed">
+          <span class="tools-rotulo">Velocidade</span>
+          <select id="playback-speed" aria-label="Velocidade de reprodução"><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="0.85">0,85×</option><option value="1" selected>1×</option><option value="1.15">1,15×</option><option value="1.25">1,25×</option><option value="1.5">1,5×</option><option value="2">2×</option></select>
+        </label>
+        <label class="tools-linha skip-silencio-linha" for="tools-preserves-pitch">
+          <span class="tools-rotulo">Manter tom original</span>
+          <input id="tools-preserves-pitch" type="checkbox" checked />
+        </label>
+        <label class="tools-linha" for="sleep-timer">
+          <span class="tools-rotulo">Temporizador</span>
+          <select id="sleep-timer" aria-label="Temporizador para pausar"><option value="0">Sem timer</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option><option value="end-of-track">Fim da faixa</option></select>
+        </label>
+        <p id="sleep-timer-status" class="tools-status" aria-live="polite" hidden></p>
+        <div class="ab-loop-bloco" role="group" aria-label="Loop de seção A–B">
+          <div class="ab-loop-topo">
+            <span class="tools-rotulo">Loop A–B</span>
+            <span id="ab-loop-status" class="ab-loop-status" aria-live="polite">Inativo</span>
+          </div>
+          <div class="ab-loop-controles">
+            <button id="ab-loop-a" class="text-button ab-loop-btn" type="button" aria-pressed="false" title="Marcar início A (tecla [)">Marcar A</button>
+            <button id="ab-loop-b" class="text-button ab-loop-btn" type="button" aria-pressed="false" title="Marcar fim B (tecla ])">Marcar B</button>
+            <button id="ab-loop-clear" class="ab-loop-btn" type="button" title="Limpar loop A–B (tecla \)">Limpar</button>
+          </div>
+        </div>
+        <label class="tools-linha skip-silencio-linha" for="skip-silence-toggle">
+          <span class="tools-rotulo">Pular silêncio final</span>
+          <input id="skip-silence-toggle" type="checkbox" />
+        </label>
+        <!-- CROSSFADE. O padrao e DESLIGADO (valor 0).
+             MOTIVO, e nao e preferencia de gosto: ligar o crossfade monta o
+             Web Audio, e a partir de `createMediaElementSource` o `audio.volume`
+             PARA DE TER EFEITO. Ligar por padrao mexeria no som de quem nunca
+             pediu — e o sintoma (slider inerte) nao teria causa aparente.
+             Valores discretos e nao slider: a janela de antecipacao e calculada
+             a partir dos segundos, e "3,7 s" nao ajuda ninguem. -->
+        <label class="tools-linha" for="crossfade-seconds">
+          <span class="tools-rotulo">Crossfade</span>
+          <select id="crossfade-seconds" aria-label="Crossfade entre faixas"><option value="0" selected>Sem crossfade</option><option value="2">2 s</option><option value="4">4 s</option><option value="6">6 s</option><option value="8">8 s</option><option value="12">12 s</option></select>
+        </label>
+        <label class="tools-linha" for="player-volume">
+          <span class="tools-rotulo">Volume</span>
+          <input id="player-volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value="0.8" />
+        </label>
+        <!-- =================================================================
+             O `#2079` — *e a AJUDA entra AQUI, *no menu que ja existe*
+
+             =================================================================
+             ***O operador, depois de me ver acrescentar um botao novo:***
+
+             > ### ***"relembrando eu nao quero mais um botao na area inferior
+             > ### perto do player igual voce fez eu quero um menu que abre ao
+             > ### clicar nos 3 potinhos e la vai ter ajuda"***
+
+             ***E o `#2054`: *o `⋯` **ja existe** *(`#tools-toggle`, *«Mais
+             ### ferramentas») *— *e o que faltava era a **Ajuda** la dentro,
+             *e nao mais um icone numa barra com dez.***
+
+             ***E o `#2078`: *o menu do Spotify estava na **imagem** que ele
+             mandou:*** *«Ajuda» como ultimo grupo, *depois de «Arquivo»,
+             «Editar», «Exibir» e «Reproducao» — *e com o `F1` ao lado.*
+
+             ***E o `#2202` tirou-o DAQUI.*** *O operador corrigiu-me:*
+
+             > ### ***"eu queria no topo superior e nao nos 3 pontos que temos
+             > ### inferiores ali o menu de ajuda"***
+
+             *Logo a Ajuda vive no menu dos **tres pontinhos de cima**
+             (`#menu-do-topo`), *e este painel volta a ser so o que e dele:
+             velocidade, temporizador, crossfade e volume.*
+             ================================================================= -->
+      </div>
+      <!-- =====================================================================
+           O `#2035` — O PAINEL DE AJUDA — *e o `?` abre isto*
+
+           =====================================================================
+           ***Os atalhos foram MEDIDOS*** *(`app.js` `L7305-7389`) *e as
+           funcionalidades **dizem o que os botoes dizem** *— *nada aqui foi
+           inventado. *Cada linha traz o **atalho**, *o **nome** *e o **onde**.
+           ===================================================================== -->
+      <audio id="audio-player" preload="metadata"></audio>
+      <!-- O SEGUNDO CANAL DO CROSSFADE.
+           Um crossfade precisa de DUAS fontes soando ao mesmo tempo, e cada
+           `<audio>` so pode ter UMA `MediaElementSource` (chamar de novo lanca
+           `InvalidStateError`). Entao a segunda faixa precisa do proprio
+           elemento.
+           `preload="none"` de proposito: ele so recebe `src` quando um fade
+           comeca. Carregar antes gastaria dados de quem nunca liga o crossfade.
+           Mesmo volume e `crossorigin` do primeiro, para a troca nao ter
+           diferenca de ganho nem de politica de origem. -->
+      <audio id="audio-player-b" preload="none"></audio>
+    </section>
+
+    <!-- A VITRINE — tela cheia por cima.
+         O que ela mostra ja existe no app: a capa do `#player-art`, o titulo e
+         o artista do dock, a LETRA SINCRONIZADA do `#lyrics-content` e a fila
+         do `#queue-panel`. **A vitrine nao busca nada — ela mostra o que ja
+         chegou.** *Escrever um segundo buscador de letra seria o defeito que o
+         cofre ja avisou: "nao criar segundo buscador paralelo".*
+         O fundo tem DUAS camadas, e as duas vem da mesma capa: a imagem
+         desfocada, e a cor dominante por cima. E o que as imagens de
+         referencia mostram. -->
+    <div id="vitrine" class="vitrine" role="dialog" aria-modal="true" aria-labelledby="vitrine-title" hidden>
+      <div class="vitrine-fundo" aria-hidden="true">
+        <img id="vitrine-fundo-capa" alt="" />
+        <!-- ===============================================================
+             O CAMPO FLUIDO — portado do `shaders/liquid_backdrop.frag`
+
+             ===============================================================
+             ***O shader deles diz de si mesmo:***
+
+                 // o campo fluido do player imersivo (`LiquidBackdrop.metal`):
+                 // ruido em camadas, deformado duas vezes, e colorido a partir
+                 // da paleta da capa.
+                 // **o campo depende do TAMANHO DO ITEM, e nao do da textura**
+                 // - *por isso e desenhado pequeno e desfocado.*
+
+             > ***E é exactamente isso que este canvas faz:*** *ele mede
+             > **`64x64`** — *não a tela* — e o CSS amplia-o com um desfoque.*
+
+             -------------------------------------------------------------------
+             E POR QUE UM CANVAS, e nao mais CSS
+             -------------------------------------------------------------------
+             ***O `fBm` do shader tem `5` oitavas, e ele o avalia `5` vezes por
+             pixel.*** *São **`25` amostras de ruído por pixel.***
+
+             > ***Em GPU é nada. Em JavaScript, num canvas 2D, seria caro demais.***
+
+             ***E a saída é a que eles próprios descrevem:*** *o campo é desenhado
+             **pequeno** (os `64x64` são `4.096` pixels), e depois ampliado e
+             desfocado — *e o resultado é o mesmo, porque o campo é suave.*
+
+             > ***E ele fica `aria-hidden`:*** *é decoração. Quem lê a tela não
+             > perde nada, e ninguém fica preso num elemento que não faz nada.*
+             =============================================================== -->
+        <canvas id="vitrine-campo" class="vitrine-campo" width="64" height="64"></canvas>
+      </div>
+      <header class="vitrine-topo">
+        <button id="vitrine-close" class="icon-button" type="button" aria-label="Fechar a vitrine (Esc)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2.5 2.5 13.5 13.5m0-11-11 11" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg></button>
+        <p class="vitrine-fonte" id="vitrine-fonte"></p>
+      <!-- ===================================================================
+           2026-10-25 — O «AJUSTAR» VAI PARA O CANTO SUPERIOR DIREITO
+           ===================================================================
+           O operador: «pode ser um botao chamado ajustar mesmo style do
+           preferencias do home em algum canto superior direito ou esquerdo e ai
+           abre o sub menu com as configuraçoes» — e depois: «superior direito
+           encaixa melhor».
+
+           O QUE SAIU DAQUI, E PORQUE:
+
+               #vtr-visual-estilo ........... ESPELHO (app.js:8616 faz so
+               #vtr-visual-forma ............ `textContent = ...`). O dono do
+               #vtr-visual-modo ............. estado e o PAINEL: os `#pref-eq-*`
+               #vtr-visual-sensibilidade .... chamam `definirOEqualizador()`
+                                             em `qol-ui.mjs:556-593`.
+
+           «Os quatro controlos da barra so MOSTRAVAM o estado. Quem o escreve e
+           o painel — logo havia dois sitios a dizer a mesma coisa, e um deles a
+           mentir quando o outro mudava.»
+
+           #vtr-visual-ligar FICA — ele e um dono de verdade (app.js:9147 alterna
+           o `ligado`), e e o unico fora do painel.
+           =================================================================== -->
+      <div class="vitrine-acoes">
+        <button id="vtr-cena-toggle" type="button" aria-label="Alternar cena visual da vitrine" title="Alternar cena da vitrine: Padrão, Cinema ou Vinil (tecla C)">Cena: Padrão</button>
+        <button id="vtr-estudio-toggle" class="text-button vitrine-estudio-btn" type="button" aria-pressed="false" aria-controls="vtr-estudio-card" title="Estúdio de áudio: Equalizador, Velocidade e Tom (tecla E)">Estúdio</button>
+        <button id="vtr-visual-ligar" class="icon-button" type="button" aria-pressed="false"
+                aria-label="Ligar o visualizador" title="Ligar o visualizador"><svg data-icon="ligado" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24Zm0 192a88 88 0 1 1 88-88 88.1 88.1 0 0 1-88 88Zm0-136a48 48 0 1 0 48 48 48.05 48.05 0 0 0-48-48Zm0 80a32 32 0 1 1 32-32 32 32 0 0 1-32 32Z"/></svg></button>
+        <!-- O botao PEDIDO, com o estilo do «Preferências» do Home:
+             `.extension-actions button` (styles.css:1040) — a pilula.
+             Reutiliza a regra em vez de a copiar. -->
+        <div class="extension-actions">
+          <button id="vtr-visual-painel" type="button"
+                  aria-controls="vtr-visual-ajustes" aria-expanded="false"
+                  aria-label="Ajustar o visual" title="Ajustar o visual">Ajustar</button>
+        </div>
+      </div>
+      </header>
+      <div class="vitrine-corpo">
+        <div class="vitrine-capa-area">
+          <!-- ===============================================================
+               O VISUALIZADOR — o anel em volta da capa
+               ===============================================================
+               **O pedido do operador, duas vezes:** *"os sonsinhoz em volta do
+               disco"* e *"tem os equalizadores em volta do disco na vitrine".*
+
+               ***E NAO e o painel de sliders:*** *e um VISUALIZADOR DE AUDIO, e
+               a tela de configuracao da referencia diz o que ele tem:*
+
+                   "Show audio visualizers" [LIGA/DESLIGA]
+                   Style:  Normal | **Circular**
+                   Shape:  **Bars** | Wave
+                   Sensitivity 120%
+
+               **O `<canvas>` fica ATRAS da capa** (o `z-index`), e o desenho vem
+               de `src/visualizador-desenho.mjs`.
+               =============================================================== -->
+          <!-- ===============================================================
+               2026-10-25. O DISCO E O ANEL PASSAM A PARTILHAR O MESMO PAI
+               ===============================================================
+               ***O operador, com a imagem anotada:*** *«o equalizador esta
+               deslocado para a direita e nao acompanha o centro do disco»* · *«o
+               centro exato do equalizador deve coincidir com o centro exato da
+               imagem circular do album»* · *«nao quero o equalizador
+               posicionado em relacao a tela inteira, mas sim em relacao ao
+               proprio disco»*.
+
+               ***E ele pediu explicitamente:*** *«nao quero apenas uma correcao
+               visual temporaria usando margin, top, left ou transform com
+               valores arbitrarios. Quero que seja corrigida a ESTRUTURA do
+               layout e a logica de dimensionamento».*
+
+               ANTES:  `.vitrine-capa-area` (grid) tinha QUATRO filhos --
+                       o canvas, a capa, o titulo e o artista. *O canvas era
+                       `position: absolute` com `top: 0; left: 0`, e ancorava ao
+                       CANTO dessa area — *nao ao centro da capa.* **Medido: a
+                       capa em `relX 651` e o canvas em `relX -42` — 693 px de
+                       desvio.**
+
+               AGORA:  um `.vitrine-disco` que e' o **contaIner de referencia**
+                       dos dois, e so' dos dois. *O canvas e a capa ficam
+                       irmaos DENTRO dele, e o centro passa a ser o mesmo **por
+                       construcao** — nao por `margin` nem por `transform`.*
+
+                       .vitrine-disco ...... `position: relative`, `aspect-ratio: 1`
+                       canvas .............. `inset: 0` (enche o pai)
+                       capa ................ `81.9%` = `1 / 1.22` — *o anel
+                                             fica 22% maior que o disco, como
+                                             era o `scale(1.22)`, mas agora **no
+                                             pai**, onde nao desalinha nada.*
+
+               *E o titulo e o artista saem para fora do disco:* *eles nao
+               participam do alinhamento, e eram dois dos quatro filhos que
+               empurravam o grid.*
+               =============================================================== -->
+          <div class="vitrine-disco">
+            <canvas id="vitrine-visualizador" class="vitrine-visualizador" aria-hidden="true"></canvas>
+            <!-- =============================================================
+                 2026-10-26 — O RECORTE E O GIRO MORAM EM ELEMENTOS DIFERENTES
+                 =============================================================
+                 ***A queixa do operador, palavra por palavra:*** *"faz o disco
+                 girar quando a musica tocar".*
+
+                 ***E o disco nao girava — o CSS dizia `animation: none`, e
+                 dizia-o por uma razao verdadeira:***
+
+                     o `clip-path: path()` estava **no proprio elemento da arte**
+                     um `clip-path` **roda com o elemento**
+                     logo a arte a rodar rodava o RECORTE dela tambem
+                     e a onda da capa deixava de coincidir com a do anel
+
+                 *O comentario que la' esta' resume-o bem:* *"duas ondas a rodar
+                 em fases diferentes sao duas ondas — e o desenho passa a ter
+                 um defeito que antes nao tinha."*
+
+                 ***A razao estava certa e a conclusao errada.*** *O que nao
+                 pode rodar e' o RECORTE; a arte pode.*
+
+                 > ### ***"Nao era o giro que estava errado: era o giro estar no
+                 > ### mesmo elemento que o recorte."***
+
+                 **A correcao: separar os dois.**
+
+                     `.vitrine-capa-aro`  ... o RECORTE.  **Fica.**
+                     `.vitrine-capa` ...... a ARTE.     **Gira.**
+
+                 *E o `ArtworkImage.qml` deles confirma a leitura:* *«o circulo
+                 por onde a linha do squiggle corre, a partir do centro da capa
+                 … **um visualizador de anel e' cortado ao longo dele**».*
+                 *O `path()` ondulado e' o caminho **do ANEL** — *nunca foi da
+                 capa.* *Estava aplicado ao elemento errado, e ao elemento que
+                 gira.*
+                 ============================================================= -->
+            <div class="vitrine-capa-aro">
+              <img id="vitrine-capa" class="vitrine-capa" alt="" />
+            </div>
+          </div>
+          <h2 id="vitrine-title" class="vitrine-titulo">Nenhuma faixa</h2>
+          <p id="vitrine-artista" class="vitrine-artista"></p>
+        </div>
+        <div class="vitrine-letra" id="vitrine-letra" aria-live="polite"></div>
+        <section id="vtr-estudio-card" class="vtr-estudio-card" aria-label="Estúdio de áudio: Equalizador, Velocidade e Tom" hidden>
+          <div class="vtr-glass-panel vtr-eq-panel">
+            <div class="vtr-panel-topo">
+              <span class="vtr-panel-titulo">Equalizador</span>
+              <div class="vtr-panel-controles">
+                <select id="vtr-eq-preset" aria-label="Preset do equalizador na vitrine"></select>
+                <button id="vtr-eq-power" class="text-button vtr-eq-power" type="button" aria-pressed="false">Desligado</button>
+              </div>
+            </div>
+            <canvas id="vtr-eq-canvas" class="vtr-eq-canvas" width="440" height="128" aria-hidden="true"></canvas>
+            <div id="vtr-eq-bands" class="vtr-eq-bands" role="group" aria-label="Ganho das 10 bandas do equalizador"></div>
+          </div>
+          <div class="vtr-glass-panel vtr-tempo-panel">
+            <div class="vtr-panel-topo">
+              <span class="vtr-panel-titulo">Velocidade &amp; Tom</span>
+              <div class="vtr-panel-controles">
+                <output id="vtr-tempo-valor" class="vtr-tempo-valor" for="vtr-tempo-slider">1,00×</output>
+                <button id="vtr-tempo-reset" class="text-button" type="button" title="Restaurar velocidade 1,00×">1,0×</button>
+              </div>
+            </div>
+            <input id="vtr-tempo-slider" class="vtr-tempo-slider" type="range" min="0.5" max="2" step="0.05" value="1" aria-label="Velocidade da reprodução na vitrine" />
+            <label class="vtr-pitch-row" for="vtr-preserves-pitch">
+              <span>Manter tom original</span>
+              <input id="vtr-preserves-pitch" type="checkbox" checked />
+            </label>
+            <small class="vtr-pitch-nota">Desative em 0,85× para efeito Slowed/vinil natural ou em 1,20× para Nightcore.</small>
+          </div>
+        </section>
+      </div>
+      <div class="vitrine-fila-wrap carrossel-wrap" id="vitrine-fila-wrap">
+        <button id="vtr-fila-prev" class="carrossel-seta carrossel-seta--esq" type="button" aria-label="Rolar fila da vitrine para a esquerda" title="Rolar fila para a esquerda">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.25 5.25 8 10 12.75"></path></svg>
+        </button>
+        <div class="vitrine-fila" id="vitrine-fila" aria-label="Próximas faixas"></div>
+        <button id="vtr-fila-next" class="carrossel-seta carrossel-seta--dir" type="button" aria-label="Rolar fila da vitrine para a direita" title="Rolar fila para a direita">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.25 10.75 8 6 12.75"></path></svg>
+        </button>
+      </div>
+      <!-- ===================================================================
+           O TRANSPORTE DA VITRINE — o pedido que o operador fez DUAS vezes
+           ===================================================================
+           **Ele disse, literalmente:**
+
+               "tbm nao ta tendo como pausar a musica se tiver na vitrine
+                nem a barra de tempo da musica para poder mudar pelo tempo ne"
+
+           **MEDIDO, com a sonda da vitrine — sete controles AUSENTES:**
+
+               .transport .......... NAO EXISTE na vitrine
+               .transport-buttons .. NAO EXISTE na vitrine
+               .timeline ........... NAO EXISTE na vitrine
+               #player-toggle ...... NAO EXISTE na vitrine
+               #player-previous .... NAO EXISTE na vitrine
+               #player-next ........ NAO EXISTE na vitrine
+
+           > ***Nao era "escondido": nao existia.*** *A vitrine tomava a tela
+           > inteira e nao tinha como pausar.*
+
+           -------------------------------------------------------------------
+           E SAO CONTROLES PROPRIOS, e nao os do dock
+           -------------------------------------------------------------------
+           *O `#player-dock` esta **fora** da vitrine, e a vitrine cobre a tela —
+           entao reaproveitar os mesmos `id` nao funciona: **`id` e unico por
+           documento**.*
+
+           **Estes nascem com `data-vitrine-*`, e o `app.js` os liga ao MESMO
+           audio** — *e o `mostrarIcone` pinta os dois pares quando o estado muda.*
+           =================================================================== -->
+      <!-- ===================================================================
+           O TRANSPORTE DA VITRINE — **em esquadro com o dock**
+
+           ===================================================================
+           **MEDIDO em 22/10/2026, e o operador viu:**
+
+               "player fora de esquadro, totalmente diferente dos outros players"
+
+           ***E a medicao confirmou:***
+
+               #vtr-transporte  1889x44  display=flex  **justify-content: center**
+                 dentro: vtr-anterior **32x32** · vtr-play **32x32** · vtr-proximo **32x32**
+
+               e o do dock:
+                 player-shuffle **44x44** · player-previous 44x44 · player-toggle 44x44
+                 player-next 44x44 · player-repeat **44x44**
+
+           > ***Tres controles em vez de cinco, em `32px` em vez de `44`, e centrados
+           > numa faixa de `1889px`.***
+
+           **A REFERENCIA, que o operador mandou (o print do repo `swiftify`):**
+
+               [shuffle] [anterior] [play] [proximo] [repeat]
+
+           ***E o volume numa barra propria, abaixo.***
+
+           ***E o `#vtr-letra` e o `#vtr-disco` entram AQUI:*** *o operador disse
+           "a vitrini esta sem as opçoes de ver as letras da musicas, a de trocar
+           o disco, a de ativar e desativar o giro" — *e os dois estavam SO no
+           dock (`na-vitrine=NAO`).*
+
+           ***Todos delegam ao botao do dock*** — *o padrao que ja existe no
+           `app.js:5486-5488`, para os dois nao poderem divergir.*
+           =================================================================== -->
+      <div class="vitrine-transporte" id="vtr-transporte">
+        <button id="vtr-shuffle" class="icon-button" type="button" aria-label="Ordem aleatória" aria-pressed="false" title="Ordem aleatória"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a3.75 3.75 0 0 0-2.873 1.34l-6.173 7.356A2.25 2.25 0 0 1 .39 12.5H0V14h.391a3.75 3.75 0 0 0 2.873-1.34l6.173-7.356a2.25 2.25 0 0 1 1.724-.804h1.947l-1.017 1.018a.75.75 0 0 0 1.06 1.06L15.98 3.75 13.15.922zM.391 3.5H0V2h.391c1.109 0 2.16.49 2.873 1.34L4.89 5.277l-.979 1.167-1.796-2.14A2.25 2.25 0 0 0 .39 3.5z"/><path d="m7.5 10.723.98-1.167.957 1.14a2.25 2.25 0 0 0 1.724.804h1.947l-1.017-1.018a.75.75 0 1 1 1.06-1.06l2.829 2.828-2.829 2.828a.75.75 0 1 1-1.06-1.06L13.109 13H11.16a3.75 3.75 0 0 1-2.873-1.34l-.787-.937z"/></svg></button>
+        <button id="vtr-anterior" class="icon-button" type="button" aria-label="Faixa anterior"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg></button>
+        <button id="vtr-play" class="player-toggle" type="button" aria-label="Pausar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="pause" fill="currentColor"><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="play" hidden fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg></button>
+        <button id="vtr-proximo" class="icon-button" type="button" aria-label="Próxima faixa"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg></button>
+        <button id="vtr-repeat" class="icon-button" type="button" aria-label="Repetir" aria-pressed="false" title="Repetir"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M7.5 3.5a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 7.5 3.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M8 4.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0v-5.5A.75.75 0 0 1 8 4.5z"/></svg></button>
+        <!-- **SEM divisor.** *O Spotify nao tem traco entre os grupos:* *o que
+             separa e a COR (cinza no transporte, branco 70% nas ferramentas) e a
+             posicao. **MEDIDO nos 13 controles dele, na `9222`.*** -->
+        <button id="vtr-letra" class="icon-button" type="button" aria-label="Letra na vitrine" aria-pressed="false" title="Letra"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M13.426 2.574a2.831 2.831 0 0 0-4.797 1.55l3.247 3.247a2.831 2.831 0 0 0 1.55-4.797zM10.5 8.118l-2.619-2.62A63303.13 63303.13 0 0 0 4.74 9.075L2.065 12.12a1.287 1.287 0 0 0 1.816 1.816l3.06-2.688 3.56-3.129zM7.12 4.094a4.331 4.331 0 1 1 4.786 4.786l-3.974 3.493-3.06 2.689a2.787 2.787 0 0 1-3.933-3.933l2.676-3.045 3.505-3.99z"/></svg></button>
+        <button id="vtr-disco" class="icon-button" type="button" aria-label="Como desenhar o disco" aria-pressed="false" title="Disco: capa, quadrado ou redondo"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg></button>
+      </div>
+      <!-- **E a barra de tempo**, com os mesmos ids logicos — *o `app.js` a
+           alimenta no `timeupdate`, que ja roda.* -->
+      <div class="vitrine-tempo">
+        <span id="vtr-decorrido">0:00</span>
+        <div class="timeline-trilha">
+          <canvas id="vtr-waveform" class="waveform-canvas" aria-hidden="true" width="280" height="28"></canvas>
+          <input id="vtr-progresso" aria-label="Posição da faixa na vitrine" type="range" min="0" max="100" value="0" />
+          <span id="vtr-hover-time" class="timeline-preview-tempo" aria-hidden="true" hidden>0:00</span>
+        </div>
+        <span id="vtr-duracao">0:00</span>
+      </div>
+      <!-- ===================================================================
+
+      -->
+      <div class="vitrine-volume-linha">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor" width="15" height="15"><path d="M9.741.85a.75.75 0 0 1 .375.65v13a.75.75 0 0 1-1.125.65l-6.925-4a3.642 3.642 0 0 1-1.33-4.967 3.639 3.639 0 0 1 1.33-1.332l6.925-4a.75.75 0 0 1 .75 0zm-6.924 5.3a2.139 2.139 0 0 0 0 3.7l5.8 3.35V2.8l-5.8 3.35zm8.683 4.29V5.56a2.75 2.75 0 0 1 0 4.88z"/><path d="M11.5 13.614a5.752 5.752 0 0 0 0-11.228v1.55a4.252 4.252 0 0 1 0 8.127v1.55z"/></svg>
+        <input id="vtr-volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Volume na vitrine" />
+      </div>
+      <!-- O PAINEL que o botao abre — *fechado por omissao, e so dentro da vitrine.* -->
+      <div class="vitrine-ajustes" id="vtr-visual-ajustes" hidden>
+        <fieldset class="pref-disco-e-eq" id="vtr-disco-e-eq">
+          <legend>Disco e equalizador</legend>
+
+          <!-- ***O DISCO fica so com a NOTA:*** *o `#vtr-disco` (`L696`) ja o cicla.*
+               *E a `#1382`: *nao se duplica o controlo — *diz-se onde ele esta.* -->
+          <p class="pref-nota" id="vtr-disco-nota" role="status" aria-live="polite">
+            O desenho do disco muda no botao do disco, aqui em cima.
+          </p>
+
+          <label class="pref-liga" for="pref-eq-ligado">
+            <input id="pref-eq-ligado" type="checkbox" />
+            Equalizador — o anel e as barras em volta do disco
+          </label>
+
+          <div class="pref-eq-campos" id="pref-eq-campos">
+            <!-- ============================================================
+                 ***§12.6 — OS PRESETS, e o porque de eles virem PRIMEIRO***
+                 ============================================================
+                 *O plano pede «Suave, Equilibrado (padrao), Bass Boosted e
+                 Cinematografico».* *Eles escrevem os QUATRO campos abaixo —
+                 *por isso estao acima deles, como um atalho que se ve' antes
+                 de se ver o que ele mexe.*
+
+                 ***E o botao «Personalizado» e' o estado honesto*** *— *nao um
+                 quinto preset.* *Ele aparece marcado quando os numeros nao
+                 batem com nenhum dos quatro, e nunca se clica nele: clicar
+                 num preset e' que sai de «Personalizado».*
+
+                 *Os botoes sao **escritos pelo `qol-ui.mjs`** a partir do
+                 `NOMES_DE_PRESET_DO_VISUALIZADOR` do modulo — *a lista vive
+                 junto dos valores que eles aplicam (`#301`).*
+                 ============================================================ -->
+            <div class="pref-presets" id="pref-eq-presets" role="radiogroup"
+                 aria-label="Presets do equalizador"></div>
+            <label for="pref-eq-estilo">Estilo
+              <select id="pref-eq-estilo">
+                <option value="circular">Circular — o anel em volta</option>
+                <option value="normal">Normal — só as barras</option>
+                <option value="curva">Curva — a linha do equalizador</option>
+                
+              </select>
+            </label>
+            <label for="pref-eq-forma">Forma
+              <select id="pref-eq-forma">
+                <option value="barras">Barras</option>
+                <option value="onda">Onda</option>
+              </select>
+            </label>
+            <label for="pref-eq-modo" class="pref-eq-modo-campo">Modo
+              <select id="pref-eq-modo">
+                <option value="espelhado">Espelhado — cresce do meio para os dois lados</option>
+                <option value="continuo">Contínuo — cresce de baixo para cima</option>
+              </select>
+              <!-- ==========================================================
+                   2026-10-27 — O MODO NAO SE APLICA AO ANEL (medido)
+
+                   O `circular` desenha as barras RADIAIS, a partir da linha
+                   do squiggle. *Nao ha' "piso" para uma montanha continua
+                   subir* — e por isso o `continuo` nao mudava NADA:
+
+                       circular|barras|espelhado  hash c0cab71c
+                       circular|barras|continuo   hash c0cab71c   <- igual
+
+                   **Duas combinacoes desenhavam a MESMA imagem.** O botao
+                   respondia ao clique e o desenho ignorava.
+
+                   O `swiftify` resolve igual, e a linha esta' comentada no
+                   `SettingsPages.qml` deles (L111-112):
+
+                       // the ring stays mirrored
+                       enabled: Settings.visualizersEnabled
+                             && Settings.immersiveVisualizer
+                             && !Settings.circularVisualizer
+
+                   ***O controle fica DESABILITADO no anel.*** *Nao se deixa
+                   o usuario escolher algo que nao tem efeito.*
+
+                   A nota abaixo diz o motivo. *Quem desabilita, explica.*
+                   ========================================================== -->
+              <small class="pref-nota" id="pref-eq-modo-nota" hidden role="status"
+                     aria-live="polite">
+                O modo vale nos estilos Normal e Curva-com-barras. No anel
+                (Circular, ou Curva com Onda) o desenho segue o próprio raio —
+                não há chão nem teto para o Contínuo acontecer.
+              </small>
+            </label>
+
+            <!-- ==========================================================
+                 2026-10-27 — ***O CORTE DA CAPA: «disco liso» ou «serra»***
+                 ==========================================================
+                 *O pedido do operador:*
+
+                 > ### ***"adicionar uma opcao la em ajustes do usuario
+                 > ### escolher qual o corte da capa do disco, porque
+                 > ### atualmente nosso disco meio que e' uma serra pontiaguda
+                 > ### por conta do corte, e nao um disco perfeito, as vezes o
+                 > ### usuario pode querer um disco ou uma serra"***
+
+                 ***E o mesmo dado governa DUAS coisas:*** *o recorte da capa
+                 (`clip-path`) e a base das barras (`r0`) — *as duas saem da
+                 mesma onda do `squiggle`.*
+
+                 *Logo mudar o corte muda a GEOMETRIA do anel:* *com `liso` as
+                 barras nascem a' mesma distancia em todo o angulo, e o anel
+                 fica um circulo em vez de uma serra.*
+                 ========================================================== -->
+            <label for="pref-eq-corte">Corte da capa
+              <select id="pref-eq-corte">
+                <option value="serra">Serra — a capa ondula</option>
+                <option value="liso">Disco liso — a capa é um círculo</option>
+              </select>
+            </label>
+
+            <label for="pref-eq-sensibilidade">Sensibilidade
+              <!-- 2026-10-26 — ***OS LIMITES SAIRAM DAQUI, E ISSO E' DELIBERADO.***
+
+                   Estavam `min="0.4" max="2.4" step="0.1"` — e o modulo que
+                   APLICA a sensibilidade (`visualizador.mjs`) prende entre
+                   `0.5` e `2.0`. O slider andava ate' 240 % e o valor era
+                   cortado para 200 % em silencio: nos ultimos 20 % do curso o
+                   polegar mexia-se e nada mudava.
+
+                   Os tres atributos passam a ser escritos pelo `qol-ui.mjs`,
+                   que os le' do `lerOEqualizador()` — a MESMA constante que o
+                   `prenderSensibilidade` usa. Uma fonte, e e' a que aplica.
+
+                   ***E os valores abaixo sao o MESMO numero, escritos a mao
+                   como REDE.*** Se o `qol-ui` ainda nao tiver corrido, um
+                   `<input type="range">` sem `min`/`max` assume 0..100 com
+                   `step=1` — o que seria PIOR do que o defeito que se corrige.
+                   O `qol-ui` sobrescreve-os no arranque; estes ficam como
+                   concordancia com a verdade. -->
+              <input id="pref-eq-sensibilidade" type="range" min="0.5" max="2" step="0.1" />
+              <!-- 2026-10-25 — o VALOR entra DENTRO do campo que o produz.
+                   Estava FORA do `<label>`, e como o `<fieldset>` e' um grid de
+                   duas colunas com `.pref-eq-campos { display: contents }`, o
+                   `<output>` caia numa celula propria — o «120 %» ficava ao lado
+                   e o circulo vinha por baixo, desencaixados. -->
+              <output id="pref-eq-sensibilidade-valor" class="pref-valor"></output>
+            </label>
+          </div>
+        </fieldset>
+      </div>
+    </div>
+
+    <aside id="queue-panel" class="queue-panel" aria-labelledby="queue-title" hidden>
+      <header><div><small>Próximas</small><h2 id="queue-title">Fila</h2></div><div class="panel-actions"><button id="queue-clear" type="button" aria-label="Limpar fila" title="Limpar fila"><svg data-icon="limpar" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6.5 1.5h5A2.5 2.5 0 0 1 14 4v8a2.5 2.5 0 0 1-2.5 2.5h-5a1.5 1.5 0 0 1-1.06-.44l-3.5-3.5a2.25 2.25 0 0 1 0-3.12l3.5-3.5A1.5 1.5 0 0 1 6.5 1.5zm0 1.5a.75.75 0 0 1 .53.22l3.5 3.5a.75.75 0 0 1 0 1.06l-3.5 3.5a.75.75 0 0 1-.53.22h5a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-5z" fill="currentColor"/><path d="M6.53 5.97a.75.75 0 0 1 0 1.06L5.56 8l.97.97a.75.75 0 1 1-1.06 1.06L4.5 9.06l-.97.97a.75.75 0 0 1-1.06-1.06L3.44 8l-.97-.97a.75.75 0 0 1 1.06-1.06l.97.97.97-.97a.75.75 0 0 1 1.06 0z" fill="currentColor"/></svg></button><button id="queue-close" type="button" aria-label="Fechar fila" title="Fechar fila"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div></header>
+      <!-- =================================================================
+           2026-10-28 — O ROTULO PASSA A DIZER A VERDADE
+           =================================================================
+           *Era:* «Continuar com músicas do mesmo artista ao terminar a fila».
+
+           ***E era mentira quando a caixa estava DESLIGADA:*** *o app parava, e
+           so' avisava «Fim da fila» — *o operador ia procurar musica a mao.*
+
+           *Agora os **dois** estados continuam, e so' muda o **criterio**:*
+
+               ☑ ligada    -> so' do MESMO artista
+               ☐ desligada -> o artista **e os parecidos** (`/api/music-related`)
+
+           *E' o modelo do Spotify: o autoplay do artista quando ligado, e o
+           radio da faixa quando nao.*
+
+           ***O sub-linha diz o que a desligada faz*** *— *um interruptor que
+           ninguem entende e o mesmo que um interruptor que nao existe.*
+           ================================================================= -->
+      <label class="queue-autoplay"><input id="queue-autoplay" type="checkbox" checked />Continuar com músicas do mesmo artista ao terminar a fila
+        <small class="queue-autoplay-nota">Desligado: músicas parecidas, com outros artistas</small>
+      </label>
+      <div class="queue-ordenar" role="group" aria-label="Ordenar a fila">
+        <label class="compact-select"><span>Ordenar</span>
+          <select id="queue-sort-by" aria-label="Critério de ordenação da fila">
+            <option value="">Ordem atual</option>
+            <option value="title">Título</option>
+            <option value="author">Artista</option>
+            <option value="length">Duração</option>
+          </select>
+        </label>
+        <label class="queue-ordenar-escopo"><input id="queue-sort-upcoming" type="checkbox" checked />Só as próximas</label>
+      </div>
+      <div id="queue-list" class="queue-list"></div>
+    </aside>
+    <aside id="eq-panel" class="eq-panel" aria-labelledby="eq-title" hidden>
+      <header><div><small>Ajuste de som</small><h2 id="eq-title">Equalizador</h2></div><button id="eq-close" type="button" aria-label="Fechar equalizador"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <label class="eq-ativo"><input id="eq-ativo" type="checkbox" />Ligar equalizador</label>
+      <label class="compact-select eq-preset"><span>Preset</span><select id="eq-preset" aria-label="Preset do equalizador"></select></label>
+      <div id="eq-bandas" class="eq-bandas" role="group" aria-label="Ganho por banda de frequência"></div>
+      <div id="eq-dsp-efeitos" class="studio-chips-row" role="group" aria-label="Efeitos de estúdio"></div>
+      <label id="eq-sink-wrap" class="compact-select eq-sink-wrap" hidden><span>Saída de áudio</span><select id="eq-output-device" aria-label="Dispositivo de saída de áudio"></select></label>
+      <p id="eq-status" class="eq-status" aria-live="polite">Equalizador desligado.</p>
+      <button id="eq-reset" class="text-button" type="button">Voltar ao plano</button>
+    </aside>
+    <aside id="lyrics-panel" class="lyrics-panel" aria-labelledby="lyrics-title" hidden>
+      <header><div><small>Agora tocando</small><h2 id="lyrics-title">Letra</h2></div><button id="lyrics-close" type="button" aria-label="Fechar letra"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <p id="lyrics-status" class="lyrics-status">Escolha uma faixa para procurar a letra.</p>
+      <div class="lyrics-controls" aria-label="Ajustar sincronismo da letra">
+        <button id="lyrics-delay" class="text-button" type="button" title="Atrasar letra em meio segundo">−0,5 s</button>
+        <output id="lyrics-offset" aria-live="polite">0,0 s</output>
+        <button id="lyrics-advance" class="text-button" type="button" title="Adiantar letra em meio segundo">+0,5 s</button>
+        <button id="lyrics-offset-reset" class="text-button" type="button">Zerar</button>
+        <button id="lyrics-follow" class="text-button" type="button" aria-pressed="true">Seguindo letra</button>
+        <button id="lyrics-copy" class="text-button" type="button" title="Copiar letra para a área de transferência">Copiar letra</button>
+        <button id="lyrics-export-lrc" class="text-button" type="button" hidden title="Baixar letra sincronizada em arquivo .lrc">Baixar .lrc</button>
+      </div>
+      <div id="lyrics-content" class="lyrics-content" aria-live="polite"></div>
+    </aside>
+    <dialog id="source-dialog" class="source-dialog">
+      <form id="source-form" method="dialog">
+            <input type="text" name="username" autocomplete="username" value="" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
+        <div class="dialog-heading"><div><small>Preferências</small><h2>Fontes e aparência</h2></div><button id="source-dialog-close" type="button" aria-label="Fechar" autofocus><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+        <!-- ===================================================================
+             2026-10-30 — UM DIALOGO, DUAS ABAS: *Preferências* e *Configurações*
+             ===================================================================
+             *O operador:* ***«adicione uma engrenagem ao lado de preferencias —
+             *isso vai ser o configurações; *la' vamos tirar o conteudo que esta
+             em preferencias relacionado a chaves api do youtube ou do spotify,
+             e vamos por na aba de configurações. *serao retiradas do
+             preferencias e vao pra essa aba».***
+
+             ***E acrescentou:*** ***«o backup da biblioteca tbm vai pra la».***
+
+             -------------------------------------------------------------------
+             PORQUE DOIS `<div class="pref-aba">` E NAO UM SEGUNDO `<dialog>`
+             -------------------------------------------------------------------
+             *Um segundo dialogo duplicaria o markup **e** os `id` — *e cada `id`
+             deste bloco tem um handler em `app.js`.* *Mover markup **dentro do
+             mesmo `<form>`** mantem os `id` vivos e os handlers a funcionar:*
+             *a unica coisa que muda e' **qual dos dois corpos esta' visivel**.*
+
+             *E o `.dialog-actions` do rodape fica **fora** dos dois corpos, porque
+             ele fecha o formulario: *e' o ultimo elemento do `<form>`, e o
+             `:last-of-type` de que o `sticky` depende (`styles.css`).*
+
+                 a topbar:  [Preferências]  ***[⚙]***        <- a engrenagem, 'a direita
+                 a abrir:   preferencias ........ Aparência · Disco · Downloads · Visual
+                            configuracoes ...... Chaves · Backup · Spotify
+             =================================================================== -->
+        <div class="pref-aba" data-aba="preferencias">
+        <fieldset class="appearance-controls">
+          <legend>Aparência</legend>
+          <!-- ===============================================================
+               O `(4)` DO OPERADOR — «nao vejo o botao de redefinir»
+
+               ***As palavras dele:*** *"nao vejo o botao de redefinir visual
+               para voltar ao original".*
+
+               E o botao EXISTIA, e funcionava. ***Mas estava no FIM do bloco:***
+
+                   a galeria dos doze temas ..... y 158   h ** 968 **
+                   o `#appearance-reset` ........ y ** 1238 **   <<< ** 1222px abaixo **
+                   e o dialogo mostra ............ 977
+
+               > ### ***"Ele nunca rolou ate la - *nao tinha razao para saber que
+               > ### existia algo em baixo de uma galeria de doze temas."***
+
+               ***E a ordem estava ao contrario:*** *o botao que repoe TODAS as
+               escolhas vinha **depois** das escolhas.*
+
+               > ### ***"O «voltar ao original» pertence ao TOPO do bloco que ele
+               > ### repoe - *nao ao fim."***
+
+               ***E o rotulo mudou:*** *«Restaurar padrao» nao diz **o que** repoe.
+               =============================================================== -->
+          <button id="appearance-reset" class="text-button" type="button" title="Volta o tema, o destaque, a densidade, o disco e o equalizador ao que vem de origem"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="voltar" fill="currentColor"><path d="M8 3.2a4.8 4.8 0 1 0 4.55 3.28.8.8 0 0 1 1.52-.5A6.4 6.4 0 1 1 8 1.6V.4a.4.4 0 0 1 .66-.3l2.6 2.2a.4.4 0 0 1 0 .6l-2.6 2.2A.4.4 0 0 1 8 4.8V3.2z"/></svg><span>Voltar ao visual padrão</span></button>
+          <!-- ===============================================================
+               O TEMA — e o seletor que mostrava SO QUATRO
+
+               ===============================================================
+               **MEDIDO em 22/10/2026, com a `varredura-premium.py`:**
+
+                   o seletor `#appearance-theme` ....... dark · black · midnight · soft
+                   o `theme.css` ...................... black · **fluent** · **galaxy**
+                                                        · **hazy** · midnight ·
+                                                        **retroblur** · soft
+
+               ***Os QUATRO temas portados do Spicetify estavam escritos no CSS,
+               e FORA DO SELETOR.***
+
+               > ***E o `theme-bootstrap.js` os conhece** (`TEMAS`), e o `app.js`
+               > **nunca preenchia o `<select>`** - *que estava escrito A MAO.*
+
+               ***E o operador perguntou, com estas palavras:***
+               *"cade a galeria de temas? **igual do spicify e do shredos67**?"*
+
+               -------------------------------------------------------------------
+               O QUE ENTRA NO LUGAR
+               -------------------------------------------------------------------
+               *Uma **galeria**, no modelo do `spicetify/marketplace`: **cada tema
+               e uma peca com a PREVIA das cores**, o nome, a origem, e o
+               CREDITO do autor.*
+
+               ***E ela e PREENCHIDA pelo `app.js`*** - *a lista de temas vem do
+               `theme-bootstrap.js`, que ja e a fonte unica dela.* ***E e por isso
+               que nenhum tema volta a ficar de fora: o HTML nao decide mais.***
+
+               ***A `PREVIA`*** *sao tres amostras: o fundo, a superficie e o
+               destaque - *que e o que distingue um tema do outro a primeira vista.*
+               =============================================================== -->
+          <div class="tema-galeria" role="group" aria-labelledby="tema-galeria-titulo">
+            <div class="tema-galeria-topo">
+              <span class="tema-galeria-rotulo" id="tema-galeria-titulo">Tema</span>
+              <span class="tema-galeria-atual" id="tema-atual" role="status" aria-live="polite"></span>
+            </div>
+            <!-- **A grade e preenchida pelo `app.js`** - *e a lista vem do
+                 `theme-bootstrap.js`, a fonte unica dela.* -->
+            <ul class="tema-grade" id="tema-grade" aria-labelledby="tema-galeria-titulo"></ul>
+            <!-- **E o seletor nativo continua, escondido** - *para quem usa
+                 teclado e leitor de tela, e porque o `app.js` ja o lia.* -->
+            <label class="sr-only" for="appearance-theme">Tema do aplicativo</label>
+            <select id="appearance-theme" class="sr-only" tabindex="-1" aria-hidden="true"></select>
+          </div>
+          <label>Destaque<select id="appearance-accent"><option value="green">Verde</option><option value="blue">Azul</option><option value="amber">Âmbar</option><option value="custom">Personalizado</option></select></label>
+          <div id="appearance-custom-group" class="appearance-custom-group" hidden>
+            <label for="appearance-custom-accent">Cor personalizada</label>
+            <!-- ===============================================================
+                 O SELETOR DE COR — e o que ele substitui
+
+                 **Antes daqui havia `<input type="color">`.** *O controle NATIVO
+                 do Chromium: um retangulo chapado, com `appearance: auto`, que
+                 desenha a caixa do sistema por cima de qualquer CSS.*
+
+                 *Medido: o nosso CSS ja pedia `border-radius: 9px`,
+                 `padding: 4px` e um `background` — e **nada disso vencia o
+                 `appearance: auto`**.*
+
+                 > *O CSS escrevia, e o navegador decidia por outra regra.*
+
+                 ---------------------------------------------------------------
+                 E ELE NAO DESAPARECEU: VIROU UM CAMPO DE TEXTO
+                 ---------------------------------------------------------------
+                 **O `<input>` continua, com o MESMO `id`.** *So o `type` mudou:
+                 de `color` para `text`.*
+
+                 *Isso importa porque a `qol-ui.mjs` le `custom.value` e escuta o
+                 `change` — e a validacao de contraste, o `normalizeThemePreferences`
+                 e a persistencia continuam funcionando sem uma linha a mais.*
+
+                 > *Trocar o desenho sem trocar o contrato: o resto do app nao sabe
+                 > que isto mudou, e nao precisa saber.*
+
+                 ---------------------------------------------------------------
+                 AS AMOSTRAS
+                 ---------------------------------------------------------------
+                 *Doze cores que PASSAM no contraste minimo.* **Nao e decoracao: e
+                 uma guarda** — *a `qol-ui` recusa cores escuras, entao oferecer uma
+                 que ela vai rejeitar seria criar um defeito novo.*
+
+                 *A lista sai do `qol-ui.mjs` e e escrita aqui no HTML para as
+                 amostras existirem antes do JS rodar.* ============================ -->
+            <div class="cor-seletor" role="group" aria-label="Escolher a cor de destaque">
+              <div class="cor-amostras" id="appearance-custom-swatches"></div>
+              <input id="appearance-custom-accent" type="text" value="#abcdef"
+                     inputmode="text" autocomplete="off" spellcheck="false"
+                     maxlength="7" size="7"
+                     aria-describedby="appearance-custom-status" />
+            </div>
+            <small id="appearance-custom-status" role="status" aria-live="polite"></small>
+          </div>
+          <label>Densidade<select id="appearance-density"><option value="comfortable">Confortável</option><option value="compact">Compacta</option></select></label>
+          <label class="pref-aura-linha" for="pref-aura-capa"><input id="pref-aura-capa" type="checkbox" checked />Aura dinâmica das cores da capa</label>
+          <!-- ===============================================================
+               O DISCO E O EQUALIZADOR — e a regra que me obrigou a escrever isto
+
+               ***O operador procurou-os aqui, e nao os achou. As palavras dele:***
+
+               > ***"NAO ESTOU VENDO A OPCAO DE ESCOLHER GIRAR OU DESGIRAR O
+               > DISCO E O EQUALIZADOR TBM NAO TA LA, VERIFIQUE OS REPOSITORIOS
+               > PARA CORRIGIR ISSO"***
+
+               ***E os dois JA EXISTIAM*** — *mas so na vitrine.*
+
+               > ### ***"Se o utilizador procura no sitio logico e nao encontra, nao existe."***
+
+               ---------------------------------------------------------------
+               E ELES NAO SAO DOIS CONTROLES INDEPENDENTES
+               ---------------------------------------------------------------
+               ***O `discoEfetivo(visualizadorEstado, modoDoDisco)` ja os cruza:***
+               *o estilo `circular` do equalizador **obriga o disco a ser redondo**,
+               e o app guarda o modo anterior para o devolver ao desligar.*
+
+               ***E o "girar" nao e um interruptor:*** *e o modo `capa`* —
+               *"ativar e desativar o giro e o modo do disco (`capa` nao gira)",*
+               *diz o comentario do proprio codigo.*
+
+               ---------------------------------------------------------------
+               E POR QUE ESTES `id` COMEÇAM COM `pref-`
+               ---------------------------------------------------------------
+               ***Os da vitrine sao `vtr-disco` e `vtr-visual-ligar`.***
+               *Se estes tivessem o mesmo `id`, o `byId` do `app.js` apanhava o
+               errado — *e metade do app ficava a falar com o botao invisivel.*
+
+               > ***"Um `id` repetido nao e um atalho: e uma escolha de qual dos
+               > dois o `getElementById` vai encontrar."***
+               =============================================================== -->
+          <!-- ===============================================================
+               O `#1387` — *este bloco SAIU daqui, e foi para a VITRINE*
+               ===============================================================
+               ***Foi ele que o pediu:***
+
+               > ### ***"essas configuraçoes de disco e equalizador eu queria
+               > ### dentro de quando abrisse a vitrine e nao la em preferencias
+               > ### no home"***
+
+               ***E o `#1387` — *a armadilha que a `L946` avisa:***
+               *«um `id` repetido nao e um atalho: *e uma escolha de qual dos
+               dois o `getElementById` vai encontrar».*
+
+               > ### ***"E o `#1388`: *mover **nao chega** — *tenho de
+               > ### **remover** o antigo — *e nao deixar os dois."***
+
+               ***E o `#1389`:*** *medi os `id` depois de acrescentar o painel,
+               *e havia **seis** repetidos. *Esta remocao e a cura.*
+
+               ***E o que FICA aqui:*** *o `#pref-disco` (o `<select>` dos tres
+               modos) *— *porque a vitrine ja tem o `#vtr-disco` a cicla-los
+               (`L696`), *e o `#1382` diz para nao duplicar o controlo.*
+               *E os `id` do equalizador passam a existir **uma vez so**, na vitrine.*
+               =============================================================== -->
+          <fieldset class="pref-disco-e-eq" id="pref-disco-e-eq">
+            <legend>Disco</legend>
+
+            <label for="pref-disco">Disco
+              <select id="pref-disco">
+                <option value="capa">Só a capa — não gira</option>
+                <option value="quadrado">Capa quadrada</option>
+                <option value="redondo">Capa redonda — gira</option>
+              </select>
+            </label>
+            <p class="pref-nota" id="pref-disco-nota" role="status" aria-live="polite"></p>
+            <p class="pref-nota">O equalizador — estilo, forma, modo e sensibilidade — passa a estar dentro da vitrine, no botão «Ajustar».</p>
+          </fieldset>
+          <!-- O PRESET DE TEMA — o arquivo que carrega um visual.
+               O que já existia: quatro temas, três destaques, cor personalizada
+               e duas densidades, tudo validado. **O que faltava era um
+               ARQUIVO** — *um visual que não sai do computador de quem fez não
+               é um visual compartilhável: é uma preferência.* -->
+          <div class="appearance-preset" role="group" aria-label="Preset de aparência">
+            <label for="appearance-preset-name">Nome do visual</label>
+            <input id="appearance-preset-name" type="text" maxlength="120" autocomplete="off" placeholder="Meu visual" />
+            <div class="dialog-actions">
+              <button id="appearance-preset-export" class="secondary-button" type="button">Exportar visual</button>
+              <button id="appearance-preset-import" class="secondary-button" type="button">Importar visual</button>
+              <button id="appearance-preset-guardar" class="secondary-button" type="button">Guardar</button>
+            </div>
+            <input id="appearance-preset-file" type="file" accept=".json,application/json" hidden />
+            <!-- ===========================================================
+                 E O ATALHO DA GALERIA SAIU DA LINHA DOS TRES
+                 ===========================================================
+                 **MEDIDO em 22/10/2026:** *os quatro botoes somavam `632px`
+                 num contentor de `476`, e o `flex-wrap` partia-os em duas
+                 linhas — *e o `justify-content: flex-end` encostava cada par
+                 a direita, e parecia "fora da linha".*
+
+                 ***Depois de encolher, os tres primeiros passaram a caber em
+                 `476` — e o quarto ficou sozinho na linha de baixo.***
+
+                 > ***"Quatro botoes numa linha de `476`: ou encolhem, ou
+                 > transbordam. Nao ha terceira via."***
+
+                 ***E a terceira via existia: o `Galeria de visuais` nao e uma
+                 accao do formulario — e um ATALHO.*** *E o sitio dele e aqui,
+                 ao lado da frase que fala da galeria.*
+                 =========================================================== -->
+            <small id="appearance-preset-status" role="status" aria-live="polite">O arquivo leva só tema, destaque e densidade — nunca código.
+              <button id="galeria-abrir" class="text-button" type="button">Galeria de visuais</button>
+            </small>
+            <!-- ===============================================================
+                 O TUTORIAL DO TEMA — e o "como" que faltava
+
+                 ===============================================================
+                 **MEDIDO em 22/10/2026:** *o `preset-de-tema.mjs` ja sabia ler
+                 e escrever um visual, e o botao "Guardar na galeria" existia.*
+
+                 > ***E nao havia uma pagina que ensinasse.***
+
+                 ***O pedido do operador, com estas palavras:***
+                 *"e o de **como criar novos themas e aplicar no app** caso o
+                 usuario queira"*
+
+                 -------------------------------------------------------------------
+                 E ELE EXPLICA O CAMINHO INTEIRO
+                 -------------------------------------------------------------------
+                 *Criar (mexendo nos controles) -> guardar (na galeria ou num
+                 arquivo) -> exportar (o arquivo que sai do computador) ->
+                 importar (o que volta) -> aplicar.*
+
+                 ***E ele diz o que o arquivo NAO leva*** - *porque a pergunta
+                 "isto instala codigo?" e a primeira que qualquer um faz ao
+                 importar um arquivo de fora.*
+                 =============================================================== -->
+            <details class="tutorial">
+              <!-- =========================================================
+                   2026-10-28 — O SALTO NA HIERARQUIA, medido pelo detector
+                   =========================================================
+                   *O detector `impeccable` acusou:*
+
+                       [skipped-heading] <h2> «Fontes e aparencia» seguido de
+                       <h4> «Parte 1 — Criar…»  (falta o h3)
+
+                   ***E a causa era o `<summary>`: para o HTML ele nao e' um
+                   cabecalho*** *— *mas e' ele que abre a seccao do guia.*
+
+                   *Um leitor de ecra anuncia o `summary` como a abertura, e
+                   depois salta do `h2` para o `h4` — *o fio perde-se.*
+
+                   *A cura, e e' o padrao do `<details>` com conteudo estruturado:*
+                   ***um `<h3>` dentro do `summary`*** *— *e os cinco `h4` passam a
+                   ter o `h3` que lhes faltava.*
+                   ========================================================= -->
+              <summary><h3 class="tutorial-titulo-sumario">Criar o seu próprio tema — o guia completo</h3></summary>
+              <div class="tutorial-corpo">
+                <p class="tutorial-aviso">
+                  <strong>Um tema é um conjunto de cores.</strong> Nada mais.
+                  <em>Não é código, não é um programa, e não pode quebrar o app.</em>
+                  Se uma cor estiver errada, o app fica feio — e só isso.
+                </p>
+
+                <h4 class="tutorial-titulo">Parte 1 — Criar, sem escrever nada</h4>
+                <ol class="tutorial-passos">
+                  <li>
+                    <strong>Comece de um tema pronto.</strong> Escolha na galeria
+                    o que estiver mais perto do que você quer.
+                    <small>É mais fácil mudar do que começar do zero.</small>
+                  </li>
+                  <li>
+                    <strong>Mude o destaque</strong> em <em>Destaque</em> →
+                    <em>Personalizado</em>, e escreva um código de cor como
+                    <code>#7c3aed</code>. <small>O app recusa cores escuras
+                    demais: um destaque que não se lê não é um destaque.</small>
+                  </li>
+                  <li>
+                    <strong>Escolha a densidade</strong> e dê um
+                    <em>Nome do visual</em>.
+                  </li>
+                  <li>
+                    <strong>Clique em <em>Guardar na galeria</em>.</strong>
+                    Pronto: você tem um tema seu, na sua galeria.
+                  </li>
+                </ol>
+
+                <h4 class="tutorial-titulo">Parte 2 — O que cada cor pinta</h4>
+                <p class="tutorial-nota">
+                  Estas são as <strong>oito</strong> variáveis do app. É este vocabulário que você vai
+                  usar para fazer um tema de verdade:
+                </p>
+                <ul class="tutorial-lista">
+                  <li><code>--base</code> — <em>o fundo de tudo.</em> A cor que ocupa a tela inteira.</li>
+                  <li><code>--raised</code> — <em>as superfícies.</em> Cartões, painéis, a barra.</li>
+                  <li><code>--highlight</code> — <em>o realce.</em> O que aparece quando você passa o rato, ou a linha da letra a tocar.</li>
+                  <li><code>--text</code> — <em>o texto principal.</em> Títulos e nomes de faixas.</li>
+                  <li><code>--subtext</code> — <em>o texto secundário.</em> O artista, os rótulos.</li>
+                  <li><code>--muted</code> — <em>o texto apagado.</em> Legendas e rodapés.</li>
+                  <li><code>--brand</code> — <em>o destaque do app.</em> Os botões verdes, o play.</li>
+                  <li><code>--line</code> — <em>as bordas.</em> Os traços que separam as coisas.</li>
+                </ul>
+                <p class="tutorial-nota">
+                  <strong>São oito, e não nove.</strong> <em>A sombra não é uma
+                  variável</em> — ela é preta com transparência, e está escrita
+                  direto nas regras. <small>Se você mudar as cores e a sombra
+                  parecer errada, é porque ela foi feita para um fundo escuro.</small>
+                </p>
+
+                <h4 class="tutorial-titulo">Parte 3 — Escrever o tema de verdade</h4>
+                <p class="tutorial-nota">
+                  Para fazer um tema <strong>novo</strong>, e não só um ajuste, o
+                  caminho é escrever as variáveis. Fica num arquivo de texto:
+                </p>
+                <pre class="tutorial-codigo"><code>html[data-theme="meu-tema"] {
+  --base:      #0b1020;   /* o fundo */
+  --raised:    #141c33;   /* os cartões */
+  --highlight: #1e2a4a;   /* o realce */
+  --text:      #f2f5ff;   /* o texto */
+  --subtext:   #a9b4d0;   /* o artista */
+  --muted:     #6b7692;   /* o apagado */
+  --brand:     #7c3aed;   /* o destaque */
+  --line:      #2a3555;   /* as bordas */
+}</code></pre>
+                <ol class="tutorial-passos">
+                  <li>
+                    <strong>Copie um tema vizinho</strong> do <code>theme.css</code>
+                    e mude os valores. <small>Assim você não esquece nenhuma
+                    variável — e o tema não fica "meio-feito".</small>
+                  </li>
+                  <li>
+                    <strong>Escolha o nome do tema</strong> no
+                    <code>data-theme</code>. <small>Só letras minúsculas e hífens:
+                    <code>meu-tema</code>, e não <code>Meu Tema</code>.</small>
+                  </li>
+                  <li>
+                    <strong>Confira o contraste.</strong> O texto precisa de
+                    <strong>4,5:1</strong> sobre o fundo, e os ícones de
+                    <strong>3:1</strong>. <small>Se o texto sumir, a cor está
+                    errada — e é a única regra que não se pode quebrar.</small>
+                  </li>
+                </ol>
+
+                <h4 class="tutorial-titulo">Parte 4 — Levar e trazer</h4>
+                <ol class="tutorial-passos">
+                  <li>
+                    <strong><em>Exportar visual</em></strong> baixa um
+                    <code>.json</code> com o seu visual.
+                    <small>É texto puro: você pode abrir em qualquer editor, ler
+                    e até mudar à mão.</small>
+                  </li>
+                  <li>
+                    <strong><em>Importar visual</em></strong> lê um desses
+                    arquivos. <small>Se ele tiver algo que o app não aceita, o app
+                    diz <em>o quê</em> — e não aplica nada.</small>
+                  </li>
+                  <li>
+                    <strong>Para compartilhar um tema</strong>, mande o
+                    <code>.json</code>. <small>Ele leva só tema, destaque e
+                    densidade — <strong>nunca código</strong>. Quem receber não
+                    corre risco nenhum.</small>
+                  </li>
+                </ol>
+
+                <h4 class="tutorial-titulo">E os temas que já vêm?</h4>
+                <p class="tutorial-nota">
+                  Os oito da galeria estão desenhados no <code>theme.css</code>.
+                  <em>Os quatro primeiros são do app; os quatro últimos foram
+                  portados do Spicetify, que é MIT — e mantêm o crédito do
+                  autor.</em>
+                  <small>É de lá que vem a ideia do <code>color.ini</code>: um
+                  arquivo com as cores, e nada mais.</small>
+                </p>
+              </div>
+            </details>
+          </div>
+        </fieldset>
+          <!-- =================================================================
+               2026-10-28 — A PREFERÊNCIA DOS DOWNLOADS
+               =================================================================
+               *O operador:* ***«nao tem como selecionar se eu quero baixar a
+               musica exclusivamente no cache ou no local… adicionar essa
+               opção».***
+
+               *MEDIDO antes: o `downloadTrack` gravava **sempre os dois**.*
+
+               ***A consequência de cada modo tem de estar à vista*** *— *porque
+               «só no local» significa que a faixa **deixa de tocar sem rede**, e
+               um utilizador que descubra isso offline já não tem como decidir.*
+
+                   só no cache .... toca offline ....... sem ficheiro em disco
+                   só no local ..... NÃO toca offline ... ficheiro em Downloads
+                   os dois ........ toca offline ....... e ficheiro     <<< omissão
+
+               *Isto é a **omissão**: o menu de cada faixa pode escolher outro
+               modo só para ela.*
+               ================================================================= -->
+          <fieldset class="download-preferences">
+            <legend>Downloads</legend>
+            <label for="download-modo">Ao baixar uma música</label>
+            <!-- =========================================================
+                 2026-10-28 — DOIS MODOS, e o «não toca offline» saiu
+                 =========================================================
+                 *O operador, depois de testar:*
+
+                 > ### ***«local era para poder escutar offline e em cache
+                 > ### tbm entao nao faz sentido ai»***
+
+                 ***Ele tem razão.*** *A opção «Só no local» dizia «não toca
+                 offline» — *e isso não serve para ninguém:* *quem baixa quer o
+                 ficheiro **e** quer ouvir.* *O offline é o objectivo.*
+
+                 ***Agora «gravar o arquivo» grava sempre os dois*** *— e é a
+                 invariante fixada em `test/modo-de-download.test.js`.
+                 ========================================================= -->
+            <select id="download-modo">
+              <option value="arquivo">Cache + arquivo (toca offline e fica em Downloads)</option>
+              <option value="cache">Só no cache (toca offline, sem arquivo)</option>
+            </select>
+            <!-- =========================================================
+                 2026-10-28 — O FORMATO DO ARQUIVO, agora escolhido
+                 =========================================================
+                 *O operador:* ***«alguns downloads estao vindo em m4a e ai
+                 nao da pra escutar… se nao vir em mp3».***
+
+                 ***MEDIDO com `ffprobe`: os `.m4a` gravados estao PERFEITOS***
+                 *— *`aac`, duração certa, sem erro.* *O que não os abre é o
+                 leitor dele.*
+
+                 *Logo: MP3 por omissão (abre em tudo), e o M4A fica para quem
+                 tem um leitor bom — porque o MP3 recomprime e **perde
+                 qualidade** (4,82 MB contra 3,25 MB, medido).*
+                 ========================================================= -->
+            <label for="download-formato">Formato do arquivo</label>
+            <select id="download-formato">
+              <option value="mp3">MP3 — abre em qualquer leitor (recomprime: perde um pouco de qualidade)</option>
+              <option value="m4a">M4A — melhor qualidade, mas alguns leitores antigos não abrem</option>
+            </select>
+            <p id="download-modo-status" role="status" aria-live="polite"></p>
+            <button id="downloads-abrir-pasta" class="secondary-button" type="button" hidden>Abrir a pasta de downloads</button>
+            <small id="downloads-pasta-nota">Os arquivos ficam em <code>%APPDATA%\Roquetify\Downloads</code>, e continuam lá se desinstalar o app.</small>
+          </fieldset>
+        </div><!-- /pref-aba="preferencias" -->
+
+        <!-- ***E AQUI COMECAM AS CONFIGURACOES:*** *as chaves de API, o backup e o
+             link do Spotify — *que estavam misturados com a aparencia.* -->
+        <div class="pref-aba" data-aba="configuracoes" hidden>
+          <fieldset class="library-backup-controls">
+            <legend>Backup da biblioteca</legend>
+            <p id="library-backup-status" role="status" aria-live="polite">Exporte seus metadados antes de mudar de computador ou origem.</p>
+            <button id="library-backup-export" class="secondary-button" type="button">Exportar biblioteca</button>
+            <!-- O MESMO PADRAO DO `playlist-import-file`: *o `<input>` cru
+                 desenha o botao e o texto do NAVEGADOR dentro de uma caixa que
+                 o app estiliza - metade do controle e de cada um, e o texto
+                 muda de idioma conforme o navegador.* -->
+            <input id="library-backup-file" type="file" accept=".json,application/json" hidden />
+            <label for="library-backup-file" class="file-picker" id="library-backup-file-label">
+              <span class="file-picker-icon" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 2.6a.9.9 0 0 1 .9.9V7.1h3.6a.9.9 0 0 1 0 1.8H8.9v3.6a.9.9 0 0 1-1.8 0V8.9H3.5a.9.9 0 0 1 0-1.8h3.6V3.5A.9.9 0 0 1 8 2.6z"/></svg></span>
+              <span class="file-picker-texto">Escolher backup…</span>
+              <span class="file-picker-nome" id="library-backup-file-name">nenhum escolhido</span>
+            </label>
+            <button id="library-backup-inspect" class="secondary-button" type="button">Conferir backup</button>
+            <label class="library-backup-ack"><input id="library-backup-ack" type="checkbox" />Fechei as outras abas, tenho uma cópia atual e aceito substituir a biblioteca e a aparência incluída.</label>
+            <button id="library-backup-restore" class="secondary-button" type="button" disabled>Restaurar e recarregar</button>
+          </fieldset>
+        <button id="recording-choose-mobile" class="secondary-button" type="button" disabled>Escolher gravação da faixa atual</button>
+        <p>MusicBrainz amplia os metadados sem chave. Para pesquisar e tocar pelo player oficial do YouTube, use sua própria chave da YouTube Data API v3.</p>
+        <label for="youtube-api-key">Chave da YouTube Data API</label>
+        <input id="youtube-api-key" name="youtube-api-key" type="password" autocomplete="new-password" readonly data-desbloquear-ao-tocar="true" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="AIza…" />
+        <small id="youtube-key-status">A chave fica somente neste computador e é enviada ao servidor local durante as consultas.</small>
+        <!-- ===============================================================
+             O TUTORIAL DA CHAVE — e o "como" que faltava
+
+             ===============================================================
+             **MEDIDO em 22/10/2026:** *o campo `#youtube-api-key` existia, e
+             ao lado dele havia so uma frase a dizer onde a chave fica.*
+
+             > ***O campo estava la, e o COMO OBTER nao.***
+             > *Quem nunca criou um projeto no Google Cloud nao tinha por onde
+             > comecar - *e a chave e o unico caminho para tocar pelo YouTube.*
+
+             ***O pedido do operador, com estas palavras:***
+             *"cade os tutoriais que eu pedi de **como obter as chaves api** la
+             em preferencias?"*
+
+             -------------------------------------------------------------------
+             E ELE E UM `<details>` FECHADO
+             -------------------------------------------------------------------
+             *Fechado, porque quem ja tem a chave nao precisa de ler seis passos
+             todas as vezes que abre Preferencias.*
+
+             ***E `<details>` e nao um `dialog`:*** *o navegador da o abrir e o
+             fechar, o teclado e o leitor de tela de graca — *e nao ha uma linha
+             de JavaScript para isso.*
+
+             ***E os passos sao os REAIS*** - *o caminho que existe hoje no
+             console do Google Cloud, com os nomes que aparecem na tela deles.*
+             =============================================================== -->
+        <details class="tutorial">
+          <summary>Como obter a chave da YouTube Data API v3 — passo a passo</summary>
+          <div class="tutorial-corpo">
+            <p class="tutorial-aviso">
+              <strong>É gratuito</strong> e não precisa de cartão. A cota diária
+              (10 000 unidades) dá para milhares de buscas — e cada busca gasta
+              cerca de 100.
+            </p>
+            <ol class="tutorial-passos">
+              <li>
+                <strong>Entre no console do Google Cloud</strong> com a sua conta
+                do Google:
+                <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">console.cloud.google.com</a>
+                <small>Aceite os termos na primeira vez.</small>
+              </li>
+              <li>
+                <strong>Crie um projeto.</strong> No topo da página, ao lado do
+                logo, há um seletor de projeto. Clique nele, depois em
+                <em>Novo projeto</em>, dê um nome (por exemplo <em>Roquetify</em>)
+                e confirme. <small>Espere alguns segundos até ele ficar pronto.</small>
+              </li>
+              <li>
+                <strong>Ative a API.</strong> Com o projeto selecionado, abra
+                <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">a página da YouTube Data API v3</a>
+                e clique em <em>Ativar</em>.
+                <small>É este passo que faz a chave funcionar. Sem ele, a chave existe mas é recusada.</small>
+              </li>
+              <li>
+                <strong>Crie a chave.</strong> Vá em
+                <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Credenciais</a>,
+                clique em <em>Criar credenciais</em> e escolha
+                <em>Chave de API</em>. Uma caixa mostra a chave — ela começa por
+                <code>AIza</code>.
+              </li>
+              <li>
+                <strong>Recomendado: restrinja a chave.</strong> No aviso que
+                aparece (ou clicando na chave depois), em
+                <em>Restrições de API</em>, marque <em>Restringir chave</em> e
+                escolha <strong>apenas a YouTube Data API v3</strong>.
+                <small>Assim, se a chave vazar, ela só serve para ler o YouTube — e não para tudo o resto.</small>
+              </li>
+              <li>
+                <strong>Cole aqui em cima</strong>, no campo
+                <em>Chave da YouTube Data API</em>, e clique em
+                <strong>Salvar YouTube</strong>.
+                <small>A chave fica neste computador, no armazenamento local do app, e só é enviada ao servidor local durante as consultas.</small>
+              </li>
+            </ol>
+            <p class="tutorial-nota">
+              <strong>Não quer criar uma chave?</strong> O app funciona sem ela:
+              o MusicBrainz e as rádios não pedem chave nenhuma, e o Spotify por
+              link abre no player oficial sem Client ID.
+              <em>A chave serve para pesquisar e tocar pelo YouTube.</em>
+            </p>
+          </div>
+        </details>
+        <div class="dialog-actions"><button id="youtube-key-remove" class="secondary-button" type="button">Remover chave</button><button class="primary-button" value="save">Salvar YouTube</button></div>
+        <div class="source-divider" role="separator"></div>
+        <p><strong>Spotify oficial por link</strong><br />Cole uma faixa, álbum ou playlist. O conteúdo abre no Embed oficial, sem Client ID e sem acessar APIs privadas.</p>
+        <label for="spotify-link">Link ou URI do Spotify</label>
+        <input id="spotify-link" name="spotify-link" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://open.spotify.com/track/…" />
+        <small id="spotify-link-status">Compatível com faixas, álbuns, playlists, artistas, episódios e programas.</small>
+        <fieldset id="bloqueados-host" class="bloqueados-secao"><legend>Itens bloqueados</legend></fieldset>
+        </div><!-- /pref-aba="configuracoes" -->
+        <!-- ***O RODAPE FICA FORA DAS DUAS ABAS:*** *e' o ultimo elemento do
+             `<form>`, e o `:last-of-type` de que o `sticky` depende
+             (`styles.css`) precisa disso.* -->
+        <div class="dialog-actions"><button id="spotify-link-open" class="spotify-button" type="button">Abrir no player Spotify</button></div>
+      </form>
+    </dialog>
+    <!-- RENOMEAR PLAYLIST — um dialogo NOSSO, e nao o `window.prompt`.
+         O motivo esta medido: **o `prompt` do navegador nao existe em PWA
+         instalado no celular, e o Electron o bloqueia.** E quando ele e
+         bloqueado devolve `null` — que e o MESMO que "o usuario cancelou".
+         **O app nao teria como distinguir "desistiu" de "nao posso perguntar".**
+
+         O `<form method="dialog">` e o mesmo padrao dos outros dialogos do app:
+         `Esc` e o botao de cancelar fecham sozinhos, e o `submit` traz o valor
+         do botao em `event.submitter.value`. -->
+    <dialog id="playlist-rename-dialog" class="source-dialog rename-dialog" aria-labelledby="playlist-rename-dialog-title">
+      <form id="playlist-rename-form" method="dialog">
+        <div class="dialog-heading"><h2 id="playlist-rename-dialog-title">Renomear playlist</h2><button id="playlist-rename-close" type="button" aria-label="Fechar" value="cancelar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+        <label for="playlist-rename-input">Nome da playlist</label>
+        <input id="playlist-rename-input" type="text" name="nome" maxlength="80" autocomplete="off" required />
+        <p id="playlist-rename-status" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <!-- =================================================================
+               2026-10-27 — O «SALVAR» VEM PRIMEIRO, E POR UMA RAZAO
+               =================================================================
+               *O operador: «o renomear ainda nao esta funcionando».*
+
+               ***E nao estava a usar o botao — estava a premir ENTER.***
+
+               *Num `<form>`, **Enter dispara o PRIMEIRO botao `submit` do
+               DOM** — *e o `Cancelar` era o primeiro.* *Logo: escrever o nome,
+               premir Enter, e o dialogo fechava **sem gravar**.*
+
+               *Carregar no «Salvar» com o rato funcionava — *por isso o defeito
+               parecia intermitente, e os meus testes com `requestSubmit()`
+               passavam.*
+
+               ***Trocar a ordem resolve o Enter, e os dois botoes continuam a
+               fazer o que dizem.***
+               ================================================================= -->
+          <button id="playlist-rename-save" type="submit" class="secondary-button" value="salvar">Salvar</button>
+          <button id="playlist-rename-cancel" type="submit" class="text-button" value="cancelar">Cancelar</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- =====================================================================
+         2026-10-27 — O DIALOGO DE CONFIRMACAO, NO LUGAR DO `window.confirm`
+
+         O operador, com print do cromo do sistema:
+
+             ┌────────────────────────────────────┐
+             │ roquetify                       ✕  │   <<< «roquetify»
+             │ Excluir "d"?                       │
+             │              [ OK ]  [ Cancelar ]  │
+             └────────────────────────────────────┘
+
+         » ***«deixa mais bonito esse painel de confirmacao de Exclusao».***
+
+         E o proprio codigo ja' tinha o argumento contra ele: *o comentario do
+         dialogo do renomear diz que «o `prompt` do navegador nao existe em PWA
+         instalado no celular, e o Electron o bloqueia».***O `confirm` tem o
+         mesmo problema e a mesma cara alheia** — *e o titulo dele e o nome do
+         processo, em minusculas.*
+
+         O molde e' o do `.source-dialog` — o mesmo de toda a app.
+         ***O `Excluir` vem PRIMEIRO no DOM*** (o `Enter` dispara o primeiro
+         `submit`) e o `order` poe-no a' direita, como no resto do Windows.
+         ===================================================================== -->
+    <dialog id="confirmar-dialog" class="source-dialog confirmar-dialog" aria-labelledby="confirmar-titulo">
+      <form id="confirmar-form" method="dialog">
+        <div class="dialog-heading">
+          <h2 id="confirmar-titulo">Confirmar</h2>
+          <button id="confirmar-close" type="button" aria-label="Fechar">
+            <svg viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor">
+              <path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/>
+            </svg>
+          </button>
+        </div>
+        <p id="confirmar-mensagem" class="confirmar-mensagem"></p>
+        <p id="confirmar-detalhe" class="confirmar-detalhe"></p>
+        <div class="dialog-actions">
+          <button id="confirmar-ok" type="submit" class="confirmar-perigo" value="confirmar">Excluir</button>
+          <button id="confirmar-cancelar" type="button" class="text-button">Cancelar</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- A GALERIA DE VISUAIS — o modelo do `spicetify/marketplace`.
+         O card tem CAPA, nome, autor e tags; escolher aplica.
+         **E a capa e um DESENHO, e nao uma imagem:** ela usa as cores do proprio
+         tema. *Uma capa remota avisaria o servidor de quem a hospeda que voce
+         abriu a galeria — isso e rastreamento, e nao decoracao.* -->
+    <dialog id="galeria-dialog" class="source-dialog galeria-dialog" aria-labelledby="galeria-title">
+      <div class="dialog-heading"><div><small>Preferências</small><h2 id="galeria-title">Galeria de visuais</h2></div><button id="galeria-close" type="button" aria-label="Fechar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+      <p id="galeria-status" role="status" aria-live="polite">Os visuais prontos do app e os que você guardou.</p>
+      <h3 class="galeria-secao" id="galeria-prontos-titulo">Prontos</h3>
+      <ul id="galeria-prontos" class="galeria-grade" aria-labelledby="galeria-prontos-titulo"></ul>
+      <h3 class="galeria-secao" id="galeria-meus-titulo">Meus visuais</h3>
+      <ul id="galeria-meus" class="galeria-grade" aria-labelledby="galeria-meus-titulo"></ul>
+      <p id="galeria-vazio" class="galeria-vazio" hidden>Você ainda não guardou nenhum visual. Ajuste a aparência acima e use <strong>Guardar na galeria</strong>.</p>
+      <div class="dialog-actions">
+        <button id="galeria-fechar" class="text-button" type="button">Fechar</button>
+      </div>
+    </dialog>
+    <dialog id="playlist-import-dialog" class="source-dialog import-dialog" aria-labelledby="playlist-import-title">
+      <div class="dialog-heading"><h2 id="playlist-import-title">Importar playlist</h2><button id="playlist-import-close" type="button" aria-label="Fechar importação"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+      <p>Traga sua lista do YouTube, Spotify ou Deezer, ou um arquivo JSON/CSV. Você confere as faixas antes de salvar. O áudio é resolvido ao tocar.</p>
+      <label for="playlist-import-input">Link da playlist ou conteúdo JSON/CSV</label>
+      <textarea id="playlist-import-input" rows="3" spellcheck="false" placeholder="https://music.youtube.com/playlist?list=…"></textarea>
+      <section class="spotify-connect" aria-label="Conectar Spotify">
+        <p id="spotify-connect-status" role="status">Conecte o Spotify uma vez nesta sessão para importar e atualizar pelo link, sem copiar tokens.</p>
+        <div class="dialog-actions"><button id="spotify-connect" type="button" class="spotify-button">Conectar Spotify</button><button id="spotify-disconnect" type="button" class="text-button" hidden>Desconectar</button></div>
+        <details><summary>Configuração inicial do aplicativo Spotify</summary>
+          <!-- =================================================================
+               O `(E)` DO OPERADOR — *«nao tem tutoriais de como obter essas
+               chaves e links»*
+               =================================================================
+               ***MEDIDO em 23/10/2026, com `index.html` e `index.html:1186`:***
+
+                   `L1186`  «Como obter a chave da YouTube Data API v3 — passo a passo»
+                            `<div class="tutorial-corpo">`
+                            `<p class="tutorial-aviso">` ... *o que custa*
+                            `<ol class="tutorial-passos">` ... *os passos, com ligacoes*
+
+                   `L1296`  «Configuracao inicial do aplicativo Spotify»
+                            ** uma `<p>` de tres linhas, e mais nada **
+
+               > ### ***"E o `#180`: *dos TRES tutoriais que existem, **um** diz como
+               > ### obter — *e e o da YouTube. *Os dois do Spotify sao **frases**."***
+
+               > ### ***"E o `#178`: *o app **pede um token** — *e **nunca diz como o
+               > ### obter**."***
+
+               ***Logo estes dois passam a usar o MESMO formato da `L1186`:***
+               *`tutorial-corpo`, `tutorial-aviso`, `tutorial-passos`, e ligacoes.*
+
+               ***E o conteudo vem do CODIGO, e nao da minha cabeca:***
+                   *o `maxlength="32"` do `#spotify-client-id`*
+                   *o `#spotify-redirect-uri` que o app JA mostra*
+                   *e o «Nao informe Client Secret» que o app JA diz*
+               ================================================================= -->
+          <div class="tutorial-corpo">
+            <p class="tutorial-aviso">
+              <strong>É gratuito</strong> e não precisa de cartão. O
+              <strong>Client ID</strong> é público — ele aparece na URL quando você
+              autoriza alguém. <strong>Nunca informe o Client Secret</strong>: o app
+              não o pede, e um segredo colado aqui não serviria para nada.
+            </p>
+            <ol class="tutorial-passos">
+              <li>
+                <strong>Entre no painel de desenvolvedores do Spotify</strong> com a
+                sua conta:
+                <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">developer.spotify.com/dashboard</a>
+                <small>É a mesma conta do Spotify comum. Aceite os termos na primeira vez.</small>
+              </li>
+              <li>
+                <strong>Crie um aplicativo.</strong> Clique em
+                <em>Create app</em>, dê um nome (por exemplo <em>Roquetify</em>) e uma
+                descrição qualquer. <small>O nome aqui não aparece para mais ninguém.</small>
+              </li>
+              <li>
+                <strong>Marque a caixa da Web API.</strong> Na pergunta
+                <em>Which API/SDKs are you planning to use?</em>, escolha
+                <em>Web API</em>. <small>É só essa. As outras não são precisas.</small>
+              </li>
+              <li>
+                <strong>Cole o endereço de retorno.</strong> No campo
+                <em>Redirect URI</em>, cole <strong>exatamente</strong> o endereço que
+                aparece no fim desta caixa, na linha
+                <em>«Endereço de retorno»</em>.
+                <small>Um caractere diferente e o Spotify recusa a autorização. Copie de lá, não escreva à mão.</small>
+              </li>
+              <li>
+                <strong>Copie o Client ID.</strong> Depois de salvar, abra
+                <em>Settings</em> do aplicativo que criou e copie o
+                <em>Client ID</em> — são <strong>32 caracteres</strong>. Cole-o no campo
+                <em>Client ID público</em> abaixo.
+                <small>Não copie o <em>Client secret</em>: o app não usa segredos.</small>
+              </li>
+            </ol>
+            <p class="tutorial-aviso">
+              <strong>E se não quiser criar nada disto?</strong> Não precisa. O
+              <em>«Importar uma lista pública»</em>, abaixo, funciona sem login e sem
+              chave nenhuma — para Spotify, Deezer e YouTube Music.
+            </p>
+          </div>
+          <p>Cadastre o endereço abaixo no painel Spotify for Developers e informe o Client ID público. Não informe Client Secret. O modo de desenvolvimento exige conta elegível/Premium do responsável e playlists próprias ou colaboradas.</p><label for="spotify-client-id">Client ID público</label><input id="spotify-client-id" autocomplete="off" spellcheck="false" maxlength="32" /><p>Endereço de retorno: <code id="spotify-redirect-uri"></code></p></details>
+      </section>
+      <section id="google-connect-box" class="spotify-connect google-connect" aria-label="Conectar conta Google para YouTube">
+        <p id="youtube-connect-status" role="status">Conecte sua conta Google para listar e importar suas playlists pessoais, não listadas e do YouTube Music — ou busque playlists públicas de qualquer @canal sem login.</p>
+        <div class="dialog-actions google-connect-actions">
+          <button id="youtube-connect" type="button" class="google-button">Entrar com Google (YouTube)</button>
+          <button id="youtube-playlists-load" type="button" class="secondary-button" hidden>Minhas playlists</button>
+          <button id="youtube-disconnect" type="button" class="text-button" hidden>Desconectar</button>
+        </div>
+        <div class="youtube-channel-row">
+          <input id="youtube-channel-handle" type="text" autocomplete="off" spellcheck="false" placeholder="Ou liste playlists públicas sem login: @canal ou URL do canal" aria-label="Canal público do YouTube para listar playlists" />
+          <button id="youtube-channel-load" type="button" class="secondary-button">Listar canal</button>
+        </div>
+        <div id="youtube-playlists-picker" class="youtube-playlists-picker" hidden></div>
+        <details><summary>Configuração inicial da conta Google (YouTube)</summary>
+          <div class="tutorial-corpo">
+            <p class="tutorial-aviso">
+              <strong>É gratuito</strong> e só pede permissão de <strong>leitura</strong> das suas playlists do YouTube
+              (<code>youtube.readonly</code>). O token fica apenas na memória local desta sessão e nunca sai do seu computador.
+            </p>
+            <ol class="tutorial-passos">
+              <li>
+                <strong>Abra o Google Cloud Console</strong> com a sua conta Google:
+                <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">console.cloud.google.com/apis/credentials</a>
+                <small>Crie um projeto (por exemplo <em>Roquetify</em>) caso ainda não tenha um.</small>
+              </li>
+              <li>
+                <strong>Ative a YouTube Data API v3.</strong> Em <em>APIs e serviços → Biblioteca</em>, procure
+                <em>YouTube Data API v3</em> e clique em <em>Ativar</em>.
+              </li>
+              <li>
+                <strong>Configure a Tela de permissão OAuth.</strong> Escolha tipo <em>Externo</em>, dê um nome ao app e adicione seu e-mail em
+                <em>Usuários de teste</em>.
+              </li>
+              <li>
+                <strong>Crie um ID do cliente OAuth 2.0</strong> (<em>Aplicativo da Web</em> ou <em>Aplicativo para computador</em>) e cadastre em
+                <em>URIs de redirecionamento autorizados</em> exatamente o endereço abaixo em <em>«Endereço de retorno»</em>.
+              </li>
+              <li>
+                <strong>Cole o Client ID abaixo</strong> (e o Client Secret apenas se tiver criado cliente Web; ele é mantido somente na memória desta sessão).
+              </li>
+            </ol>
+            <p class="tutorial-aviso">
+              <strong>Não quer configurar OAuth?</strong> Cole um link público do YouTube / YouTube Music acima ou digite <code>@canal</code> no campo de canal público — funciona sem login.
+            </p>
+          </div>
+          <label for="youtube-client-id">Client ID OAuth do Google</label>
+          <input id="youtube-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="Seu Client ID (.apps.googleusercontent.com)" />
+          <label for="youtube-client-secret">Client Secret OAuth (opcional — apenas para cliente Web)</label>
+          <input id="youtube-client-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Opcional (guardado só na memória da sessão)" />
+          <p>Endereço de retorno: <code id="youtube-redirect-uri"></code></p>
+        </details>
+      </section>
+      <label for="playlist-import-file">Ou selecione um arquivo</label>
+      <!-- O AVISO QUE MENTIA SOBRE O LIMITE — corrigido em 20/10.
+           Ele dizia: "a visão pública do Spotify, que pode estar incompleta...
+           não comprovam a quantidade atual da origem".
+
+           **Isso era verdade quando o teto do embed era 100.** Medido depois: o
+           `pathfinder` do próprio web-player pagina, e a importação traz a lista
+           INTEIRA — 145 de 145, com `status: complete`.
+
+           > *Documentação que descreve um defeito já corrigido é um defeito de
+           > produto: ela faz o usuário duvidar de uma coisa que funciona.*
+
+           Agora o aviso diz **o que o app FAZ** — e só avisa quando falta. -->
+      <!-- =====================================================================
+           2026-10-29 — O TEXTO DA OPÇÃO VAI DENTRO DE UM `<span>`, e a razão
+           =====================================================================
+           *MEDIDO, com o print do operador e depois com o `getComputedStyle`:*
+
+               display: flex    <- a regra nova, para o checkbox e o texto
+                                  ficarem lado a lado
+
+           ***E o resultado foram TRES COLUNAS de texto:***
+
+               [ ]  Importar uma lista pública   Não          Se a origem declarar
+                    do Spotify, Deezer ou        precisa      mais faixas do que vier…
+
+           ***A causa:*** *o `<label>` tinha **tres nós de texto** e um `<strong>`
+           soltos — e num `display: flex` **cada nó de texto vira um ITEM FLEX**,
+           *logo cada um virou uma coluna.*
+
+           > ### ***«Um `<span>` agrupa os nós num só item, e o texto volta a fluir
+           > ### como texto.»***
+
+           *E o `<span>` não leva estilo nenhum:* *o `flex` do pai trata-o como o
+           item da direita, e o parágrafo quebra dentro dele.*
+           ===================================================================== -->
+      <label class="public-playlist-option"><input id="playlist-import-public" type="checkbox" /><span>Importar uma lista pública do Spotify, Deezer ou YouTube Music. <strong>Não precisa de login.</strong> Se a origem declarar mais faixas do que vier, o app avisa quantas faltaram antes de salvar.</span></label>
+      <!-- =====================================================================
+           O `<input file>` CRU — e o padrão que o app já tinha
+           =====================================================================
+           MEDIDO: o `<input type=file>` media 360x46, com o app dando estilo à
+           CAIXA (fundo #252525, borda #454545) — **e o botão e o texto dentro
+           sendo desenhados pelo NAVEGADOR.**
+
+               "Nenhum arquivo escolhido"
+
+           *Metade do controle é do app, e metade é do Chrome.* E o texto do
+           Chrome muda de idioma conforme o navegador — o app não controla.
+
+           **A correção é o padrão que o app JÁ USA:** o `<input>` fica
+           `hidden`, e o `<label>` vira o botão. *É o mesmo caminho do
+           `appearance-preset-file`, que eu escrevi nesta mesma sessão.*
+
+           > *Aplicar o padrão que já existe custa menos do que inventar um
+           > segundo — e o segundo divergiria na primeira mudança de estilo.* -->
+      <input id="playlist-import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden />
+      <label for="playlist-import-file" class="file-picker" id="playlist-import-file-label">
+        <span class="file-picker-icon" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 2.6a.9.9 0 0 1 .9.9V7.1h3.6a.9.9 0 0 1 0 1.8H8.9v3.6a.9.9 0 0 1-1.8 0V8.9H3.5a.9.9 0 0 1 0-1.8h3.6V3.5A.9.9 0 0 1 8 2.6z"/></svg></span>
+        <span class="file-picker-texto">Escolher arquivo…</span>
+        <span class="file-picker-nome" id="playlist-import-file-name">nenhum escolhido</span>
+      </label>
+      <details class="import-authorization"><summary>Autorização Spotify</summary>
+        <!-- =================================================================
+             O `#178` — *«o app PEDE um token, e nunca diz como o obter»*
+             =================================================================
+             ***MEDIDO em 23/10/2026, e esta era a frase inteira:***
+
+                 "O Spotify permite importar playlists das quais voce e
+                  proprietario ou colaborador. **Informe um token autorizado**;
+                  ele sera usado nesta consulta e nao sera salvo."
+
+             > ### ***"E o `#178`: *o app diz **o que o token faz** — *e **nao diz
+             > ### de onde vem**."***
+
+             > ### ***"E o operador escreveu: *«nao tem tutoriais de **como obter**
+             > ### essas chaves e links»."***
+
+             ***Logo o tutorial entra, no MESMO formato do da YouTube (`#176`).***
+             ================================================================= -->
+        <div class="tutorial-corpo">
+          <p class="tutorial-aviso">
+            <strong>Precisa disto?</strong> Só para importar uma playlist
+            <strong>privada ou colaborativa</strong> da sua conta. Para uma lista
+            <strong>pública</strong>, use a caixa <em>«Importar uma lista pública»</em>
+            abaixo — <strong>não precisa de token nenhum</strong>.
+          </p>
+          <ol class="tutorial-passos">
+            <li>
+              <strong>Tente primeiro o botão «Conectar Spotify»</strong>, acima, no
+              painel. Com ele o token é obtido sozinho e você
+              <strong>não copia nada</strong>.
+              <small>É de longe o caminho mais simples — e o único que não expira em uma hora.</small>
+            </li>
+            <li>
+              <strong>Só se esse botão falhar, cole um token.</strong> O campo abaixo
+              aceita um token de acesso do Spotify — uma sequência longa que
+              <strong>começa por <code>BQ</code></strong> (ou, mais raramente,
+              <code>AQA</code>).
+              <small>Se o que você tem não começa assim, não é um token de acesso.</small>
+            </li>
+            <li>
+              <strong>E ele vale cerca de uma hora.</strong> O Spotify expira os tokens
+              depressa. <small>Se a importação disser «expirado» ou «não autorizado», o caminho
+              mais rápido é o botão do passo 1, outra vez.</small>
+            </li>
+            <li>
+              <strong>O que NÃO faça.</strong> Não cole aqui a senha da sua conta, nem o
+              <em>Client Secret</em> do aplicativo, nem uma URL. Nenhum dos três é um
+              token — e o app só precisa de um token de <strong>leitura</strong>.
+            </li>
+          </ol>
+          <p class="tutorial-aviso">
+            <strong>E onde ele fica?</strong> Em lugar nenhum. O token é usado
+            <strong>nesta consulta</strong> e descartado — não é salvo, e não vai para
+            lado nenhum além da API do Spotify.
+          </p>
+        </div>
+        <p>O Spotify permite importar playlists das quais você é proprietário ou colaborador. Informe um token autorizado; ele será usado nesta consulta e não será salvo. YouTube usa a chave configurada em Preferências; Deezer aceita listas públicas.</p>
+        <label for="playlist-import-token">Token de acesso Spotify</label>
+        <!-- O `<form>` NAO envia nada: ele existe para o Chrome reconhecer o campo
+             como parte de um formulario, e nao como um campo de senha ORFAO —
+             que e o padrao que ele usa para oferecer salvar. MEDIDO: sem o form,
+             o Chrome emite `[DOM] Password field is not contained in a form`. -->
+        <form id="playlist-import-token-form" onsubmit="return false">
+            <input type="text" name="username" autocomplete="username" value="" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
+          <input id="playlist-import-token" type="password" autocomplete="new-password" readonly data-desbloquear-ao-tocar="true" autocorrect="off" autocapitalize="off" spellcheck="false" />
+        </form>
+      </details>
+      <div class="dialog-actions"><button id="playlist-import-inspect" type="button" class="primary-button">Ver prévia</button><button id="playlist-import-cancel" type="button" class="text-button">Cancelar leitura</button></div>
+      <p id="playlist-import-status" role="status" aria-live="polite"></p>
+      <label for="playlist-import-name">Nome da playlist</label><input id="playlist-import-name" maxlength="80" />
+      <ol id="playlist-import-preview" class="import-preview"></ol>
+      <label class="public-playlist-option" id="playlist-sync-ack-group" hidden><input id="playlist-sync-ack" type="checkbox" />Confirmo substituir as faixas desta playlist pela versão da origem. Alterações locais serão substituídas; outras playlists e downloads serão preservados.</label>
+      <div class="dialog-actions"><button id="playlist-import-confirm" type="button" class="primary-button" disabled>Importar para biblioteca</button></div>
+    </dialog>
+    <dialog id="playlist-merge-dialog" class="source-dialog import-dialog" aria-labelledby="playlist-merge-title">
+      <div class="dialog-heading"><h2 id="playlist-merge-title">Combinar playlists</h2><button id="playlist-merge-close" type="button" aria-label="Fechar combinação"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+      <p>As faixas das playlists escolhidas entram nesta. As outras são removidas da biblioteca — a operação pode ser desfeita enquanto o aviso estiver na tela.</p>
+      <p id="playlist-merge-target"></p>
+      <fieldset id="playlist-merge-list" class="merge-list" aria-label="Playlists para combinar"></fieldset>
+      <p id="playlist-merge-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="playlist-merge-cancel" type="button" class="text-button">Cancelar</button>
+        <button id="playlist-merge-confirm" type="button" class="primary-button" disabled>Combinar</button>
+      </div>
+    </dialog>
+    <dialog id="recording-dialog" class="source-dialog recording-dialog" aria-labelledby="recording-title">
+      <div class="dialog-heading"><h2 id="recording-title">Escolher gravação</h2><button id="recording-close" type="button" aria-label="Fechar escolha de gravação"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
+      <p id="recording-track"></p>
+      <p>Confira a edição e a fonte. “Usar e lembrar” inicia o áudio e guarda sua escolha neste navegador. Metadados compatíveis não comprovam identidade acústica.</p>
+      <p id="recording-status" role="status" aria-live="polite"></p>
+      <ol id="recording-results" class="import-preview"></ol>
+      <button id="recording-reset" class="secondary-button" type="button" disabled>Esquecer escolha e voltar ao automático</button>
+    </dialog>
+    <!-- ==========================================================================
+     O `#2570` — *o SELETOR DE PLAYLISTS*
+
+     ***MEDIDO (`#2569`):*** *as playlists entravam como N linhas no menu — *e o
+     menu tem `height = clicaveis * 42 + 9 + 12`, *linear em N.*
+     *Com `30` playlists dava `1619` px e o topo ficava a **`-595`** *— *fora do ecra.*
+
+     ***E este painel escala:*** *busca + lista com `max-height` e scroll.*
+     *Cresce ate' `min(52vh, 420px)` e **para**.*
+
+     ***E o «ja' tem» passa a ser um ESTADO:*** *antes a playlist desaparecia do
+     menu (`if (jaTem) continue`); *agora aparece **marcada**.
+     ========================================================================== -->
+<dialog id="seletor-de-playlists" class="source-dialog seletor-de-playlists"
+        aria-labelledby="seletor-titulo">
+  <div class="dialog-heading">
+    <strong id="seletor-titulo">Adicionar a uma playlist</strong>
+    <button type="button" class="seletor-fechar" id="seletor-fechar"
+            aria-label="Fechar">&times;</button>
+  </div>
+  <input type="search" id="seletor-busca" placeholder="Procurar uma playlist"
+         aria-label="Procurar uma playlist" autocomplete="off" spellcheck="false">
+  <button type="button" class="seletor-criar" id="seletor-criar">
+    <span class="seletor-mais" aria-hidden="true">+</span> Nova playlist
+  </button>
+  <div class="seletor-lista" id="seletor-lista" role="listbox"
+       aria-label="Playlists"></div>
+</dialog>
+
+<dialog id="command-palette" class="command-palette-dialog" aria-label="Paleta de comandos"></dialog>
+<div id="track-context-menu" class="track-context-menu" role="menu" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script type="module" src="./src/app.js?v=195"></script>
+
+    <!-- =======================================================================
+         2026-10-25 — O PAINEL DE AJUDA SAIU DO #player-dock
+         =======================================================================
+         O operador: «o f1 aparece mas agora aparece tudo da home junto —
+         nao era isso, era somente mostrar o f1 la».
+
+         E ele estava a ver o EFEITO DA CORRECAO ANTERIOR. O #ajuda-panel vivia
+         dentro do #player-dock, e a primeira cura subiu o DOCK para z-index 210 —
+         o que fez o mini-player inteiro (capa, titulo, barra de progresso) subir
+         com ele e tapar a vitrine.
+
+         «Subir o PAI para o filho aparecer leva tudo o que o pai tem.»
+
+         A cura certa e tirar o FILHO: o painel e position: fixed e o app.js
+         procura-o por byId — nao depende do pai para nada. Agora e o ultimo filho
+         do body, e o z-index 70 vale contra a vitrine (60) sem subir mais nada.
+         ======================================================================= -->
+      <div id="ajuda-panel" class="tools-panel ajuda-panel" role="dialog" aria-label="Ajuda e atalhos" hidden>
+        <p class="tools-titulo">Ajuda e atalhos</p>
+
+        <p class="ajuda-grupo">Atalhos de teclado</p>
+        <ul class="ajuda-lista">
+          <li class="tools-linha"><kbd>/</kbd><span><b>Buscar</b> — foca o campo de busca e seleciona o texto.</span></li>
+          <li class="tools-linha"><kbd>Espaço</kbd><span><b>Tocar ou pausar</b> — a faixa que estiver a tocar.</span></li>
+          <li class="tools-linha"><kbd>Ctrl</kbd><kbd>←</kbd><kbd>→</kbd><span><b>Faixa anterior e seguinte.</b></span></li>
+          <li class="tools-linha"><kbd>Ctrl</kbd><kbd>↑</kbd><kbd>↓</kbd><span><b>Volume</b> — sobe ou desce 5%.</span></li>
+          <li class="tools-linha"><kbd>M</kbd><span><b>Gostei</b> — guarda ou tira a faixa que está a tocar.</span></li>
+          <li class="tools-linha"><kbd>V</kbd><span><b>A vitrine</b> — abre e fecha a tela cheia com a capa a rodar.</span></li>
+        <li class="tools-linha"><kbd>A</kbd><span><b>Ajustar o visual</b> — abre e fecha o painel do disco e do equalizador, dentro da vitrine.</span></li>
+          <li class="tools-linha"><kbd>Ctrl</kbd><kbd>M</kbd><span><b>Mini player</b> — encolhe a janela para a barrinha.</span></li>
+          <li class="tools-linha"><kbd>Ctrl</kbd><kbd>K</kbd><span><b>Paleta de comandos</b> — busca rápida para ações, 16 temas, EQ, DSP, playlists e faixas.</span></li>
+          <li class="tools-linha"><kbd>[</kbd><kbd>]</kbd><kbd>\</kbd><span><b>Loop A–B</b> — marca ponto A, ponto B e limpa repetição de trecho.</span></li>
+          <li class="tools-linha"><kbd>C</kbd><span><b>Cena da vitrine</b> — alterna entre Padrão, Cinema e Vinil dentro da vitrine.</span></li>
+          <li class="tools-linha"><kbd>Esc</kbd><span><b>Sai do mini player</b> — e fecha este painel, a fila e o menu.</span></li>
+        </ul>
+
+        <p class="ajuda-grupo">O que o app faz</p>
+        <ul class="ajuda-lista">
+          <li class="tools-linha"><span class="tools-rotulo">Biblioteca</span><span>Quatro filtros: <b>Todas</b>, <b>Curtidas</b>, <b>Baixadas local</b> e <b>Baixadas em nuvem</b>. Cada faixa leva a marca <b>local</b> (arquivo no disco) ou <b>cache</b>.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Playlists</span><span>Importar, criar, renomear, <b>Combinar com…</b>, <b>Exportar JSON</b> e <b>Sincronizar pelo link</b>.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Offline</span><span>Baixar a faixa; <b>Exportar biblioteca</b>, <b>Conferir backup</b> e <b>Restaurar e recarregar</b>.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Vitrine</span><span>Letra, disco, visualizador e o <b>equalizador</b>. Abre no <kbd>V</kbd> ou no botão da barra.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Ver e ouvir</span><span>Velocidade, <b>temporizador</b>, <b>crossfade</b> e volume, no <b>⋯</b>. Letra e fila nos botões ao lado.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Aparência</span><span>Temas em <b>Preferências</b>, e presets: guardar, exportar e importar. <b>Galeria de visuais</b>.</span></li>
+          <li class="tools-linha"><span class="tools-rotulo">Fontes</span><span><b>Escolher gravação</b> troca entre Deezer, YouTube, Audius e rádios.</span></li>
+        </ul>
+      </div>
+
+  </body>
+</html>

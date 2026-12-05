@@ -1,0 +1,4970 @@
+/* ===========================================================================
+   ROQUETIFY CELULAR — CSS PROPRIO
+   ===========================================================================
+   Carregado DEPOIS de `styles.css` e `theme.css`. Um unico `@media`.
+
+   ***ESTE FICHEIRO FOI REESCRITO A 2026-11-02.***
+   *A versao anterior tinha 42 KB de tentativas acumuladas: **3 regras
+   `.player-dock`** e **12 `grid-template-columns`** a competir, com
+   `!important` dos dois lados. O resultado era o player com 484 px num ecra
+   de 360, e o texto a 0 px.*
+
+   *Agora: uma regra por elemento, na ordem certa, sem duplicados.*
+
+   ---------------------------------------------------------------------------
+   AS DIMENSOES DO SPOTIFY (lidas do `resources.arsc` do APK 9.1.92.3058)
+   ---------------------------------------------------------------------------
+       floating_now_playing_bar_height ............ 56 dp
+       floating_now_playing_bar_content_size ...... 40 dp
+       floating_now_playing_bar_corner_radius ..... 8 dp
+       floating_now_playing_bar_cover_art_radius .. 4 dp
+       now_playing_bar_actions_button_size ........ 40 dp
+
+   ---------------------------------------------------------------------------
+   O MODELO
+   ---------------------------------------------------------------------------
+       +--------------------------------+
+       | topbar (52 dp, 2 icones)        |
+       +--------------------------------+
+       | conteudo (rola)                 |
+       +--------------------------------+
+       | player 56 dp [capa|texto|btns]  |  bottom: 62px
+       +--------------------------------+
+       | nav 54 dp                       |  bottom: 0
+       +--------------------------------+
+   =========================================================================== */
+
+@media (max-width: 760px) {
+
+  /* =========================================================================
+     1. A RAIZ
+     ========================================================================= */
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+  }
+
+  .desktop-shell {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: 0;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* =========================================================================
+     2. O CONTEUDO ROLA
+     ========================================================================= */
+  .workspace {
+    flex: 1 1 0;
+    min-height: 0;
+    height: auto;
+    max-height: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 130px;
+  }
+
+  #main-content,
+  .route-view {
+    min-height: 0;
+    overflow-y: visible;
+    padding-bottom: 0;
+  }
+
+  /* =========================================================================
+     3. A TOPBAR — 52 DP, DOIS ICONES IGUAIS
+     =========================================================================
+     *MEDIDO antes: `#source-settings` 40x40 e `#source-configuracoes` 44x44,
+     ambos em `t=0` num contentor de 44 com 4 px de padding.*
+     *Dois tamanhos diferentes e colados ao topo.*
+     ========================================================================= */
+  .topbar {
+    padding: 0 10px;
+    height: 52px;
+    min-height: 52px;
+    max-height: 52px;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .topbar #source-settings,
+  .topbar #source-configuracoes,
+  .topbar #menu-abrir {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    max-height: 44px;
+    margin: 0;
+    padding: 0;
+    align-self: center;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    line-height: 1;
+  }
+
+  .topbar svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+    margin: 0;
+  }
+
+  .topbar #source-status,
+  .topbar #source-alternative,
+  .topbar #recording-choose,
+  .topbar .topbar-actions > p {
+    display: none;
+  }
+
+  /* =========================================================================
+     4. A NAV — COLADA AO FUNDO
+     ========================================================================= */
+  .sidebar {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: auto 0 0 0;
+    height: 54px;
+    padding: 0;
+    width: 100%;
+    z-index: 55;
+    display: flex;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  /* *A marca empurrava os links para fora (`overflow: hidden` escondia-os).*
+     *MEDIDO: «Inicio» ficava em `t=523` numa nav que acabava em 495.* */
+  .sidebar .brand {
+    display: none;
+  }
+
+  .sidebar .primary-nav {
+    display: flex;
+    flex: 1 1 100%;
+    width: 100%;
+    height: 54px;
+    align-items: stretch;
+  }
+
+  .sidebar .primary-nav a,
+  .sidebar .primary-nav button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 54px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: .68rem;
+    text-align: center;
+  }
+
+  .sidebar .primary-nav svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .sidebar > section,
+  .sidebar > div,
+  .sidebar > small,
+  .sidebar > button {
+    display: none;
+  }
+
+  /* =========================================================================
+     5. O PLAYER — 56 DP, UMA LINHA: CAPA + TEXTO + 4 BOTOES
+     =========================================================================
+     ***MEDIDO antes: `.player-dock` com 484 px num ecra de 360.***
+     *3 regras `.player-dock` a competir e 12 `grid-template-columns`.*
+     *O `.transport` ficava com 344 px (a largura toda), o `.now-playing`
+     *com 114, e o `.player-copy` com **0**.*
+
+     ***Uma regra, uma vez.***
+     ========================================================================= */
+  /* ***A ESPECIFICIDADE TEM DE BATER COM O `styles.css`.***
+     *MEDIDO: o `styles.css` tem*
+
+         body:not(.is-mini-player) .player-dock {
+           min-height: calc(var(--mobile-player-height) + env(...));
+           grid-template-rows: **48px 44px 32px**;      <- tres linhas
+         }
+
+     *Um `.player-dock` simples perde, e o player fica com **174 px** em vez de 56.*
+     *Logo o seletor repete a forma dele — *e o `!important` em tudo.* */
+  body:not(.is-mini-player) .player-dock {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: 62px !important;
+    width: auto !important;
+    height: 56px !important;
+    min-height: 56px !important;
+    max-height: 56px !important;
+    grid-template-rows: 40px !important;
+    grid-auto-rows: 40px !important;
+    padding: 8px 10px !important;
+    z-index: 60 !important;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    grid-template-rows: 40px !important;
+    align-items: center !important;
+    column-gap: 6px !important;
+    border-radius: 8px !important;
+    background: var(--surface-alt, #1f1f1f) !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .45) !important;
+    overflow: visible !important;
+    box-sizing: border-box !important;
+  }
+
+  /* *A zona esquerda: capa 40 dp + texto. Ocupa o que sobra.* */
+  body:not(.is-mini-player) .player-dock .now-playing {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body:not(.is-mini-player) .player-dock .now-playing img {
+    flex: 0 0 40px !important;
+    width: 40px !important;
+    height: 40px !important;
+    min-width: 40px !important;
+    border-radius: 4px !important;
+    object-fit: cover !important;
+    display: block !important;
+  }
+
+  body:not(.is-mini-player) .player-dock .now-playing .player-copy {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    max-width: none !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    gap: 1px !important;
+    overflow: hidden !important;
+  }
+
+  body:not(.is-mini-player) .player-dock .now-playing .player-copy strong,
+  body:not(.is-mini-player) .player-dock .now-playing .player-copy span {
+    display: block !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    line-height: 1.25 !important;
+    max-width: 100% !important;
+  }
+
+  body:not(.is-mini-player) .player-dock .now-playing .player-copy strong { font-size: .85rem; }
+  body:not(.is-mini-player) .player-dock .now-playing .player-copy span   { font-size: .7rem; opacity: .65; }
+
+  /* *A zona direita: 4 controlos. Tamanho fixo, nunca `auto`.* */
+  body:not(.is-mini-player) .player-dock .transport {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 6px !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: 0 0 auto !important;
+    overflow: visible !important;
+  }
+
+  body:not(.is-mini-player) .player-dock .transport-buttons {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 6px !important;
+    width: auto !important;
+  }
+
+  /* *Os controlos do mini-player: Gostei, Anterior, Play, Proximo.* */
+  body:not(.is-mini-player) .player-dock #player-favorite,
+  body:not(.is-mini-player) .player-dock #player-previous,
+  body:not(.is-mini-player) .player-dock #player-next {
+    display: grid !important;
+    place-items: center !important;
+    flex: 0 0 34px !important;
+    width: 34px !important;
+    min-width: 34px !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    max-height: 34px !important;
+    padding: 0 !important;
+    border-radius: 999px !important;
+  }
+
+  body:not(.is-mini-player) .player-dock #player-toggle {
+    display: grid !important;
+    place-items: center !important;
+    flex: 0 0 40px !important;
+    width: 40px !important;
+    min-width: 40px !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    max-height: 40px !important;
+    padding: 0 !important;
+    border-radius: 999px !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  body:not(.is-mini-player) .player-dock #player-favorite svg,
+  body:not(.is-mini-player) .player-dock #player-previous svg,
+  body:not(.is-mini-player) .player-dock #player-next svg {
+    width: 19px !important;
+    height: 19px !important;
+    max-width: 19px !important;
+    max-height: 19px !important;
+  }
+
+  body:not(.is-mini-player) .player-dock #player-toggle svg {
+    width: 20px !important;
+    height: 20px !important;
+  }
+
+  /* ***O `.timeline` (a barra de progresso) TINHA 230 PX.***
+     *MEDIDO: o `.transport` media 344 px porque tinha dois filhos:*
+         .transport-buttons ... 112 px  (os 4 botoes)
+         .timeline ............ **230 px**   <<< a barra de progresso
+     *Era ela que empurrava o transport para a largura toda, deixando o*
+     *`.now-playing` com 114 px e o texto com 24.*
+
+     *O Spotify NAO mostra a barra no mini-player — *mostra-a na vitrine.* */
+  body:not(.is-mini-player) .player-dock .transport .timeline,
+  body:not(.is-mini-player) .player-dock .timeline,
+  body:not(.is-mini-player) .player-dock .transport > .timeline,
+  body:not(.is-mini-player) .player-dock .transport .player-seek,
+  body:not(.is-mini-player) .player-dock .transport .seek {
+    display: none !important;
+  }
+
+  /* *As ferramentas vivem na vitrine, nao aqui.*
+     *O Spotify tambem nao as mostra no mini-player.* */
+  body:not(.is-mini-player) .player-dock .player-tools,
+  body:not(.is-mini-player) .player-dock .tools-panel,
+  body:not(.is-mini-player) .player-dock #player-shuffle,
+  body:not(.is-mini-player) .player-dock #player-repeat,
+  body:not(.is-mini-player) .player-dock #player-download,
+  body:not(.is-mini-player) .player-dock #player-add-playlist,
+  body:not(.is-mini-player) .player-dock #mini-player-toggle,
+  body:not(.is-mini-player) .player-dock #lyrics-toggle,
+  body:not(.is-mini-player) .player-dock #tools-toggle,
+  body:not(.is-mini-player) .player-dock #queue-toggle,
+  body:not(.is-mini-player) .player-dock #eq-toggle,
+  body:not(.is-mini-player) .player-dock #disco-toggle,
+  body:not(.is-mini-player) .player-dock #vitrine-toggle,
+  body:not(.is-mini-player) .player-dock .player-volume,
+  body:not(.is-mini-player) .player-dock input[type="range"],
+  body:not(.is-mini-player) .player-dock .player-time,
+  body:not(.is-mini-player) .player-dock .time,
+  body:not(.is-mini-player) .player-dock output,
+  body:not(.is-mini-player) .player-dock .progress,
+  body:not(.is-mini-player) .player-dock .player-progress {
+    display: none;
+  }
+
+  /* =========================================================================
+     6. A VITRINE — O ECRÃ COMPLETO (segunda versao, com medidas)
+     =========================================================================
+     ***MEDIDO a 360x640, com a vitrine aberta:***
+
+         .vitrine-corpo ....... t=66   h=**392**   (os filhos pedem ~600)
+         .vitrine-disco ....... **259 x 259**      (72% de 360 — 40% do ecra)
+         .vitrine-capa-aro .... **220 x 259**      (largura != disco!)
+         .vitrine-titulo ...... t=**191**  h=29
+         .vitrine-artista ..... t=**193**  h=21    <<< SOBREPOSTO ao titulo
+         .vitrine-letra ....... t=343   h=92
+         .vitrine-fila ........ t=458   h=64
+         .vitrine-transporte .. t=522   h=68
+
+     ***As tres causas:***
+
+       1. **O titulo.** *O `styles.css` tem `position: relative; z-index: 2`
+          no `.vitrine-titulo`. Com `position: relative` **ele sai do fluxo
+          do flex** — por isso o artista comeca em 193, quando o titulo
+          acaba em 220.*
+          *Cura: `position: static` no titulo.*
+
+       2. **A capa a 259 px.** *72vw num ecra de 360 = 259. E' 40% da
+          altura do ecra, e nao sobra sitio para a letra.*
+          *Cura: `min(56vw, 220px)` — *e `max-height: 34vh` para o caso de o
+          telemovel ser mais baixo que largo.*
+
+       3. **O `corpo` com 392 px e os filhos a pedirem 600.** *A soma
+          capa+titulo+artista+letra+fila+transporte nao cabe.*
+          *Cura: o `corpo` **rola**, e a letra tem `max-height` proprio.*
+     ========================================================================= */
+  .vitrine {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: 0;
+    z-index: 300;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0 16px calc(8px + env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+  }
+
+  .vitrine[hidden] {
+    display: none;
+  }
+
+  .vitrine-topo {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 0 0 auto;
+    /* =======================================================================
+       ***O CABECALHO TEM DE RESPEITAR A SAFE AREA — E O FUNDO NAO.***
+       =======================================================================
+       *MEDIDO no S8+ a 2026-11-11: com `.vitrine-fundo` preso ao grid, esta
+       linha nunca foi exercitada — o cabecalho ficava sempre abaixo de uma
+       faixa solida de 56 px. Agora que o fundo desfocado e' `position: fixed`
+       e cobre o viewport (incluindo atras da barra de estado), o conteudo do
+       cabecalho **podia entrar por baixo do recorte**.*
+
+       *A regra vem do `research-vitrine-ui.md` §2.2:*
+       > *"the blurred cover is its own `position: fixed; inset: 0` layer that
+       > is a sibling behind the header, and the header is a separate fixed
+       > layer that only pads by `env(safe-area-inset-top)`."*
+       *(Chromium `display_cutout.md`; MDN `viewport-fit=cover`)*
+
+       *`viewport-fit=cover` ja' esta' em `index.html:34`, e o Activity ja' e'
+       imersivo (`SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN`) — portanto o
+       `env()` devolve o valor certo neste aparelho.*
+
+       *No S8+ (ecra 18.5:9 com barras ocultas) o inset e' `0`, por isso o
+       `+` mantem o `8px` de sempre. Num telemovel com recorte, empurra os
+       botoes para baixo do recorte sem mexer no fundo.* */
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 0 4px;
+  }
+
+  .vitrine #vitrine-close {
+    flex: 0 0 40px;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, .5);
+  }
+
+  /* ***A COLUNA QUE ROLA.*** *`overflow-y: auto` aqui e' o que impede a
+     sobreposicao quando a letra aparece: *o conteudo cresce e rola, em vez de
+     sair por cima do resto.* */
+  .vitrine-corpo {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  /* *1. A capa: 56vw com tecto de 220 px E de 34vh — *cabe sempre.* */
+  .vitrine .vitrine-capa-area {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 100%;
+    min-height: 0;
+    padding: 2px 0;
+  }
+
+  .vitrine .vitrine-disco {
+    position: relative;
+    width: min(56vw, 220px, 34vh);
+    height: min(56vw, 220px, 34vh);
+    max-width: min(56vw, 220px, 34vh);
+    max-height: min(56vw, 220px, 34vh);
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* *O aro tem EXACTAMENTE o tamanho do disco — *era 220 quando o disco
+     tinha 259.* */
+  .vitrine .vitrine-capa-aro {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .vitrine .vitrine-capa,
+  .vitrine .vitrine-capa img,
+  .vitrine #vitrine-capa {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: cover;
+    border-radius: 8px;
+    display: block;
+    margin: 0;
+  }
+
+  /* *Ver a nota completa em `L1802`: o canvas media 0x0 porque `120%` sobre um
+     pai `place-items: center` sem largura resolve para zero.* */
+  .vitrine .vitrine-disco > .vitrine-visualizador,
+  .vitrine .vitrine-visualizador {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  /* ***2. O TITULO — `position: static` E OBRIGATORIO.***
+     *Com `relative` (do `styles.css`) ele saia do fluxo e o artista subia
+     *para cima dele.* */
+  .vitrine .vitrine-titulo {
+    position: static !important;
+    flex: 0 0 auto;
+    font-size: 1.25rem;
+    line-height: 1.25;
+    font-weight: 700;
+    margin: 0;
+    padding: 0;
+    text-align: center;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    z-index: auto !important;
+    min-height: 0;
+  }
+
+  .vitrine .vitrine-artista {
+    position: static !important;
+    flex: 0 0 auto;
+    font-size: .9rem;
+    line-height: 1.3;
+    margin: 0;
+    padding: 0;
+    text-align: center;
+    opacity: .7;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    z-index: auto;
+  }
+
+  /* *3. A letra: com tecto de 18vh e scroll proprio.*
+     *Quando o utilizador a liga, esta' e' a unica zona que cresce — *e rola
+     dentro de si mesma, sem empurrar nem tapar os controlos.* */
+  .vitrine .vitrine-letra {
+    position: static;
+    flex: 0 1 auto;
+    width: 100%;
+    max-width: 100%;
+    max-height: 18vh;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    font-size: .9rem;
+    line-height: 1.45;
+    text-align: center;
+    padding: 2px 0;
+    z-index: auto;
+  }
+
+  .vitrine .vitrine-letra:empty {
+    display: none;
+  }
+
+  /* *4. A fila: tira horizontal, 56 px por item.* */
+  .vitrine .vitrine-fila {
+    position: static;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    min-height: 0;
+    max-height: 72px;
+    padding: 2px 0;
+    scrollbar-width: none;
+    z-index: auto;
+  }
+
+  .vitrine .vitrine-fila::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vitrine .vitrine-fila > * {
+    flex: 0 0 56px;
+    width: 56px;
+    max-width: 56px;
+    height: 56px;
+  }
+
+  .vitrine .vitrine-fila:empty {
+    display: none;
+  }
+
+  /* *5. O transporte: 5 botoes, centrados, 48 dp por botao.* */
+  .vitrine .vitrine-transporte,
+  .vitrine #vtr-transporte {
+    position: static;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 100%;
+    padding: 2px 0;
+    z-index: auto;
+  }
+
+  .vitrine #vtr-shuffle,
+  .vitrine #vtr-anterior,
+  .vitrine #vtr-proximo,
+  .vitrine #vtr-repeat,
+  .vitrine #vtr-letra,
+  .vitrine #vtr-disco,
+  .vitrine #vtr-visual-ligar,
+  .vitrine #vtr-visual-painel {
+    position: static;
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 999px;
+    z-index: auto;
+  }
+
+  .vitrine #vtr-play {
+    position: static;
+    display: grid;
+    place-items: center;
+    flex: 0 0 56px;
+    width: 56px;
+    min-width: 56px;
+    height: 56px;
+    min-height: 56px;
+    border-radius: 999px;
+    background: #fff;
+    color: #000;
+    z-index: auto;
+  }
+
+  /* *6. A barra de progresso.* */
+  .vitrine .vitrine-tempo,
+  .vitrine .timeline {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    min-height: 0;
+  }
+
+  /* *7. A letra em ecras baixos: mais pequena ainda.* */
+  @media (max-height: 620px) {
+    .vitrine .vitrine-disco {
+      width: min(48vw, 180px, 28vh);
+      height: min(48vw, 180px, 28vh);
+    }
+    .vitrine .vitrine-letra {
+      max-height: 14vh;
+    }
+  }
+
+  /* =========================================================================
+     7. A HOME — CABE NO ECRÃ
+     ========================================================================= */
+  .home-hero {
+    max-height: calc(100% - 8px);
+    overflow: hidden;
+  }
+
+  .home-hero img,
+  #home-view > section img {
+    max-height: 28vh;
+    width: 100%;
+    object-fit: cover;
+    height: auto;
+  }
+
+  /* =========================================================================
+     8. AS CAPAS — SEMPRE QUADRADAS E DENTRO DO SITIO
+     ========================================================================= */
+  .album-card .cover,
+  .cover {
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .cover > img {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  /* =========================================================================
+     9. A GRELHA DOS RESULTADOS — 2 COLUNAS QUE CAIBAM
+     =========================================================================
+     *MEDIDO antes: `grid-template-columns: 222px 222px` = **462 px num ecra
+     de 360**, e a imagem a 343 px num cartao de 332.*
+     ========================================================================= */
+  .result-grid,
+  #results .result-grid,
+  #results .album-grid,
+  #results .card-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .result-card {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .result-card .cover {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+  }
+
+  .result-card img {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .result-card .card-copy strong,
+  .result-card .card-copy span {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.25;
+  }
+
+  /* =========================================================================
+     10. O DESTAQUE DA BUSCA (.hero-result)
+     =========================================================================
+     *MEDIDO antes: `.hero-art` com **336x332** — a capa ocupava o ecra.*
+     *A causa: `.hero-art { min-height: 260px }` do `styles.css`,*
+     ***e em CSS o `min-height` vence SEMPRE o `max-height`.***
+     ========================================================================= */
+  .hero-result {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    column-gap: 12px;
+    row-gap: 10px;
+    padding: 8px 0 14px;
+    width: 100%;
+    max-width: 100%;
+    max-height: none;
+    overflow: visible;
+    grid-template-columns: none;
+    grid-template-rows: none;
+  }
+
+  .hero-result .hero-art,
+  .hero-result > img,
+  .hero-result .cover {
+    flex: 0 0 96px;
+    width: 96px;
+    min-width: 96px;
+    max-width: 96px;
+    height: 96px;
+    min-height: 0;
+    max-height: 96px;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .hero-result img {
+    width: 96px;
+    min-width: 0;
+    height: 96px;
+    min-height: 0;
+    max-width: 96px;
+    max-height: 96px;
+    border-radius: 6px;
+    object-fit: cover;
+    display: block;
+  }
+
+  .hero-result .hero-copy-result,
+  .hero-result .hero-copy {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: calc(100% - 108px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  .hero-result h1,
+  .hero-result h2,
+  .hero-result strong {
+    font-size: 1.05rem;
+    line-height: 1.2;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .hero-result p,
+  .hero-result span,
+  .hero-result small {
+    font-size: .78rem;
+    line-height: 1.3;
+    margin: 0;
+    opacity: .75;
+  }
+
+  .hero-result .hero-actions,
+  .hero-result .card-actions,
+  .hero-result > .actions {
+    flex: 1 1 100%;
+    width: 100%;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .hero-result .hero-actions button,
+  .hero-result .card-actions button,
+  .hero-result > .actions button,
+  .hero-result > .actions a {
+    min-height: 44px;
+    border-radius: 999px;
+    font-size: .85rem;
+    flex: 0 1 auto;
+    white-space: nowrap;
+  }
+
+  /* =========================================================================
+     11. O CABECALHO DA BUSCA — COMPACTO
+     =========================================================================
+     *MEDIDO antes: `.search-heading` com ~600 px e o `h1` a 3 linhas de 48.*
+     ========================================================================= */
+  #search-view .search-heading {
+    padding: 0;
+    margin: 0 0 8px;
+    min-height: 0;
+    max-height: none;
+  }
+
+  #search-view .search-heading > p:first-child,
+  #search-view .search-heading p {
+    font-size: .62rem;
+    letter-spacing: .08em;
+    opacity: .6;
+    margin: 0 0 2px;
+    line-height: 1.2;
+  }
+
+  #search-view .search-heading h1 {
+    font-size: 1.5rem;
+    line-height: 1.15;
+    margin: 0;
+    font-weight: 700;
+  }
+
+  #search-view .catalog-links,
+  #search-view .search-sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: .78rem;
+    margin: 6px 0 10px;
+  }
+
+  #search-view .category-chip {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 16px;
+    font-size: .85rem;
+  }
+
+  /* *A barra de pesquisa vive na aba, nao no topo.* */
+  .search-na-aba {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin: 0 0 14px;
+  }
+
+  .search-na-aba #search-form {
+    display: flex;
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .search-na-aba #search-input {
+    width: 100%;
+    min-width: 0;
+    height: 48px;
+    padding: 0 16px;
+    font-size: 1rem;
+    border-radius: 999px;
+    background: #fff;
+    color: #111;
+  }
+
+  .search-na-aba .busca-expandida {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    width: max-content;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 16px;
+    font-size: .9rem;
+    white-space: nowrap;
+  }
+
+  /* =========================================================================
+     12. AS PREFERENCIAS — A CADEIA TODA
+     =========================================================================
+     *MEDIDO antes: o `FORM` com `grid-template-columns: 506px`, o `fieldset`
+     com `min-content`, e cada cartao de tema com **472x968**.*
+     ========================================================================= */
+  dialog,
+  dialog[open] {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 90px);
+    margin: 12px auto;
+    padding: 16px 16px 8px;
+    border-radius: 12px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    box-sizing: border-box;
+  }
+
+  dialog form,
+  .source-dialog form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  dialog *,
+  .pref-aba,
+  .appearance-controls,
+  .appearance-controls * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  fieldset,
+  .appearance-controls {
+    min-inline-size: 0;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tema-galeria {
+    width: 100%;
+    padding: 8px;
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .tema-grade {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .tema-grade > * {
+    width: 100%;
+    height: 40px;
+    min-height: 40px;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .tema-grade img,
+  .tema-grade svg {
+    width: 100%;
+    height: 40px;
+    object-fit: cover;
+    display: block;
+  }
+
+  dialog input,
+  dialog select,
+  dialog textarea {
+    width: 100%;
+    max-width: 100%;
+    min-height: 44px;
+    font-size: .9rem;
+    box-sizing: border-box;
+  }
+
+  dialog button {
+    appearance: none;
+    -webkit-appearance: none;
+    min-height: 44px;
+    border-radius: 999px;
+  }
+
+  dialog h1,
+  dialog h2,
+  dialog h3 {
+    font-size: 1.15rem;
+    line-height: 1.25;
+    margin: 0 0 8px;
+    overflow-wrap: anywhere;
+  }
+
+  /* =========================================================================
+     13. ALVOS DE TOQUE
+     ========================================================================= */
+  .category-chip,
+  .track-index,
+  .track-like,
+  .track-more,
+  .track-row .icon-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .library-filter input,
+  #library-sort,
+  #library-list-view,
+  #library-grid-view,
+  .playlist-create,
+  #playlist-import-open,
+  #player-source {
+    min-height: 44px;
+  }
+
+  /* =========================================================================
+     14. NADA ESTOURA NA HORIZONTAL
+     ========================================================================= */
+  .result-card img,
+  article img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .workspace * {
+    min-width: 0;
+  }
+
+  /* =========================================================================
+     15. O BOTAO «...» DAS QoL — a descoberta visivel do long-press
+     =========================================================================
+     ***O modulo `src/qol-celular.mjs` injeta um `<button class="qol-mais">`
+     em cada faixa/album.*** *Ele precisa de ser tocavel (44 dp) e nao pode
+     empurrar o texto.*
+
+     *O Spotify poe o «...» a' direita, alinhado com o resto da linha.*
+     ========================================================================= */
+  .qol-mais {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    color: inherit;
+    font-size: 1.25rem;
+    line-height: 1;
+    opacity: .7;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .qol-mais:active {
+    background: rgba(255, 255, 255, .12);
+    opacity: 1;
+  }
+
+  /* *Nas linhas de faixa, o «...» fica a' direita sem quebrar a linha.* */
+  .track-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 56px;
+  }
+
+  .track-row .track-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* *Nos cartoes (album/artista), o «...» fica no canto da capa.* */
+  .album-card,
+  .result-card {
+    position: relative;
+  }
+
+  .album-card .qol-mais,
+  .result-card .qol-mais {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    background: rgba(0, 0, 0, .55);
+    border-radius: 999px;
+    opacity: .9;
+  }
+
+  /* ***NOS ATALHOS DA HOME O «...» NAO PODE ROUBAR O NOME.***
+     *MEDIDO: com o «...» dentro do `.home-atalho` (um `flex` com a capa 56 +
+     *o nome), os titulos truncaram para «Luxo No...», «Quem Dera...»,
+     *«Latin Vibe...».*
+
+     *Ele sai do fluxo: `position: absolute` no canto direito do cartao —
+     *e o nome fica com a largura toda.* */
+  .home-atalho {
+    position: relative;
+  }
+
+  .home-atalho .qol-mais {
+    position: absolute;
+    top: 50%;
+    right: 2px;
+    transform: translateY(-50%);
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    flex: 0 0 36px;
+    background: transparent;
+    border-radius: 999px;
+    opacity: .55;
+  }
+
+  /* *O nome reserva so' o espaco do «...», e nao 44.* */
+  .home-atalho .home-atalho-nome {
+    padding-right: 34px;
+  }
+
+
+  /* =========================================================================
+     16. A HOME NO MODELO DO SPOTIFY
+     =========================================================================
+     ***O modulo `src/home-spotify.mjs` monta o topo:***
+         saudacao (Bom dia/Boa tarde/Boa noite) + botao de historico
+         chips (Tudo / Musicas)
+         grelha 2xN de atalhos
+
+     ***Os numeros:***
+       * A saudacao: 22 px, `font-weight: 700` — *a do Spotify e' o maior
+         texto da home.*
+       * Os chips: **40 dp de altura**, raio 999, gap 8 — *o Spotify usa 32,
+         mas 32 nao e' alvo de dedo.*
+       * Os cartoes de atalho: **56 dp de altura** — *a capa 56x56 a'
+         esquerda e o nome a' direita, num bloco de 64.*
+       * A grelha: **2 colunas** com 8 dp de gap — *o ecra tem 360-32 = 328;
+         2 x 160 + 8 = 328.*
+     ========================================================================= */
+  .home-spotify {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 4px 0 10px;
+  }
+
+  /* *A saudacao, e o botao de historico a' direita.* */
+  .home-saudacao {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 44px;
+  }
+
+  .home-saudacao-titulo {
+    font-size: 1.4rem;
+    line-height: 1.2;
+    font-weight: 700;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .home-historico {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    color: inherit;
+    opacity: .75;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .home-historico:active {
+    background: rgba(255, 255, 255, .12);
+    opacity: 1;
+  }
+
+  /* *Os chips: uma fila que rola na horizontal, sem barra visivel.* */
+  .home-chips {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .home-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .home-chip {
+    flex: 0 0 auto;
+    height: 40px;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 0;
+    background: rgba(255, 255, 255, .1);
+    color: inherit;
+    font-size: .85rem;
+    font-weight: 600;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  /* *O chip activo: fundo branco e texto preto — *e' o desenho do Spotify.*
+     *E nao so' a cor: *o `aria-selected` diz o mesmo a um leitor de tela*
+     *(regra `color-not-only`).* */
+  .home-chip[aria-selected="true"] {
+    background: #fff;
+    color: #000;
+  }
+
+  .home-chip:active {
+    background: rgba(255, 255, 255, .22);
+  }
+
+  /* *A grelha 2xN dos atalhos.* */
+  /* ***MEDIDO: a grelha calculou `227px 227px` = 454 px num ecra de 360.***
+     *A causa: `#home-view .album-grid` e outras regras do `styles.css` poem
+     `grid-auto-columns`/`min-width` nos FILHOS, e o `1fr` resolve para o
+     `min-content` deles.*
+     *A cura: `minmax(0, 1fr)` E `min-width: 0` em cada cartao.* */
+  .home-atalhos {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .home-atalhos > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .home-atalho {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: 56px;
+    min-height: 56px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, .08);
+    color: inherit;
+    text-align: left;
+    overflow: hidden;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .home-atalho:active {
+    background: rgba(255, 255, 255, .18);
+  }
+
+  .home-atalho img,
+  .home-atalho-vazio {
+    flex: 0 0 56px;
+    width: 56px;
+    height: 56px;
+    min-width: 56px;
+    object-fit: cover;
+    border-radius: 4px 0 0 4px;
+    display: block;
+    background: rgba(255, 255, 255, .06);
+  }
+
+  .home-atalho-nome {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: 8px;
+    font-size: .8rem;
+    font-weight: 600;
+    line-height: 1.2;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* *A `prefers-reduced-motion`: as transicoes sao decorativas.*
+     *(regra `reduced-motion` da skill.)* */
+  @media (prefers-reduced-motion: reduce) {
+    .home-chip,
+    .home-atalho,
+    .home-historico {
+      transition: none;
+    }
+  }
+
+
+  /* =========================================================================
+     17. O TOQUE LONGO NAO PODE SELECCIONAR TEXTO
+     =========================================================================
+     ***MEDIDO no emulador, com o dedo 800 ms num atalho da Home:***
+     *apareceu o menu NATIVO do Android — «Copy · Share · Select all · Read
+     aloud» — em vez do menu do app.*
+     *E o texto «Relax» ficou com o realce azul de seleccao.*
+
+     ***O WebView trata o toque longo como «seleccionar texto» por omissao.***
+     *O `pointerdown` do `qol-celular.mjs` dispara, mas o gesto nativo tambem —
+     *e o nativo ganha porque e' do sistema.*
+
+     *A cura (as tres propriedades, todas precisas):*
+       `user-select: none`            — *sem seleccao*
+       `-webkit-touch-callout: none`  — *sem o menu de contexto do iOS*
+       `-webkit-tap-highlight-color`  — *sem o realce azul do toque*
+
+     ***Onde NAO se aplica:*** *nas letras, nas descricoes e nos campos de
+     texto — *nesses o utilizador TEM de poder seleccionar e copiar.*
+     ========================================================================= */
+  .track-row,
+  .album-card,
+  .result-card,
+  .home-atalho,
+  .home-chip,
+  .home-historico,
+  .category-chip,
+  .queue-item,
+  .playlist-row,
+  [data-item-id],
+  .player-dock,
+  .sidebar a,
+  .topbar button {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* *O que continua seleccionavel: texto corrido, letras, campos.* */
+  .lyrics,
+  .letra,
+  #lyrics-view,
+  input,
+  textarea,
+  [contenteditable],
+  .search-heading,
+  .home-hero-copy,
+  dialog p,
+  .empty-state p {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+
+  /* =========================================================================
+     18. O CARROSSEL HORIZONTAL DA HOME — o que corta o scroll de 5 ecras
+     =========================================================================
+     ***MEDIDO antes:***
+
+         altura do conteudo ..... **3031 px**
+         ecras para rolar ....... **4.7**
+         .album-grid ............ grid, **1 coluna**, 446 px por seccao
+
+     *Cada seccao empilhava 12 cartoes na vertical. Quatro seccoes = 2024 px.*
+
+     ***Agora:*** *um carrossel com scroll para o lado, cartoes de 140 px.*
+
+         12 cartoes em fila x 140 px = 1680 px de largura, *mas a seccao
+         fica com ~230 px de ALTURA.*
+         *4 seccoes x 230 = **920 px** em vez de 2024 — *menos de metade.*
+
+     ***O Spotify faz exactamente isto.*** *E' o padrao `content-priority`
+     da skill: *o conteudo essencial primeiro, o resto a um gesto de lado.*
+     ========================================================================= */
+  .carrossel-horizontal {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 10px;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    /* *O `scroll-snap` faz os cartoes pararem alinhados — *e' o que o
+       Spotify faz ao largar o dedo.* */
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 2px 0 6px;
+  }
+
+  .carrossel-horizontal::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* ***AS MARGENS NEGATIVAS:*** *para o primeiro cartao alinhar com o texto
+     da seccao e o ultimo nao ficar cortado.* */
+  .content-section .carrossel-horizontal {
+    margin-inline: -2px;
+    padding-inline: 2px;
+  }
+
+  /* *Cada cartao: 140 dp de largura, e nao 100% da grelha.* */
+  .carrossel-horizontal > * {
+    flex: 0 0 140px;
+    width: 140px;
+    min-width: 140px;
+    max-width: 140px;
+    scroll-snap-align: start;
+  }
+
+  /* *A capa do cartao do carrossel: 140x140.* */
+  .carrossel-horizontal .album-card .cover,
+  .carrossel-horizontal .cover {
+    width: 140px;
+    height: 140px;
+    aspect-ratio: 1 / 1;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .carrossel-horizontal .cover > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* *O texto do cartao: duas linhas, e corta.* */
+  .carrossel-horizontal .album-copy strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: .82rem;
+    line-height: 1.25;
+  }
+
+  .carrossel-horizontal .album-copy span {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: .72rem;
+    opacity: .65;
+    line-height: 1.25;
+  }
+
+  /* *O cabecalho da seccao: mais compacto, e com «Ver tudo» a' direita.* */
+  .content-section .section-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 8px;
+    min-height: 28px;
+  }
+
+  .content-section .section-heading h2 {
+    font-size: 1.05rem;
+    line-height: 1.25;
+    font-weight: 700;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .content-section .section-heading span {
+    font-size: .72rem;
+    opacity: .6;
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  /* *As seccoes: 12 dp entre elas, e nao 24.* */
+  #home-sections,
+  #home-view .content-section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  #home-view .content-section {
+    display: block;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* ***O HERO DA HOME: 669 PX NUM ECRA DE 640.***
+     *Ele sozinho e' mais alto que o ecra.* *
+     *Agora: 200 px — *e o texto fica por cima da capa, como o Spotify faz
+     *com os cartoes de destaque.* */
+  .home-hero {
+    height: 200px;
+    min-height: 0;
+    max-height: 200px;
+    overflow: hidden;
+    border-radius: 10px;
+    position: relative;
+    display: block;
+  }
+
+  .home-hero img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .home-hero-copy {
+    position: absolute;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    inset: auto 0 0 0;
+    padding: 10px 14px 12px;
+    background: linear-gradient(to top, rgba(0, 0, 0, .82), rgba(0, 0, 0, 0));
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .home-hero-copy p {
+    font-size: .62rem;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    margin: 0;
+    opacity: .8;
+  }
+
+  .home-hero-copy h1 {
+    font-size: 1.3rem;
+    line-height: 1.15;
+    margin: 0;
+    font-weight: 700;
+  }
+
+  .home-hero-copy > span {
+    font-size: .75rem;
+    line-height: 1.3;
+    margin: 0;
+    opacity: .8;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .home-hero-copy .hero-actions {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .home-hero-copy .hero-actions button,
+  .home-hero-copy .hero-actions a {
+    min-height: 36px;
+    border-radius: 999px;
+    font-size: .78rem;
+    padding: 0 14px;
+  }
+
+
+  /* =========================================================================
+     19. A CAPA TORTA — `--giro-da-capa: -6deg`
+     =========================================================================
+     ***MEDIDO no browser, `.carrossel-horizontal .album-card .cover`:***
+
+         transform: matrix(0.994522, -0.104528, 0.104528, 0.994522, 0, 0)
+                        ^^^^^^^^ cos(-6 graus)    ^^^^^^ sen(-6 graus)
+
+     ***E' uma rotacao de -6 graus.***
+
+     *A origem, no `styles.css`:*
+
+         L1694:  --giro-da-capa: -6deg;
+         L1772:  .album-card .cover { transform: rotate(var(--giro-da-capa)); }
+         L1780:  .album-card:hover .cover { transform: rotate(0deg) scale(1.02); }
+
+     ***No PC a capa inclina e ASSENTA quando o rato passa por cima.***
+     ***No telemovel NAO HA HOVER*** — *nao existe «passar por cima» com o
+     dedo. *Logo a capa fica torta para sempre.*
+
+     *E o Spotify nunca inclina capas: *o cartao e' um quadrado recto.*
+     ========================================================================= */
+  .album-card .cover,
+  .result-card .cover,
+  .carrossel-horizontal .cover {
+    transform: none !important;
+    transition: none !important;
+  }
+
+  /* *E as capas dos cartoes ficam com cantos rectos de 6 px, como o Spotify.* */
+  .album-card .cover,
+  .result-card .cover {
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+
+  /* =========================================================================
+     20. A VITRINE — o disco com largura ZERO e o titulo sobreposto
+     =========================================================================
+     ***MEDIDO (terceira medicao, a que encontrou a raiz):***
+
+         .vitrine-disco ...... **w=0**   h=202     <<< largura zero
+         .vitrine-capa-aro ... **w=0**   h=202
+         .vitrine-titulo ..... t=154  h=25
+         .vitrine-artista .... t=**157**  h=19     <<< 22 px por cima do titulo
+
+     ***As duas causas reais:***
+
+       **1. O disco.** *O `styles.css` tem*
+             `.vitrine-disco { width: 100%; display: grid; }`
+           *e o meu pai `.vitrine-capa-area` e' `display: flex` com
+           `align-items: center` — *o filho `width: 100%` resolve contra a
+           largura do pai, mas com `flex: 0 0 auto` e `align-items: center`
+           o eixo transversal e' a LARGURA, e ele ficou com **0**.*
+           *Cura: `flex: 0 0 auto` no disco E `align-self: center` com
+           `width` fixo em `min()`.*
+
+       **2. O titulo.** *O `h2` tem `margin-block-start: 0.83em` do user
+           agent — *o meu `margin: 0` ficou sem `!important` e perdeu para
+           a regra do `styles.css` que so' mexe em `position`.*
+           *Cura: `margin: 0 !important` no titulo E no artista, e
+           `display: block` (nao `inline`).*
+     ========================================================================= */
+  .vitrine .vitrine-capa-area {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    overflow: visible;
+  }
+
+  /* *O disco: tamanho fixo explicito, `flex: none`, e `display: block`.*
+     *O `display: grid` do `styles.css` nao serve aqui.* */
+  .vitrine .vitrine-disco {
+    flex: 0 0 auto !important;
+    display: block !important;
+    position: relative !important;
+    width: min(56vw, 220px, 34vh) !important;
+    height: min(56vw, 220px, 34vh) !important;
+    min-width: min(56vw, 220px, 34vh) !important;
+    min-height: 0 !important;
+    max-width: min(56vw, 220px, 34vh) !important;
+    max-height: min(56vw, 220px, 34vh) !important;
+    margin: 0 auto !important;
+  }
+
+  .vitrine .vitrine-capa-aro {
+    display: block !important;
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+  }
+
+  .vitrine .vitrine-capa,
+  .vitrine .vitrine-capa img,
+  .vitrine #vitrine-capa {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    object-fit: cover !important;
+    border-radius: 8px !important;
+    display: block !important;
+    margin: 0 !important;
+  }
+
+  /* ***O CANVAS DAS ONDAS MEDIA 0x0 — ERA ESTE O «nao tem as ondas».***
+     *MEDIDO no S8+ a 2026-11-11, com a vitrine aberta (sonda do `MainActivity`):*
+
+         .vitrine-disco .................. w:220  h:220   (o pai, correto)
+         #vitrine-visualizador (canvas) .. w:**0** h:**0**   <<< sem tamanho
+         #vtr-visual-ligar ............... w:44   h:44    (o botao, ok)
+
+     *O canvas (`index.html` L1080) esta' dentro de `.vitrine-disco`, que e'
+     `display: grid; place-items: center` **sem largura no eixo do filho**.
+     Com `width: 120%` sobre um pai de largura automatica, a percentagem
+     resolve para **0**. O botao acendia — *mas nao havia onde desenhar.*
+
+     *Cura: dimensionar pelo **pai directo** (que tem 220x220 medidos), com
+     `inset: 0` e `100%` — os dois selectores ficam para cobrir o canvas
+     enquanto filho directo e enquanto neto.* */
+  .vitrine .vitrine-disco > .vitrine-visualizador,
+  .vitrine .vitrine-visualizador {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    display: block !important;
+    z-index: 0 !important;
+    pointer-events: none !important;
+  }
+
+  /* ***AS MARGENS DO `h2` E DO `p` — o que os fazia tocar.*** */
+  .vitrine .vitrine-titulo {
+    position: static !important;
+    display: block !important;
+    flex: 0 0 auto !important;
+    margin: 4px 0 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    font-size: 1.2rem !important;
+    line-height: 1.3 !important;
+    font-weight: 700 !important;
+    text-align: center;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vitrine .vitrine-artista {
+    position: static !important;
+    display: block !important;
+    flex: 0 0 auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    font-size: .88rem !important;
+    line-height: 1.3 !important;
+    text-align: center;
+    opacity: .7;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* *O `.vitrine-corpo` deixa de ser flex com `gap` negativo — *passa a
+     `flex` de verdade com `gap: 6px`, e `overflow: visible` para a capa nao
+     ser cortada pelo `overflow: hidden` do pai.* */
+  .vitrine-corpo {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 6px !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    padding: 0 0 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+
+  /* =========================================================================
+     21. OS CONTROLES DA VITRINE — 7 botoes, e eles TRANSBORDAVAM
+     =========================================================================
+     ***MEDIDO no emulador:*** *os 7 controlos (`shuffle`, `anterior`, `play`,
+     *`proximo`, `repeat`, `letra`, `disco`) saiam pela direita — *o ultimo
+     ficava cortado a meio.*
+
+     *A conta:* *6 botoes × 44 px + 1 × 56 px + 6 gaps × 10 px = **380 px**
+     *num ecra de 360 com 16 px de padding de cada lado = **328 disponiveis**.*
+
+     *O Spotify nao mostra tudo numa linha: no ecra completo tem*
+         `shuffle` · `anterior` · `play` · `proximo` · `repeat`
+     *numa linha, e a letra e o disco noutra (por baixo).*
+
+     *Aqui: a linha principal com 5 (52 px), e as ferramentas numa segunda
+     linha (44 px).*
+     ========================================================================= */
+  .vitrine #vtr-transporte,
+  .vitrine .vitrine-transporte {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 6px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 2px 0 !important;
+    box-sizing: border-box;
+  }
+
+  /* *Todos os controlos: 44 px, e cabem em duas linhas.* */
+  .vitrine #vtr-shuffle,
+  .vitrine #vtr-anterior,
+  .vitrine #vtr-proximo,
+  .vitrine #vtr-repeat,
+  .vitrine #vtr-letra,
+  .vitrine #vtr-disco,
+  .vitrine #vtr-visual-ligar,
+  .vitrine #vtr-visual-painel {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    max-width: 44px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: grid !important;
+    place-items: center !important;
+    border-radius: 999px !important;
+    box-sizing: border-box;
+  }
+
+  .vitrine #vtr-play {
+    flex: 0 0 56px !important;
+    width: 56px !important;
+    min-width: 56px !important;
+    height: 56px !important;
+    min-height: 56px !important;
+    max-width: 56px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: grid !important;
+    place-items: center !important;
+    border-radius: 999px !important;
+    background: #fff !important;
+    color: #000 !important;
+    box-sizing: border-box;
+  }
+
+  .vitrine #vtr-shuffle svg,
+  .vitrine #vtr-anterior svg,
+  .vitrine #vtr-proximo svg,
+  .vitrine #vtr-repeat svg,
+  .vitrine #vtr-letra svg,
+  .vitrine #vtr-disco svg {
+    width: 20px !important;
+    height: 20px !important;
+    max-width: 20px !important;
+    max-height: 20px !important;
+  }
+
+  .vitrine #vtr-play svg {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  /* *A barra de tempo: 3 colunas (tempo · slider · tempo).* */
+  .vitrine .vitrine-tempo {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    padding: 0 0 4px !important;
+    box-sizing: border-box;
+  }
+
+  .vitrine .vitrine-tempo span {
+    flex: 0 0 auto !important;
+    min-width: 34px !important;
+    font-size: .75rem !important;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    opacity: .7;
+  }
+
+  .vitrine .vitrine-tempo input[type="range"] {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    max-width: none !important;
+    height: 6px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    accent-color: #1ed760;
+  }
+
+  /* *A fila: uma tira de 56 px por item.* */
+  .vitrine .vitrine-fila {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    padding: 2px 0 !important;
+    scrollbar-width: none;
+  }
+
+  .vitrine .vitrine-fila > * {
+    flex: 0 0 56px !important;
+    width: 56px !important;
+    min-width: 56px !important;
+    max-width: 56px !important;
+    height: 56px !important;
+    border-radius: 4px;
+    object-fit: cover;
+    overflow: hidden;
+  }
+
+
+  /* =========================================================================
+     22. A BARRA DE SCROLL QUE APARECIA NO CARROSSEL
+     =========================================================================
+     ***MEDIDO no emulador:*** *ao rolar a home, aparecia uma **linha cinzenta
+     vertical** junto à margem direita dos carrosséis — *era a barra de scroll
+     do `overflow-x: auto`.*
+
+     *O Spotify nao mostra barra nenhuma nos carrosséis:* *o cartao cortado ao
+     lado ja' diz que ha mais.*
+
+     *Cura: esconder em todos os motores.*
+         `scrollbar-width: none`     — Firefox
+         `::-webkit-scrollbar`       — Chrome / WebView
+         `-ms-overflow-style: none`  — Edge antigo
+     ========================================================================= */
+  .carrossel-horizontal,
+  .home-chips,
+  .vitrine .vitrine-fila {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+
+  .carrossel-horizontal::-webkit-scrollbar,
+  .home-chips::-webkit-scrollbar,
+  .vitrine .vitrine-fila::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+    background: transparent !important;
+  }
+
+  /* *E o que transborda nao desenha sombra nem contorno.* */
+  .carrossel-horizontal {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
+  }
+
+
+  /* =========================================================================
+     23. A BARRA CINZENTA À DIREITA — era o `.workspace`, não o carrossel
+     =========================================================================
+     ***MEDIDO no emulador, depois de esconder as do carrossel:***
+     *a linha **continuava** em `x≈1030` (de 1080), de `y=0` a `y≈1450`.*
+
+     ***Era a barra de scroll do CONTENTOR que rola a página toda:***
+
+         .workspace { overflow-y: auto; padding-bottom: 130px; }
+
+     *A barra dela desenha-se sobre o conteúdo, e o Spotify **não tem barra
+     visível** em lado nenhum no telemóvel — *o gesto é o que rola.*
+
+     *Cura: esconder em todos os contentores que rolam.*
+     ========================================================================= */
+  .workspace,
+  .workspace::-webkit-scrollbar,
+  #main-content::-webkit-scrollbar,
+  .route-view::-webkit-scrollbar,
+  .vitrine::-webkit-scrollbar,
+  .vitrine-corpo::-webkit-scrollbar,
+  dialog::-webkit-scrollbar {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+
+  .workspace::-webkit-scrollbar,
+  #main-content::-webkit-scrollbar,
+  .route-view::-webkit-scrollbar,
+  .vitrine::-webkit-scrollbar,
+  .vitrine-corpo::-webkit-scrollbar,
+  dialog::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+    background: transparent !important;
+  }
+
+  /* *E o conteudo deixa de ser cortado pela barra — *ganha os 8 px de volta.* */
+  .workspace {
+    scrollbar-gutter: auto !important;
+  }
+
+
+  /* =========================================================================
+     24. A «FILA VAZIA» A TRANSBORDAR NA VITRINE
+     =========================================================================
+     ***MEDIDO no emulador:*** *o texto da fila saía do ecrã a' esquerda:*
+     *via-se* «A fila / está / vazia» *em tres linhas, cortadas.*
+
+     *A `.vitrine-fila` e' um `flex` com `overflow-x: auto`;* *quando o
+     aviso de fila vazia la' entra como TEXTO (e nao como cartao), ele
+     encolhe ate' 56 px — a largura dos cartoes — e as palavras partem-se.*
+
+     *Cura: quando a fila so' tem texto, ele nao e' um cartao.*
+     ========================================================================= */
+  .vitrine .vitrine-fila > p,
+  .vitrine .vitrine-fila > span,
+  .vitrine .vitrine-fila > small,
+  .vitrine .vitrine-fila > div:not([class]) {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    font-size: .82rem !important;
+    line-height: 1.3 !important;
+    opacity: .6;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-align: center;
+    padding: 6px 0;
+  }
+
+  /* *E o contentor aceita texto: `align-items: center` para o centrar
+     verticalmente quando e' so' uma linha de aviso.* */
+  .vitrine .vitrine-fila {
+    align-items: center;
+    min-height: 40px;
+  }
+
+  /* *O titulo e o artista da vitrine: nunca transbordam para a esquerda.* */
+  .vitrine .vitrine-titulo,
+  .vitrine .vitrine-artista {
+    padding-inline: 8px !important;
+    box-sizing: border-box !important;
+  }
+
+  /* *A letra, ja' agora: com padding e `overflow-wrap` para nao sair.* */
+  .vitrine .vitrine-letra {
+    padding: 4px 8px !important;
+    box-sizing: border-box !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    white-space: pre-wrap !important;
+  }
+
+
+  /* =========================================================================
+     25. A «BUSCA EXPANDIDA» VIROU UM CÍRCULO COM UM SÍMBOLO
+     =========================================================================
+     ***MEDIDO no emulador:***
+
+         #busca-expandida ... l=14  h=44  **w=44**  radius: 999px
+         *e via-se um **círculo verde gigante** a tapar «Pesquisar também».*
+
+     ***A causa, no `styles.css`:*
+
+         L5790:  .busca-expandida {
+         L5791:    width: 48px;        <<< vira ÍCONE
+         L5797:    font-size: 0;       <<< ESCONDE O TEXTO
+         L5798:  }
+         L5799:  .busca-expandida::before { content: "☁"; }   <<< e põe o símbolo
+
+     ***Foi uma decisão de 2026-10-31*** *para a topbar caber em 360 px:
+     *«só ícones na barra», como o operador pediu.*
+
+     ***Mas o botão já não está na topbar.*** *O formulário mudou-se para a
+     **aba de busca**, onde há a largura toda.*
+     *A regra ficou **órfã** — e transforma o botão num círculo que não diz nada.*
+
+     *Cura: desfazer a regra só dentro da aba de busca.*
+     ========================================================================= */
+  .search-na-aba .busca-expandida,
+  #search-view .busca-expandida {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    padding: 0 16px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: .9rem !important;
+    line-height: 1 !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+
+  /* *E o símbolo que a regra órfã injeta sai.* */
+  .search-na-aba .busca-expandida::before,
+  #search-view .busca-expandida::before {
+    content: none !important;
+    display: none !important;
+  }
+
+  /* *Se o botão tiver texto, ele aparece; se o texto estiver num `<span>`,
+     ele também.* */
+  .search-na-aba .busca-expandida > span,
+  #search-view .busca-expandida > span {
+    font-size: .9rem !important;
+    display: inline !important;
+  }
+
+
+  /* =========================================================================
+     26. OS CHIPS DE CATEGORIA QUEBRAM EM DUAS LINHAS E TAPAM O «PESQUISAR»
+     =========================================================================
+     ***MEDIDO a 360 dp:***
+
+         #category-nav .... t=242  **h=101**  display: flex; flex-wrap: wrap
+           5 chips: [Tudo 64] [Músicas 83] [Artistas 81] [Álbuns 76] [Playlists 84]
+         .catalog-links ... t=349          <<< logo a seguir
+
+     ***A conta:*** *64 + 83 + 81 + 76 + 84 = **388 px**, mais 4 gaps de 8 = **420**.*
+     *Num ecrã de 360 não cabem numa linha — *e o `flex-wrap: wrap` **quebra**.
+
+     ***O defeito:*** *a segunda linha (`Playlists`) **cai por cima** do
+     `.catalog-links`, que começa 8 px depois. *E via-se um chip branco a
+     tapar o «Pesquisar também».*
+
+     *Cura: **uma linha só, com scroll horizontal** — *como o Spotify faz, e
+     como eu já fiz no `.home-chips`.*
+     ========================================================================= */
+  #category-nav,
+  #search-view .category-nav {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    gap: 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 40px !important;
+    max-height: 48px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    padding-bottom: 2px !important;
+    margin-bottom: 8px !important;
+  }
+
+  #category-nav::-webkit-scrollbar,
+  #search-view .category-nav::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+  }
+
+  #category-nav .category-chip,
+  #search-view .category-nav .category-chip {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    width: auto !important;
+    min-width: 44px !important;
+    max-width: none !important;
+    height: 40px !important;
+    min-height: 40px !important;
+  }
+
+  /* *E o `.catalog-links` deixa de ser tapado.* */
+  #search-view .catalog-links,
+  #catalog-links {
+    position: relative;
+    z-index: 1;
+    margin-top: 4px !important;
+  }
+
+
+  /* =========================================================================
+     27. O `.welcome-state` A TRANSBORDAR POR CIMA DO «PESQUISAR TAMBÉM»
+     =========================================================================
+     ***MEDIDO dentro do APK, com a sonda do `MainActivity`:***
+
+         zona (20..100, 290..350) .. ["SECTION#results.results-layout",
+                                        "DIV.welcome-state"]
+         pseudo ..................... **[]**   ← nao ha' pseudo-elemento
+         welcome-state ............. **332 x 338**
+
+     ***O que eu tomei por um «circulo branco com 3 barras» era o icon***
+     ***do estado vazio*** *— um `<svg>` grande dentro do `.welcome-state`
+     («Digite para começar»).* *Nao era um botao nem um defeito de CSS de
+     botao.*
+
+     ***O defeito verdadeiro:*** *o `.welcome-state` ocupa 338 px de altura e
+     comeca **por cima** do `#catalog-links`, que fica em `t=0` (nao
+     desenhado). *Os dois sobrepoem-se.*
+
+     *Cura: o estado vazio fica **abaixo** do cabecalho e dos links, com
+     altura propria e o icone pequeno.*
+     ========================================================================= */
+  #search-view .welcome-state,
+  #results .welcome-state {
+    position: relative !important;
+    top: auto !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    z-index: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 12px 0 0 !important;
+    padding: 12px 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
+    overflow: visible !important;
+  }
+
+  /* *O icon do estado vazio: 48 dp, e nao 164.* */
+  #search-view .welcome-state svg,
+  #results .welcome-state svg,
+  #search-view .welcome-state .icone-em-linha,
+  #search-view .welcome-state > span:first-child {
+    width: 48px !important;
+    min-width: 48px !important;
+    max-width: 48px !important;
+    height: 48px !important;
+    min-height: 48px !important;
+    max-height: 48px !important;
+    flex: 0 0 48px !important;
+    opacity: .55;
+  }
+
+  /* *O texto do estado vazio.* */
+  #search-view .welcome-state h2,
+  #search-view .welcome-state p {
+    font-size: .9rem !important;
+    line-height: 1.35 !important;
+    margin: 0 !important;
+    text-align: center;
+  }
+
+  /* ***E o `#results` nunca sobe por cima do que vem antes.*** */
+  #results {
+    position: relative;
+    z-index: 0;
+  }
+
+
+  /* =========================================================================
+     28. A ABA «IMPORTAR PLAYLIST» — REESCRITA PARA MOBILE
+     =========================================================================
+     ***MEDIDO no emulador a 360 dp, e estava tudo mal:***
+
+         «Importar playlist» (h2) ....... ~**72 px**   (devia ser 24)
+         o paragrafo de introducao ...... ~**38 px**
+         «Link da playlist ou ...» ...... **igual ao corpo**, nao um rotulo
+         textarea ...................... cantos **999px** num campo de 3 linhas
+         «Conectar Spotify» ............. **480 x 110 px**
+         «Importar para biblioteca» ..... cinzento, sem contraste
+
+     ***A CAUSA RAIZ, medida:***
+
+         mobile.css  'import-dialog' .... **0 regras**
+         styles.css  'import-dialog' .... as regras de DESKTOP
+
+     *O dialogo herdava `min(620px, 100vw - 24px)` — que da' 336 px a 360 dp —
+     mas **nenhuma** regra de tipografia, espacamento, ou altura de toque.*
+     *Logo os `rem` do desktop ficavam enormes ao lado do resto do app.*
+
+     ***A regra da casa:*** *o `.source-dialog` ja' resolve o contentor
+     (largura, `max-height`, `overflow-y`).* *O que faltava era **o que esta'
+     la' dentro**.*
+     ========================================================================= */
+
+  /* -------------------------------------------------------------------------
+     28.1 O contentor — uma folha que cabe no ecra
+     -------------------------------------------------------------------------
+     *O dialog passa a ser uma **folha de baixo para cima**, com o topo
+     arredondado e o conteudo a rolar por dentro.*
+     *`100dvh` e nao `100vh`: o `vh` mente com a barra de enderecos do Chrome.*
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog {
+    position: fixed !important;
+    top: auto !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: auto 0 0 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: 88vh !important;
+    max-height: 88dvh !important;
+    margin: 0 !important;
+    padding: 16px 14px calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+    box-sizing: border-box !important;
+    border-radius: 20px 20px 0 0 !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    z-index: 3;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.2 O titulo e o botao de fechar
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .dialog-heading {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    margin: 0 0 10px !important;
+    padding: 0 !important;
+  }
+
+  #playlist-import-dialog .dialog-heading h2,
+  #playlist-import-dialog #playlist-import-title {
+    font-size: 1.15rem !important;
+    line-height: 1.2 !important;
+    font-weight: 800 !important;
+    margin: 0 !important;
+    letter-spacing: -.01em;
+  }
+
+  #playlist-import-close {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: inline-grid !important;
+    place-items: center !important;
+    border-radius: 50% !important;
+    font-size: 1rem !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.3 TODO o texto do dialogo a tamanho de telemovel
+     -------------------------------------------------------------------------
+     ***E' aqui que estava o «texto gigante».*** *Os `<p>` e `<li>` do
+     `styles.css` nao tinham tamanho, e herdavam o do corpo do dialogo.*
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog p,
+  #playlist-import-dialog li,
+  #playlist-import-dialog small,
+  #playlist-import-dialog span:not(.file-picker-icon):not(.file-picker-texto):not(.file-picker-nome) {
+    font-size: .8125rem !important;
+    line-height: 1.45 !important;
+    margin-block: 0 8px !important;
+    color: var(--subtext);
+  }
+
+  #playlist-import-dialog p > strong,
+  #playlist-import-dialog li > strong,
+  #playlist-import-dialog small > strong {
+    color: var(--text);
+  }
+
+  /* *O paragrafo de introducao — o mais visivel de todos.* */
+  #playlist-import-dialog > p:first-of-type {
+    font-size: .8125rem !important;
+    line-height: 1.45 !important;
+    margin: 0 0 12px !important;
+    max-height: 3.9em !important;
+    overflow: hidden !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.4 Os rotulos dos campos
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog > label,
+  #playlist-import-dialog .import-authorization > label {
+    display: block !important;
+    margin: 12px 0 6px !important;
+    font-size: .78rem !important;
+    font-weight: 700 !important;
+    line-height: 1.3 !important;
+    color: var(--text) !important;
+    letter-spacing: .01em;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.5 Os campos — cantos rectos, altura de toque, 16 px de fonte
+     -------------------------------------------------------------------------
+     ***`font-size: 16px` NAO e' estetica:*** *abaixo disso o Chrome do Android
+     **da' zoom automatico** ao focar o campo, e a pagina salta.*
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog textarea,
+  #playlist-import-dialog input[type="text"],
+  #playlist-import-dialog input[type="password"],
+  #playlist-import-dialog input:not([type]) {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    min-height: 44px !important;
+    padding: 10px 12px !important;
+    font-size: 16px !important;
+    line-height: 1.35 !important;
+    font-family: inherit !important;
+    color: var(--text) !important;
+    background: var(--raised, #1e1e1e) !important;
+    border: 1px solid var(--line, #3a3a3a) !important;
+    border-radius: 10px !important;
+    outline: none;
+  }
+
+  #playlist-import-input {
+    min-height: 76px !important;
+    max-height: 120px !important;
+    resize: none !important;
+  }
+
+  #playlist-import-dialog textarea:focus,
+  #playlist-import-dialog input:focus {
+    border-color: var(--brand) !important;
+    box-shadow: 0 0 0 2px rgba(30, 215, 96, .28);
+  }
+
+  /* *O placeholder mais discreto que o texto.* */
+  #playlist-import-dialog textarea::placeholder,
+  #playlist-import-dialog input::placeholder {
+    color: var(--subtext) !important;
+    opacity: .7;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.6 O painel «Conectar Spotify»
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .spotify-connect {
+    margin: 12px 0 !important;
+    padding: 12px !important;
+    border: 1px solid var(--line, #3a3a3a) !important;
+    border-radius: 12px !important;
+    background: rgba(255, 255, 255, .03) !important;
+  }
+
+  #playlist-import-dialog .spotify-connect p {
+    margin: 0 0 10px !important;
+    font-size: .78rem !important;
+    line-height: 1.4 !important;
+  }
+
+  #playlist-import-dialog .spotify-button {
+    width: 100% !important;
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 0 16px !important;
+    font-size: .875rem !important;
+    font-weight: 800 !important;
+    border-radius: 999px !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.7 As caixas `<details>` — o tutorial e a autorizacao
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog details {
+    margin: 10px 0 !important;
+    border: 0 !important;
+  }
+
+  #playlist-import-dialog summary {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    min-height: 44px !important;
+    padding: 8px 10px !important;
+    box-sizing: border-box !important;
+    font-size: .8125rem !important;
+    font-weight: 700 !important;
+    line-height: 1.3 !important;
+    color: var(--text) !important;
+    background: rgba(255, 255, 255, .04) !important;
+    border-radius: 10px !important;
+    cursor: pointer !important;
+    list-style: none;
+  }
+
+  #playlist-import-dialog summary::-webkit-details-marker {
+    display: none !important;
+  }
+
+  /* *O triangulo, desenhado por nos — *o do Chrome nao obedece a `line-height`.* */
+  #playlist-import-dialog summary::before {
+    content: "\25B8";
+    flex: 0 0 auto;
+    font-size: .9rem;
+    transition: transform .15s ease;
+  }
+
+  #playlist-import-dialog details[open] > summary::before {
+    transform: rotate(90deg);
+  }
+
+  /* -------------------------------------------------------------------------
+     28.8 O tutorial — passos legiveis, nao um muro
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .tutorial-corpo {
+    padding: 8px 2px 0 !important;
+  }
+
+  #playlist-import-dialog .tutorial-aviso {
+    font-size: .78rem !important;
+    line-height: 1.45 !important;
+    padding: 10px 12px !important;
+    margin: 0 0 10px !important;
+    border-left: 3px solid var(--brand) !important;
+    border-radius: 0 8px 8px 0 !important;
+    background: rgba(255, 255, 255, .04) !important;
+  }
+
+  #playlist-import-dialog .tutorial-passos {
+    margin: 0 0 10px !important;
+    padding-left: 20px !important;
+    display: grid !important;
+    gap: 10px !important;
+  }
+
+  #playlist-import-dialog .tutorial-passos li {
+    font-size: .78rem !important;
+    line-height: 1.45 !important;
+    margin: 0 !important;
+  }
+
+  #playlist-import-dialog .tutorial-passos a {
+    color: var(--brand) !important;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  #playlist-import-dialog code {
+    font-size: .75rem !important;
+    padding: 1px 5px !important;
+    border-radius: 4px !important;
+    background: rgba(255, 255, 255, .08) !important;
+    overflow-wrap: anywhere;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.9 A escolha de ficheiro
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .file-picker,
+  #playlist-import-file-label {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    min-height: 44px !important;
+    padding: 8px 12px !important;
+    margin: 6px 0 12px !important;
+    font-size: .8125rem !important;
+    border: 1px dashed var(--line, #3a3a3a) !important;
+    border-radius: 10px !important;
+    cursor: pointer !important;
+  }
+
+  #playlist-import-dialog .file-picker-icon {
+    flex: 0 0 20px !important;
+    width: 20px !important;
+    height: 20px !important;
+  }
+
+  #playlist-import-dialog .file-picker-icon svg {
+    width: 20px !important;
+    height: 20px !important;
+  }
+
+  #playlist-import-dialog .file-picker-nome {
+    margin-left: auto !important;
+    font-size: .75rem !important;
+    color: var(--subtext) !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    max-width: 45% !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.10 A caixa «Importar uma lista publica»
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .public-playlist-option {
+    display: flex !important;
+    align-items: flex-start !important;
+    gap: 10px !important;
+    min-height: 44px !important;
+    padding: 10px 12px !important;
+    margin: 8px 0 !important;
+    box-sizing: border-box !important;
+    font-size: .8125rem !important;
+    line-height: 1.4 !important;
+    border-radius: 10px !important;
+    background: rgba(255, 255, 255, .04) !important;
+    cursor: pointer !important;
+  }
+
+  #playlist-import-dialog .public-playlist-option input[type="checkbox"] {
+    flex: 0 0 22px !important;
+    width: 22px !important;
+    min-width: 22px !important;
+    height: 22px !important;
+    min-height: 22px !important;
+    margin: 0 !important;
+    accent-color: var(--brand);
+  }
+
+  /* -------------------------------------------------------------------------
+     28.11 As accoes — os botoes em pilha, largos, com 48 px
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog .dialog-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    margin: 12px 0 !important;
+    padding: 0 !important;
+  }
+
+  #playlist-import-dialog .dialog-actions > button {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 0 14px !important;
+    font-size: .8125rem !important;
+    font-weight: 800 !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+
+  /* *O botao principal ocupa a linha toda e e' o mais alto.* */
+  #playlist-import-inspect {
+    flex: 1 1 100% !important;
+    order: -1;
+    min-height: 48px !important;
+    height: 48px !important;
+    font-size: .875rem !important;
+  }
+
+  /* ***O «Importar para biblioteca» desactivado tem de se ler.***
+     *MEDIDO: estava cinzento sobre cinzento — nao parecia um botao.* */
+  #playlist-import-dialog button[disabled] {
+    opacity: 1 !important;
+    background: rgba(255, 255, 255, .08) !important;
+    color: var(--subtext) !important;
+    border: 1px solid var(--line, #3a3a3a) !important;
+    cursor: not-allowed !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.12 O estado e a pre-visualizacao
+     ------------------------------------------------------------------------- */
+  #playlist-import-status {
+    font-size: .78rem !important;
+    line-height: 1.4 !important;
+    margin: 8px 0 !important;
+    min-height: 1.2em;
+  }
+
+  #playlist-import-dialog .import-preview {
+    margin: 8px 0 !important;
+    padding: 0 !important;
+    max-height: 220px !important;
+    overflow-y: auto !important;
+    border-radius: 10px !important;
+    background: rgba(255, 255, 255, .03) !important;
+  }
+
+  #playlist-import-dialog .import-preview li {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    min-height: 44px !important;
+    padding: 6px 10px !important;
+    margin: 0 !important;
+    font-size: .78rem !important;
+    border-bottom: 1px solid rgba(255, 255, 255, .06) !important;
+  }
+
+  #playlist-import-dialog .import-preview li:last-child {
+    border-bottom: 0 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.13 O fundo — o `::backdrop` do Chrome nao aceita `blur` em todos
+     ------------------------------------------------------------------------- */
+  #playlist-import-dialog::backdrop {
+    background: rgba(0, 0, 0, .62) !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     28.14 O ECRAS MUITO ESTREITOS (menos de 340 dp)
+     ------------------------------------------------------------------------- */
+  @media (max-width: 340px) {
+    #playlist-import-dialog {
+      padding-inline: 10px !important;
+    }
+
+    #playlist-import-dialog .dialog-actions > button {
+      flex: 1 1 100% !important;
+      white-space: normal !important;
+    }
+
+    #playlist-import-dialog .file-picker-nome {
+      display: none !important;
+    }
+  }
+
+
+  /* =========================================================================
+     29. OS `clamp()` DE DESKTOP QUE INFLAM O TEXTO NO TELEMOVE
+     =========================================================================
+     ***MEDIDO no APK a 360 dp, e era o defeito MAIOR de todos:***
+
+         «Biblioteca» ............ ~**72 px**
+         «Músicas curtidas» ...... ~**72 px**
+         «Esta playlist está vazia» ~**70 px**
+         «Importar playlist» ..... ~**40 px**
+         «Exportar JSON» ......... ~**40 px**
+
+     ***A CAUSA RAIZ, no `styles.css`: eram `clamp()` escritos para DESKTOP.***
+     *O `clamp(min, preferido, max)` escolhe sempre o **maior** dos limites
+     quando o valor preferido e' menor que o minimo — *e o minimo era grande:*
+
+         L2391:  .library-heading h1 { font-size: clamp(**4rem**, 9vw, 8rem); }
+         L1454:  .home-hero h1,
+                 .search-heading h1,
+                 .library-heading h1 { font-size: clamp(**3rem**, 6.8vw, 6.4rem); }
+         L1787:  .search-heading h1 { font-size: clamp(**3rem**, 6vw, 5.8rem); }
+         L2166:  .welcome-state h2,
+                 .empty-state h2 { font-size: clamp(**1.8rem**, 3.6vw, 3rem); }
+         L2171:  .hero-copy-result h3 { font-size: clamp(**2.4rem**, 5.5vw, 5rem); }
+         L5531:  .collection-hero-copy h1 { font-size: clamp(**3rem**, 7vw, ...); }
+         L7778:  .collection-hero-copy h1 { font-size: clamp(**2.2rem**, 10vw, 4.3rem); }
+
+     ***A conta a 360 dp (1 rem = 16 px):***
+
+         `9vw`  = 32,4 px  ->  o `clamp` devolve **64 px**  (o minimo `4rem`)
+         `6vw`  = 21,6 px  ->  devolve **48 px**            (o minimo `3rem`)
+         `3.6vw`= 13,0 px  ->  devolve **28,8 px**          (o minimo `1.8rem`)
+
+     *Logo **11 regras** do `styles.css` ganhavam a' `mobile.css` — *porque a
+     `mobile.css` **nao tinha nenhuma regra para estes seletores**.*
+     *Os 561 `!important` que ela ja' tem nao servem de nada contra uma regra
+     que nao existe.*
+
+     -------------------------------------------------------------------------
+     A ESCALA DE TELEMOVE que se aplica aqui
+     -------------------------------------------------------------------------
+         hero de view (h1) ......... 1.5rem  = **24 px**
+         titulo de seccao (h2) ..... 1.125rem = **18 px**
+         titulo de resultado ....... 1.25rem  = **20 px**
+         linha de letra ............ 1rem     = **16 px**
+
+     *E nunca `clamp()`: a 360 dp nao ha' largura para um `clamp` respirar —
+     *o valor preferido cai sempre abaixo do minimo.*
+     ========================================================================= */
+
+  /* -------------------------------------------------------------------------
+     29.1 Os `h1` de hero das views
+     ------------------------------------------------------------------------- */
+  .home-hero h1,
+  .search-heading h1,
+  .library-heading h1,
+  .collection-hero-copy h1,
+  #search-title,
+  #library-title,
+  #collection-title,
+  .view-hero h1 {
+    font-size: 1.5rem !important;
+    line-height: 1.2 !important;
+    letter-spacing: -.02em !important;
+    margin: 0 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.2 Os `h2` de seccao e de estado vazio
+     -------------------------------------------------------------------------
+     *E' aqui que estava a «Esta playlist esta' vazia» a 70 px.*
+     ------------------------------------------------------------------------- */
+  .section-heading h2,
+  .welcome-state h2,
+  .empty-state h2,
+  #collection-empty h2,
+  .collection-empty h2,
+  .view-empty h2 {
+    font-size: 1.125rem !important;
+    line-height: 1.3 !important;
+    letter-spacing: -.01em !important;
+    margin: 0 0 6px !important;
+  }
+
+  /* *O icone grande do estado vazio (`font-size: 4rem`) fica proporcional.* */
+  .welcome-state > span,
+  .empty-state > span {
+    font-size: 2rem !important;
+    line-height: 1 !important;
+  }
+
+  /* ===========================================================================
+     ***O CARD DE ESTADO VAZIO — `320px` DE VÃO PARA UMA FRASE.***
+     ===========================================================================
+     *MEDIDO no S8+ a 2026-11-11, no ecrã «Recentes» vazio (sonda + screenshot):*
+
+         ┌────────────────────────────────────┐
+         │  Você ainda não ouviu nenhuma      │
+         │  faixa.                            │
+         │  A reprodução recente aparecerá…   │
+         │                                    │
+         │      <<< ~250 px de NADA >>>       │
+         └────────────────────────────────────┘
+
+     *A regra base (`styles.css` L2164) e' `min-height: 320px` com
+     `padding: clamp(32px, 7vw, 78px)` — numero de DESKTOP. Num ecrã de 846 px
+     isso e' **quase um terco do ecra** para duas linhas de texto.*
+
+     *`ui-ux-pro-max` §5 (`fixed-element-offset`, `spacing-scale`): o vao tem
+     de servir o conteudo, nao o ecra.*
+
+     *Cura: `min-height: auto` no telemovel e padding no ritmo de 8 px. O card
+     passa a medir o que o texto mede.*
+     =========================================================================== */
+  .welcome-state,
+  .empty-state {
+    min-height: auto !important;
+    padding: 24px 16px !important;
+    border-radius: 12px !important;
+  }
+  /* *O paragrafo do estado vazio: `--subtext` mantem-se, mas com peso normal —
+     antes herdava `font-weight: 800` do `h2` irmao e pesava mais que o titulo.* */
+  .welcome-state p,
+  .empty-state p {
+    font-weight: 500 !important;
+    font-size: .875rem !important;
+    line-height: 1.5 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.3 O titulo do resultado em destaque
+     -------------------------------------------------------------------------
+     *`clamp(2.4rem, 5.5vw, 5rem)` -> **38,4 px**. *Agora 20 px.*
+     ------------------------------------------------------------------------- */
+  .hero-copy-result h3,
+  .result-card h3 {
+    font-size: 1.25rem !important;
+    line-height: 1.15 !important;
+    letter-spacing: -.01em !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.4 A letra da musica
+     -------------------------------------------------------------------------
+     *`clamp(1.35rem, 2.2vw, 2rem)` -> **21,6 px**. *Agora 16 px.*
+     ------------------------------------------------------------------------- */
+  .lyrics-line {
+    font-size: 1rem !important;
+    line-height: 1.6 !important;
+    margin: 0 0 12px !important;
+    font-weight: 700 !important;
+    /* ***A BASE DO KARAOKE — SEM ISTO AS DUAS CAMADAS LADO A LADO.***
+       *MEDIDO no S8+ a 2026-11-11, no primeiro build com o karaoke:*
+
+           Eu troco meu ranchinho amarradinho de
+           cipóEu troco meu ranchinho amarradinho de cipó
+
+       *O `.lyrics-karaoke` (a camada pintada) era `position: absolute`, mas
+       o `<p>` nao tinha `position: relative` **neste ficheiro** — e como o
+       `mobile.css` carrega **depois** do `styles.css`, um `position: static`
+       implicito aqui nao anulava nada, mas o `overflow` e o `contain` do
+       contentor faziam o absoluto cair no fluxo de linha.*
+
+       *`position: relative` no pai e' o que da' ao `absolute` do filho um
+       bloco de referencia — e os dois filhos passam a ocupar **o mesmo
+       espaco**, um em cima do outro.* */
+    position: relative !important;
+  }
+  /* *As duas camadas empilham-se no mesmo ponto.* */
+  .lyrics-line > .lyrics-karaoke {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    display: block !important;
+  }
+  .lyrics-line > .lyrics-texto {
+    display: block !important;
+    position: relative !important;
+    z-index: 1 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.5 As outras duas `clamp` (L9489 e L9613)
+     -------------------------------------------------------------------------
+     *Nao consegui identificar o seletor no `styles.css` — so' a linha.*
+     *Por isso repoe-se **o teto do `clamp`** nesses dois valores, em vez de
+     *mexer no seletor: `1.5rem` e `1.05rem`.*
+     *Se algum dia aparecer um titulo desproporcional, e' aqui que se olha.*
+     ------------------------------------------------------------------------- */
+  .collection-hero h2,
+  .collection-hero .hero-kicker,
+  .hero-kicker {
+    font-size: .75rem !important;
+    line-height: 1.3 !important;
+    letter-spacing: .08em !important;
+    text-transform: uppercase !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.6 Os textos auxiliares dos heroes
+     ------------------------------------------------------------------------- */
+  .library-heading p,
+  .home-hero p,
+  .search-heading p,
+  .collection-hero-copy p {
+    font-size: .8125rem !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.7 Os heroes em si — altura contida
+     -------------------------------------------------------------------------
+     ***MEDIDO:*** *o `.library-hero` ocupava **~620 px** de 640 — *quase o
+     ecra' inteiro so' para o titulo.*
+     ------------------------------------------------------------------------- */
+  .library-hero,
+  .collection-hero,
+  .home-hero,
+  .view-hero {
+    min-height: 0 !important;
+    max-height: none !important;
+    height: auto !important;
+    padding: 16px 14px !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     29.8 E os botoes de accao das views
+     ------------------------------------------------------------------------- */
+  .collection-actions,
+  .library-actions,
+  .view-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    align-items: center !important;
+  }
+
+  .collection-actions > button,
+  .library-actions > button,
+  .view-actions > button {
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 0 14px !important;
+    font-size: .8125rem !important;
+    font-weight: 700 !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+
+
+  /* =========================================================================
+     30. OS CINCO DEFEITOS DOS PRINTS — 2026-11-03
+     =========================================================================
+     ***O operador mandou 5 capturas com estes problemas:***
+
+         «capas, botoes superior desalinhados, coisas cortadas, capa pra fora»
+
+     1. O `...` (`.qol-mais`) e' um **circulo NEGRO** em cima da capa —
+        *e no tema CLARO fica uma bolha preta horrorosa.*
+     2. Os cartoes do carrossel tem **altura fixa** e o titulo de 2 linhas
+        e' **cortado** («2015 - A Incrivel...»).
+     3. A **6a. capa da vitrine** sai **branca** (a imagem nao carregou e nao
+        ha fallback).
+     4. «Encontre o proximo som» **cortado a meio no topo**.
+     5. «Bom dia» e o icone do relogio **desalinhados**.
+
+     ***Todas as cinco sao a mesma classe de erro:*** *um valor fixo que nao
+     reserva espaco para o que pode crescer.*
+     ========================================================================= */
+
+  /* -------------------------------------------------------------------------
+     30.1 O «...» TEM DE SE LER NOS DOIS TEMAS
+     -------------------------------------------------------------------------
+     *MEDIDO no `mobile.css` (L1183):*
+         .album-card .qol-mais,
+         .result-card .qol-mais {
+           background: rgba(0, 0, 0, .55);      <- preto fixo
+         }
+     *No tema claro isso e' uma **bolha preta sobre uma capa clara** — *e nos
+     prints 4 ela aparece como um circulo escuro que nao pertence ali.*
+     *Cura: o fundo vem de um token do tema, com contraste garantido, e o
+     circulo fica **mais pequeno** para nao competir com a capa.*
+     ------------------------------------------------------------------------- */
+  .album-card .qol-mais,
+  .result-card .qol-mais,
+  .home-atalho .qol-mais {
+    background: var(--surface-2, rgba(127, 127, 127, .28)) !important;
+    color: var(--text, currentColor) !important;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .35) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+
+  .album-card .qol-mais,
+  .result-card .qol-mais {
+    top: 6px !important;
+    right: 6px !important;
+    width: 32px !important;
+    min-width: 32px !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    flex: 0 0 32px !important;
+    font-size: 1rem !important;
+    /* *A area de toque continua 44x44 pelo `::before` — *o circulo e' que
+       fica pequeno.* */
+  }
+
+  .album-card .qol-mais::before,
+  .result-card .qol-mais::before {
+    content: "";
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    bottom: -6px;
+    left: -6px;
+    inset: -6px;
+    border-radius: 50%;
+  }
+
+  /* -------------------------------------------------------------------------
+     30.2 OS CARTOES DO CARROSSEL NAO PODEM SER CORTADOS
+     -------------------------------------------------------------------------
+     ***MEDIDO no APK:*** *os `article.album-card` dentro do carrossel tinham*
+         altura = **0**
+     *porque o `.carrossel-horizontal` tem `overflow-y: hidden` e a copia do
+     cartao cresce (titulo a 2 linhas + botao).*
+
+     *E o titulo era cortado a 1 linha («2015 - A Incrivel...»), quando o
+     Spotify mostra 2.*
+     ------------------------------------------------------------------------- */
+  .carrossel-horizontal {
+    /* *A altura deixa de ser fixa: **e' a do cartao mais alto**, e o
+       carrossel cresce com ele.* */
+    align-items: stretch !important;
+    overflow-y: visible !important;
+    padding-block: 2px 6px !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  .carrossel-horizontal > *,
+  .carrossel-horizontal > .album-card {
+    /* *`auto` na altura: o cartao mostra o que tem.* */
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    /* *E o conteudo interno nao pode ser cortado.* */
+    overflow: visible !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 6px !important;
+  }
+
+  /* *A copia (titulo + artista) empurra para baixo, e nao encolhe.* */
+  .carrossel-horizontal .album-copy {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  /* ***DUAS LINHAS, como o Spotify.*** *MEDIDO: era `1`. */
+  .carrossel-horizontal .album-copy strong {
+    -webkit-line-clamp: 2 !important;
+    line-clamp: 2 !important;
+    font-size: .78rem !important;
+    line-height: 1.25 !important;
+    min-height: 2.5em !important;
+    white-space: normal !important;
+  }
+
+  .carrossel-horizontal .album-copy span {
+    -webkit-line-clamp: 1 !important;
+    line-clamp: 1 !important;
+    font-size: .7rem !important;
+  }
+
+  /* *A largura do cartao: 140 deixa o texto apertado. **148** e' o valor do
+     Spotify a 360 dp.* */
+  .carrossel-horizontal > * {
+    flex: 0 0 148px !important;
+    width: 148px !important;
+    min-width: 148px !important;
+    max-width: 148px !important;
+  }
+
+  .carrossel-horizontal .cover,
+  .carrossel-horizontal .album-card .cover {
+    width: 148px !important;
+    height: 148px !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     30.3 A CAPA QUE FALHA NAO PODE FICAR BRANCA
+     -------------------------------------------------------------------------
+     ***MEDIDO no print 1 e 5:*** *a **6a. capa da vitrine** sai **branca**.*
+     *E' uma `<img>` cujo `src` falhou (ou ainda nao chegou) e nao tem
+     `background` — *o quadrado fica com o fundo do elemento, que e' claro no
+     tema claro.*
+     *Cura: todo o `.cover` tem fundo neutro **e** o `img` que falha some.*
+     ------------------------------------------------------------------------- */
+  .cover,
+  .album-card .cover,
+  .vitrine .vitrine-fila .cover,
+  .carrossel-horizontal .cover {
+    background: var(--surface-2, #2a2a2a) !important;
+  }
+
+  .cover > img,
+  .vitrine .vitrine-fila img {
+    background: transparent !important;
+  }
+
+  /* *Uma imagem sem `src` valido nao deixa o quadrado branco.* */
+  .cover > img:not([src]),
+  .cover > img[src=""] {
+    opacity: 0 !important;
+  }
+
+  /* *E o `onerror` do app esconde-a; se nao escondeu, o fundo cobre.* */
+  .cover > img {
+    object-fit: cover !important;
+    display: block !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     30.4 «ENCONTRE O PROXIMO SOM» CORTADO NO TOPO
+     -------------------------------------------------------------------------
+     ***MEDIDO no print 3:*** *o texto aparece **cortado a meio da linha de
+     cima** — *o `.search-heading` fica debaixo da barra fixa.*
+     *E' o `fixed-element-offset`: o conteudo rola por baixo de uma barra
+     fixa sem `scroll-margin`/`scroll-padding`.*
+     ------------------------------------------------------------------------- */
+  .workspace,
+  main {
+    scroll-padding-top: 8px !important;
+  }
+
+  #search-view .search-heading,
+  .search-heading {
+    position: relative !important;
+    top: auto !important;
+    margin-top: 4px !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  .search-heading h1 {
+    margin: 0 !important;
+    overflow: visible !important;
+    max-height: none !important;
+    line-height: 1.15 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     30.5 «BOM DIA» E O RELOGIO DESALINHADOS
+     -------------------------------------------------------------------------
+     ***MEDIDO no print 2:*** *o titulo fica na linha de baixo e o icone sobe.
+     *Sao um `h1` e um `<button>` sem um `flex` a alinha-los pelo centro.*
+     ------------------------------------------------------------------------- */
+  .home-saudacao,
+  .home-topo {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    min-height: 44px !important;
+  }
+
+  header:has(> .home-saudacao-titulo) {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 12px !important;
+    min-height: 44px !important;
+  }
+
+  .home-saudacao-titulo {
+    margin: 0 !important;
+    line-height: 1.2 !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  /* *O botao do historico, com a mesma altura do titulo.* */
+  .home-saudacao button,
+  .home-topo button,
+  .home-saudacao > .text-button {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    display: grid !important;
+    place-items: center !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     30.6 A VITRINE: a fila com 6 capas e uma branca
+     -------------------------------------------------------------------------
+     ***MEDIDO no print 1:*** *a fila tem 5 capas e uma **6a branca**, e a 6a
+     esta' **cortada pela direita** — *o `scroll-snap` a mostrar um cartao
+     parcial e' proposital (e' a pista de que rola), mas **branco** nao.*
+     ------------------------------------------------------------------------- */
+  .vitrine .vitrine-fila > * {
+    flex: 0 0 56px !important;
+    width: 56px !important;
+    min-width: 56px !important;
+    height: 56px !important;
+    border-radius: 8px !important;
+    overflow: hidden !important;
+    background: var(--surface-2, #2a2a2a) !important;
+  }
+
+  .vitrine .vitrine-fila img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    display: block !important;
+  }
+
+
+  /* =========================================================================
+     31. A VISTA DA PLAYLIST — NUNCA FOI PENSADA PARA TELEMOVE
+     =========================================================================
+     ***O operador, com um print:*** *«erro fatal, a playlist toda desalinhada,
+     parece que nao foi otimizada para mobile».*
+
+     ***A CAUSA, medida:***
+         mobile.css  .collection-toolbar ..... **0 regras**
+         mobile.css  .collection-play ........ **0 regras**
+     *A barra da playlist herdava o `styles.css` de DESKTOP — *o mesmo defeito
+     que o dialogo de importar tinha.*
+
+     ***O que o print mostrava:***
+         o `▶` ......... uma **elipse verde deformada** (o `flex` a comprimir)
+         «Exportar / JSON»  a quebrar em **duas linhas**
+         «Sincroniza…»    **cortado** pela direita
+         os titulos ...... «Welcome To…» cortados a 1 linha
+
+     *Seis botoes a 360 dp nao cabem numa linha — *e o `.collection-toolbar`
+     do desktop nao tem `flex-wrap`.*
+     ========================================================================= */
+
+  /* -------------------------------------------------------------------------
+     31.1 O CABECALHO — capa e texto lado a lado, sem esmagar
+     ------------------------------------------------------------------------- */
+  #playlist-view .collection-hero,
+  .collection-view .collection-hero {
+    display: flex !important;
+    align-items: flex-end !important;
+    gap: 12px !important;
+    padding: 12px 14px !important;
+    min-height: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  #playlist-view .collection-art,
+  .collection-view .collection-art {
+    flex: 0 0 96px !important;
+    width: 96px !important;
+    min-width: 96px !important;
+    height: 96px !important;
+    min-height: 96px !important;
+    max-height: 96px !important;
+    border-radius: 8px !important;
+    object-fit: cover !important;
+  }
+
+  #playlist-view .collection-hero-copy,
+  .collection-view .collection-hero-copy {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 4px !important;
+  }
+
+  #playlist-view .collection-hero-copy > span,
+  .collection-view .collection-hero-copy > span {
+    font-size: .68rem !important;
+    letter-spacing: .1em !important;
+    text-transform: uppercase !important;
+    opacity: .7;
+  }
+
+  #playlist-view .collection-hero-copy h1,
+  #playlist-title,
+  .collection-view .collection-hero-copy h1 {
+    font-size: 1.25rem !important;
+    line-height: 1.2 !important;
+    margin: 0 !important;
+    -webkit-line-clamp: 2 !important;
+    line-clamp: 2 !important;
+    display: -webkit-box !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+  }
+
+  #playlist-view .collection-hero-copy p,
+  #playlist-summary {
+    font-size: .78rem !important;
+    opacity: .7;
+    margin: 0 !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     31.2 A BARRA DE ACCOES — a cura principal
+     -------------------------------------------------------------------------
+     *O `▶` fica **redondo e fixo**; os outros botoes **quebram para a linha
+     de baixo** em vez de esmagar.*
+     ------------------------------------------------------------------------- */
+  .collection-toolbar,
+  #playlist-view .collection-toolbar {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 8px 14px 12px !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+
+  /* ***O BOTAO DE TOCAR — redondo, e nao uma elipse.*** */
+  .collection-play,
+  #playlist-play {
+    flex: 0 0 56px !important;
+    width: 56px !important;
+    min-width: 56px !important;
+    max-width: 56px !important;
+    height: 56px !important;
+    min-height: 56px !important;
+    max-height: 56px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 50% !important;
+    aspect-ratio: 1 / 1 !important;
+    display: grid !important;
+    place-items: center !important;
+    line-height: 1 !important;
+  }
+
+  .collection-play svg,
+  #playlist-play svg {
+    width: 24px !important;
+    height: 24px !important;
+    flex: 0 0 24px !important;
+  }
+
+  /* *Os botoes de texto: cada um no seu espaco, sem cortar a palavra.* */
+  .collection-toolbar > button:not(.collection-play),
+  #playlist-view .collection-toolbar > button:not(.collection-play) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 0 14px !important;
+    margin: 0 !important;
+    font-size: .78rem !important;
+    font-weight: 700 !important;
+    line-height: 1.1 !important;
+    white-space: nowrap !important;
+    border-radius: 999px !important;
+    box-sizing: border-box !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     31.3 AS FAIXAS — o titulo com 2 linhas e o «Ouvir» sem roubar espaco
+     ------------------------------------------------------------------------- */
+  #playlist-tracks .track-row,
+  .collection-view .track-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+    min-height: 56px !important;
+    padding: 4px 2px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  #playlist-tracks .track-index,
+  .collection-view .track-index {
+    flex: 0 0 24px !important;
+    width: 24px !important;
+    min-width: 24px !important;
+    text-align: right !important;
+    font-size: .75rem !important;
+    opacity: .55;
+  }
+
+  #playlist-tracks .track-row img,
+  .collection-view .track-row img {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    border-radius: 6px !important;
+    object-fit: cover !important;
+  }
+
+  #playlist-tracks .track-copy,
+  .collection-view .track-copy {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  /* ***DUAS LINHAS no titulo — o print mostrava «Welcome To…».*** */
+  #playlist-tracks .track-copy strong,
+  .collection-view .track-copy strong {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 2 !important;
+    line-clamp: 2 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    font-size: .82rem !important;
+    line-height: 1.2 !important;
+    white-space: normal !important;
+  }
+
+  #playlist-tracks .track-copy span,
+  .collection-view .track-copy span {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 1 !important;
+    line-clamp: 1 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    font-size: .72rem !important;
+    opacity: .65;
+  }
+
+  /* *O «Ouvir» de cada linha — compacto, e o `...` depois dele.* */
+  #playlist-tracks .track-row .play-button,
+  .collection-view .track-row .play-button {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 12px !important;
+    font-size: .72rem !important;
+    font-weight: 700 !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+
+  /* -------------------------------------------------------------------------
+     31.4 EM ECRAS ESTREITOS, o «Ouvir» vira so' o icone
+     ------------------------------------------------------------------------- */
+  @media (max-width: 380px) {
+    #playlist-tracks .track-row .play-button,
+    .collection-view .track-row .play-button {
+      font-size: 0 !important;
+      width: 32px !important;
+      min-width: 32px !important;
+      padding: 0 !important;
+      display: grid !important;
+      place-items: center !important;
+    }
+
+    #playlist-tracks .track-row .play-button::before,
+    .collection-view .track-row .play-button::before {
+      content: "\25B6";
+      font-size: .7rem;
+    }
+
+    .collection-toolbar > button:not(.collection-play),
+    #playlist-view .collection-toolbar > button:not(.collection-play) {
+      flex: 1 1 calc(50% - 4px) !important;
+      text-align: center !important;
+    }
+  }
+
+
+  /* =========================================================================
+     32. A TOOLBAR DA PLAYLIST — segunda passagem, com a medida na mao
+     =========================================================================
+     ***MEDIDO depois da seccao 31:***
+
+         toolbar ......... 332 x **104**
+         playlist-play ... **24 x 56**    <- alto e fino
+         playlist-rename . 39 x 44        <- cortado
+         playlist-export . 45 x 44
+
+     ***O estilo computado do `#playlist-play`:***
+         cssW ....... **23.85px**   (nao 56)
+         flex ....... **0 1 auto**  (nao `0 0 56px`)
+         aspect ..... **auto**      (ignorado)
+         padding .... **1px 6px**   (padding generico de botao)
+
+     *Cura: medidas explicitas **com** `!important`, `padding: 0`,
+     `box-sizing: border-box` — *sem depender de `aspect-ratio`.*
+     ========================================================================= */
+
+  .collection-toolbar {
+    min-height: 0 !important;
+    height: auto !important;
+    padding: 8px 14px 12px !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+
+  .collection-play {
+    flex: 0 0 56px !important;
+    width: 56px !important;
+    min-width: 56px !important;
+    max-width: 56px !important;
+    height: 56px !important;
+    min-height: 56px !important;
+    max-height: 56px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 50% !important;
+    display: grid !important;
+    place-items: center !important;
+    box-sizing: border-box !important;
+    line-height: 1 !important;
+    overflow: hidden !important;
+  }
+
+  .collection-play svg {
+    width: 24px !important;
+    min-width: 24px !important;
+    max-width: 24px !important;
+    height: 24px !important;
+    min-height: 24px !important;
+    max-height: 24px !important;
+    flex: 0 0 24px !important;
+    display: block !important;
+  }
+
+  .collection-toolbar > button:not(.collection-play) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    max-height: 40px !important;
+    padding: 0 14px !important;
+    margin: 0 !important;
+    font-size: .78rem !important;
+    font-weight: 700 !important;
+    line-height: 40px !important;
+    white-space: nowrap !important;
+    text-align: center !important;
+    border-radius: 999px !important;
+    box-sizing: border-box !important;
+    display: inline-block !important;
+  }
+
+
+  /* 32.1 as faixas da playlist */
+  #playlist-tracks .track-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+    min-height: 56px !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 6px 2px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+  }
+
+  #playlist-tracks .track-row .track-copy {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  #playlist-tracks .track-row .track-copy strong {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 2 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    white-space: normal !important;
+    font-size: .82rem !important;
+    line-height: 1.2 !important;
+    word-break: break-word !important;
+  }
+
+  #playlist-tracks .track-row .track-copy span {
+    display: block !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    font-size: .72rem !important;
+    opacity: .65;
+  }
+
+  #playlist-tracks .track-row .play-button {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    max-height: 32px !important;
+    padding: 0 12px !important;
+    margin: 0 !important;
+    font-size: .72rem !important;
+    line-height: 32px !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+    box-sizing: border-box !important;
+  }
+
+  #playlist-tracks .track-row .qol-mais {
+    flex: 0 0 32px !important;
+    width: 32px !important;
+    min-width: 32px !important;
+    max-width: 32px !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    max-height: 32px !important;
+    padding: 0 !important;
+    position: static !important;
+    transform: none !important;
+  }
+
+
+  /* =========================================================================
+     33. FAIXAS DA PLAYLIST (.library-row) — consolidado do Lite sec33.css
+     ========================================================================= */
+  #playlist-tracks .library-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+    min-height: 60px !important;
+    height: auto !important;
+    padding: 6px 2px !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+  }
+
+  #playlist-tracks .library-row-copy {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  #playlist-tracks .library-row-copy strong {
+    display: -webkit-box !important;
+    -webkit-line-clamp: 2 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+    font-size: .82rem !important;
+    line-height: 1.2 !important;
+  }
+
+  #playlist-tracks .library-row button {
+    flex: 0 0 auto !important;
+    position: relative !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 12px !important;
+    font-size: .72rem !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+
+  /* Hit-slop de 44px de toque sem inflar a altura visual da pilula de 32px */
+  #playlist-tracks .library-row button::after {
+    content: "";
+    position: absolute;
+    top: -6px;
+    right: -4px;
+    bottom: -6px;
+    left: -4px;
+    inset: -6px -4px;
+  }
+
+  /* =========================================================================
+     34. BUSCA E ROTAS — chips >= 44px, fluxo natural e scroll contido
+     ========================================================================= */
+  #search-view .category-chip {
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 0 18px !important;
+    font-size: .875rem !important;
+  }
+
+  #search-view > .search-na-aba,
+  #search-view > .search-heading,
+  #search-view > .category-nav,
+  #search-view > .catalog-links,
+  #search-view > .recent-panel,
+  #search-view > .results-region {
+    order: 0 !important;
+  }
+
+  body[data-busca="escrita"] #search-view > .search-heading {
+    display: none !important;
+  }
+
+  body[data-busca="escrita"] #search-view {
+    padding-top: 8px !important;
+  }
+
+  .search-heading {
+    margin: 0 !important;
+  }
+
+  #recent-section:empty,
+  #recent-section[hidden] {
+    padding: 0 !important;
+    margin: 0 !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+  }
+
+  #search-view,
+  #library-view,
+  #recent-view {
+    padding-bottom: 32px !important;
+    scroll-padding-bottom: calc(190px + env(safe-area-inset-bottom, 0px));
+  }
+
+  #search-view.route-view,
+  #library-view.route-view,
+  #recent-view.route-view {
+    height: 100% !important;
+    max-height: 100% !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    box-sizing: border-box;
+  }
+
+  /* =========================================================================
+     35. TOPBAR A 360dp E ICONES SVG CENTRADOS (sem caracteres nem overflow)
+     ========================================================================= */
+  .topbar {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    flex-wrap: nowrap !important;
+    min-height: 56px !important;
+    height: 56px !important;
+    max-height: 56px !important;
+    box-sizing: border-box;
+  }
+
+  .topbar .topbar-actions {
+    display: flex !important;
+    flex: 0 0 auto !important;
+    align-items: center !important;
+    gap: 4px !important;
+    margin-left: auto !important;
+  }
+
+  .topbar .search-area,
+  .topbar .search-box,
+  .topbar form,
+  .topbar input[type="search"],
+  .topbar input[type="text"] {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    max-width: 100% !important;
+  }
+
+  #search-input {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+  }
+
+  .search-na-aba,
+  .search-heading,
+  .search-row,
+  .search-area,
+  .search-box {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+  }
+
+  .topbar .busca-expandida {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    max-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    max-height: 44px !important;
+    padding: 0 !important;
+    font-size: 0 !important;
+    display: grid !important;
+    place-items: center !important;
+    box-sizing: border-box;
+  }
+
+  .topbar .busca-expandida::before {
+    content: none !important;
+    display: none !important;
+  }
+
+  .topbar .busca-expandida::after {
+    content: "" !important;
+    display: block !important;
+    width: 18px !important;
+    height: 18px !important;
+    background-color: currentColor !important;
+    -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4.3-4.3M11 8v6M8 11h6'/%3E%3C/svg%3E") !important;
+    mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4.3-4.3M11 8v6M8 11h6'/%3E%3C/svg%3E") !important;
+    -webkit-mask-size: 100% 100% !important;
+    mask-size: 100% 100% !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+  }
+
+  .topbar #source-settings,
+  .topbar #source-configuracoes,
+  .extension-actions > #source-settings,
+  .extension-actions > #source-configuracoes {
+    display: grid !important;
+    place-items: center !important;
+    place-content: center !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    max-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    max-height: 44px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    font-size: 1rem !important;
+    line-height: 1 !important;
+    box-sizing: border-box;
+  }
+
+  #source-settings::before,
+  .topbar #source-settings::before,
+  .extension-actions > #source-settings::before {
+    content: none !important;
+    display: none !important;
+  }
+
+  .topbar #source-settings > svg,
+  .topbar #source-configuracoes > svg,
+  .extension-actions > #source-settings > svg,
+  .extension-actions > #source-configuracoes > svg {
+    display: block !important;
+    width: 20px !important;
+    height: 20px !important;
+    margin: 0 !important;
+    flex: 0 0 auto !important;
+    pointer-events: none;
+  }
+
+  .topbar #source-settings > .sr-only {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+  }
+
+  .sidebar-favorites .is-drop-juntar::after {
+    content: "" !important;
+    background-color: currentColor;
+    -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");
+    -webkit-mask-size: 100% 100%;
+    mask-size: 100% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+  }
+
+  /* =========================================================================
+     36. ESTADOS VAZIOS COMPACTOS
+     ========================================================================= */
+  .welcome-state,
+  .empty-state {
+    min-height: auto !important;
+    padding: 24px 16px !important;
+    border-radius: 12px !important;
+  }
+
+  .welcome-state p,
+  .empty-state p {
+    font-weight: 500 !important;
+    font-size: .875rem !important;
+    line-height: 1.5 !important;
+  }
+
+  /* =========================================================================
+     37. DIALOGOS, SELETOR DE ARQUIVO E CAMPO-ARMADILHA OFF-SCREEN
+     ========================================================================= */
+  dialog[open] {
+    scroll-padding-bottom: calc(340px + env(safe-area-inset-bottom, 0px));
+    max-height: calc(100vh - 24px) !important;
+    max-height: calc(100dvh - 24px) !important;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent 100%);
+  }
+
+  dialog input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
+  dialog textarea {
+    scroll-margin-bottom: 360px;
+  }
+
+  dialog button + button,
+  dialog .file-picker + button,
+  dialog button + .file-picker {
+    margin-top: 8px !important;
+  }
+
+  .file-picker {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 44px !important;
+    box-sizing: border-box;
+  }
+
+  .file-picker > .file-picker-icon {
+    flex: 0 0 auto !important;
+  }
+
+  .file-picker > .file-picker-texto {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    overflow-wrap: normal !important;
+  }
+
+  .file-picker > .file-picker-nome {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    text-align: right !important;
+    opacity: .7;
+  }
+
+  dialog input[tabindex="-1"][aria-hidden="true"],
+  dialog input[name="username"] {
+    position: absolute !important;
+    left: -9999px !important;
+    top: auto !important;
+    width: 1px !important;
+    min-width: 0 !important;
+    max-width: 1px !important;
+    height: 1px !important;
+    min-height: 0 !important;
+    max-height: 1px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+  }
+
+  /* =========================================================================
+     38. HOME HERO MOBILE — contraste WCAG AA com rgba() puro (WebView 72)
+     ========================================================================= */
+  .home-hero {
+    position: relative !important;
+    isolation: isolate;
+  }
+
+  .home-hero::after {
+    content: "" !important;
+    position: absolute !important;
+    top: auto !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: auto 0 0 0 !important;
+    height: 78% !important;
+    z-index: 1 !important;
+    pointer-events: none !important;
+    background: linear-gradient(
+      to top,
+      rgba(0, 0, 0, .74) 0%,
+      rgba(0, 0, 0, .46) 40%,
+      rgba(0, 0, 0, 0) 100%
+    ) !important;
+  }
+
+  .home-hero-copy {
+    position: relative !important;
+    z-index: 2 !important;
+  }
+
+  .home-hero-copy > p,
+  .home-hero-copy h1,
+  .home-hero-copy h2,
+  .home-hero-copy strong {
+    text-shadow: 0 1px 3px rgba(0, 0, 0, .6) !important;
+  }
+
+  @media (max-width: 600px) {
+    .home-hero h1,
+    .home-hero-copy h1 {
+      font-size: 1.75rem !important;
+      line-height: 1.15 !important;
+    }
+
+    .home-hero-copy > p {
+      font-size: .8125rem !important;
+      line-height: 1.4 !important;
+    }
+  }
+
+  /* =========================================================================
+     39. VITRINE MOBILE — fundo full-bleed, botao Ajustar, capa 220x220 e modos
+     ========================================================================= */
+  .vitrine-fundo {
+    position: fixed !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    padding: 0 !important;
+  }
+
+  .vitrine-topo {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px)) !important;
+  }
+
+  .vitrine .extension-actions > #vtr-visual-painel,
+  .vitrine #vtr-visual-painel {
+    position: relative !important;
+    display: inline-grid !important;
+    place-items: center !important;
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    min-width: 44px !important;
+    max-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    max-height: 44px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 999px !important;
+    font-size: 1rem !important;
+    line-height: 1 !important;
+    color: inherit !important;
+    text-indent: 100%;
+    white-space: nowrap;
+    overflow: hidden !important;
+    box-sizing: border-box;
+  }
+
+  .vitrine .extension-actions > #vtr-visual-painel::before,
+  .vitrine #vtr-visual-painel::before {
+    content: "" !important;
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    inset: 0 !important;
+    margin: auto !important;
+    display: block !important;
+    width: 18px !important;
+    min-width: 18px !important;
+    height: 18px !important;
+    min-height: 18px !important;
+    background-color: currentColor !important;
+    -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 6h16M4 12h16M4 18h16'/%3E%3Ccircle cx='8' cy='6' r='2.4' fill='white'/%3E%3Ccircle cx='16' cy='12' r='2.4' fill='white'/%3E%3Ccircle cx='10' cy='18' r='2.4' fill='white'/%3E%3C/svg%3E") !important;
+    mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 6h16M4 12h16M4 18h16'/%3E%3Ccircle cx='8' cy='6' r='2.4' fill='white'/%3E%3Ccircle cx='16' cy='12' r='2.4' fill='white'/%3E%3Ccircle cx='10' cy='18' r='2.4' fill='white'/%3E%3C/svg%3E") !important;
+    -webkit-mask-size: 100% 100% !important;
+    mask-size: 100% 100% !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+  }
+
+  .vitrine:not([data-estudio="aberto"]) .vitrine-capa-area {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 220px !important;
+    height: auto !important;
+    gap: 6px;
+    margin: 0 auto !important;
+  }
+
+  .vitrine:not([data-estudio="aberto"]):not([data-vitrine-cena="vinil"]) .vitrine-disco {
+    position: relative !important;
+    width: 220px !important;
+    min-width: 220px !important;
+    max-width: 220px !important;
+    height: 220px !important;
+    min-height: 220px !important;
+    max-height: 220px !important;
+    overflow: visible !important;
+    margin: 0 auto !important;
+    display: grid !important;
+    place-items: center !important;
+  }
+
+  .vitrine .vitrine-capa-aro {
+    position: relative !important;
+    z-index: 1 !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    inset: auto !important;
+    width: 220px !important;
+    min-width: 220px !important;
+    max-width: 220px !important;
+    height: 220px !important;
+    min-height: 220px !important;
+    max-height: 220px !important;
+    overflow: hidden !important;
+    display: grid !important;
+    place-items: center !important;
+    margin: 0 !important;
+  }
+
+  .vitrine .vitrine-capa-area > .vitrine-disco > .vitrine-capa-aro > #vitrine-capa,
+  .vitrine .vitrine-capa-aro > #vitrine-capa,
+  .vitrine #vitrine-capa {
+    position: static !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    inset: auto !important;
+    width: 220px !important;
+    min-width: 220px !important;
+    max-width: 220px !important;
+    height: 220px !important;
+    min-height: 220px !important;
+    max-height: 220px !important;
+    object-fit: cover !important;
+    object-position: center !important;
+    display: block !important;
+    margin: 0 !important;
+  }
+
+  /* Modo redondo (vinil): circulo + pulso nos graves respeitando reduced-motion */
+  body[data-disco="redondo"] .vitrine .vitrine-disco,
+  body[data-disco="redondo"] .vitrine .vitrine-capa-aro,
+  body[data-disco="redondo"] .vitrine .vitrine-capa-aro > #vitrine-capa,
+  body[data-disco="redondo"] .vitrine #vitrine-capa {
+    border-radius: 50% !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    body[data-disco="redondo"] .vitrine .vitrine-capa-aro {
+      transform: scale(var(--pulso, 1)) !important;
+    }
+  }
+
+  /* Modo capa (quadrada) e padrao: cantos arredondados limpos, sem recorte serrilhado */
+  body[data-disco="capa"] .vitrine .vitrine-disco,
+  body:not([data-disco]) .vitrine .vitrine-disco {
+    border-radius: 12px !important;
+  }
+
+  body[data-disco="capa"] .vitrine .vitrine-capa-aro,
+  body:not([data-disco]) .vitrine .vitrine-capa-aro,
+  body[data-disco="capa"] .vitrine .vitrine-capa-aro > #vitrine-capa,
+  body:not([data-disco]) .vitrine .vitrine-capa-aro > #vitrine-capa,
+  body[data-disco="capa"] .vitrine #vitrine-capa,
+  body:not([data-disco]) .vitrine #vitrine-capa {
+    border-radius: 12px !important;
+    clip-path: none !important;
+    transform: none !important;
+  }
+
+  /* Estado vazio da vitrine: evita sobreposicao entre titulo e aviso */
+  .vitrine.sem-faixa #vitrine-title,
+  .vitrine[data-vazia="true"] #vitrine-title {
+    display: none !important;
+  }
+
+  .vitrine.sem-faixa .vitrine-aviso,
+  .vitrine[data-vazia="true"] .vitrine-aviso {
+    position: static !important;
+    transform: none !important;
+    margin: 12px auto 0 !important;
+    text-align: center !important;
+  }
+
+  /* =========================================================================
+     40. LETRAS — tokens semanticos com contraste WCAG AA
+     ========================================================================= */
+  .lyrics-line {
+    color: var(--subtext) !important;
+  }
+
+  .lyrics-line.is-active {
+    color: var(--text, #fff) !important;
+  }
+
+  /* =========================================================================
+     41. CARTOES DE FAIXA TOCAVEIS E .track-index LIMPO
+     ========================================================================= */
+  .track-row.track-row--clicavel {
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 140ms ease;
+  }
+
+  .track-row.track-row--clicavel:active {
+    background-color: rgba(255, 255, 255, .07);
+  }
+
+  @media (hover: hover) {
+    .track-row.track-row--clicavel:hover {
+      background-color: rgba(255, 255, 255, .05);
+    }
+  }
+
+  .track-index:hover::after,
+  .track-index::after {
+    content: none !important;
+    display: none !important;
+  }
+
+  .track-row .track-index {
+    width: 28px !important;
+    min-width: 28px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    font-size: inherit !important;
+    color: var(--subtext, #b3b3b3) !important;
+  }
+
+  .track-row.is-playing .track-index,
+  .track-row[aria-current="true"] .track-index {
+    color: var(--brand, #1ed760) !important;
+    font-weight: 700;
+  }
+
+  /* =========================================================================
+     42. DOCK VAZIO ESCONDIDO (vence display: grid !important do mobile.css)
+     ========================================================================= */
+  html body #player-dock[hidden],
+  .player-dock[hidden] {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    pointer-events: none !important;
+  }
+
+  /* =========================================================================
+     43. BIBLIOTECA COMPACTA E FOLGA INFERIOR (safe-area para "Nova playlist")
+     ========================================================================= */
+  .library-heading {
+    min-height: 0 !important;
+    height: auto !important;
+    padding: 16px !important;
+    margin-bottom: 8px !important;
+  }
+
+  .library-heading h1 {
+    font-size: 1.5rem !important;
+    line-height: 1.2 !important;
+    margin: 4px 0 6px !important;
+  }
+
+  .library-heading p,
+  .library-heading small {
+    font-size: .8125rem !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
+  }
+
+  #library-view {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* =========================================================================
+     44. MOVIMENTO E PREFERS-REDUCED-MOTION
+     ========================================================================= */
+  @media (prefers-reduced-motion: no-preference) {
+    #search-view .category-chip,
+    .album-card,
+    .track-row {
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                  background-color 180ms ease-out;
+    }
+
+    #search-view .category-chip:active,
+    .album-card:active {
+      transform: scale(0.97);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #search-view .category-chip,
+    .album-card,
+    .track-row,
+    .track-row.track-row--clicavel,
+    .vitrine-fundo img {
+      transition: none !important;
+    }
+
+    body[data-disco="redondo"] .vitrine .vitrine-capa-aro {
+      transform: none !important;
+      transition: none !important;
+    }
+  }
+
+  /* =========================================================================
+     45. BOTOES DE CABECALHO DE FILA E GAVETAS — Obsidian Acoustic Console
+     ========================================================================= */
+  #queue-clear,
+  #queue-close,
+  .panel-actions button {
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    background: rgba(255, 255, 255, 0.06) !important;
+    color: inherit !important;
+    border-radius: 10px !important;
+    min-width: 44px !important;
+    min-height: 44px !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    cursor: pointer !important;
+  }
+
+  #queue-clear svg,
+  #queue-close svg,
+  .panel-actions button svg {
+    width: 18px !important;
+    height: 18px !important;
+    display: block !important;
+  }
+
+  /* =========================================================================
+     46. v5.1.0 — CARROSSEL SEM SETAS E CINEMA LYRICS CENTRADAS NO TOQUE
+     ========================================================================= */
+  .carrossel-seta,
+  .carrossel-nav {
+    display: none !important;
+  }
+
+  .home-carrossel-faixa,
+  .artistas-similares-faixa {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+
+  .home-carrossel-faixa::-webkit-scrollbar,
+  .artistas-similares-faixa::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+  }
+
+  .vitrine .vitrine-letra .lyrics-line,
+  .vitrine .vitrine-letra .lyrics-line.is-active {
+    transform-origin: center center;
+  }
+
+  /* =========================================================================
+     47. ONDA 4 — PALETA CTRL+K, LOOP A-B, SMART PLAYLISTS, KARAOKE LRC,
+         BLOQUEADOS & RETROSPECTIVA SONORA (WebView 72+, rgba puro)
+     ========================================================================= */
+
+  /* 47.1 Botao da paleta na topbar (>= 44px de toque, sem kbd no mobile) */
+  body .topbar #extension-actions > #command-palette-toggle,
+  .topbar #command-palette-toggle,
+  .topbar .topbar-actions > #command-palette-toggle,
+  .topbar .extension-actions > #command-palette-toggle,
+  #command-palette-toggle {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex: 0 0 auto !important;
+    min-width: 44px !important;
+    min-height: 44px !important;
+    height: 44px !important;
+    padding: 0 12px !important;
+    margin: 0 !important;
+    border-radius: 999px !important;
+    font-size: 0.78rem !important;
+    line-height: 1 !important;
+    box-sizing: border-box !important;
+  }
+
+  @media (max-width: 640px) {
+    #command-palette-toggle kbd {
+      display: none !important;
+    }
+  }
+
+  @media (max-width: 480px) {
+    body .topbar #extension-actions > #command-palette-toggle,
+    .topbar #command-palette-toggle,
+    #command-palette-toggle {
+      width: 44px !important;
+      padding: 0 !important;
+    }
+
+    body .topbar #extension-actions > #command-palette-toggle > span {
+      display: none !important;
+    }
+  }
+
+  /* 47.2 Dialogo da Paleta de Comandos (anula mascara/scroll genericos de dialog) */
+  dialog#command-palette,
+  dialog#command-palette[open],
+  dialog#command-palette.command-palette-dialog,
+  dialog#command-palette.command-palette-dialog[open] {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    margin: calc(10px + env(safe-area-inset-top, 0px)) auto auto !important;
+    padding: 0 !important;
+    max-height: calc(100vh - 28px) !important;
+    max-height: calc(100dvh - 28px) !important;
+    overflow: hidden !important;
+    border-radius: 16px !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+    scroll-padding-bottom: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  dialog#command-palette .paleta-topo {
+    padding: 10px 10px !important;
+    gap: 8px !important;
+  }
+
+  dialog#command-palette .paleta-busca {
+    min-height: 44px !important;
+    height: 44px !important;
+    font-size: 16px !important;
+    scroll-margin-bottom: 0 !important;
+  }
+
+  dialog#command-palette .paleta-esc {
+    min-width: 44px !important;
+    min-height: 44px !important;
+    margin-top: 0 !important;
+    padding: 0 10px !important;
+    border-radius: 10px !important;
+  }
+
+  dialog#command-palette .paleta-lista {
+    max-height: 54vh !important;
+    max-height: 54dvh !important;
+    padding: 6px !important;
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+
+  dialog#command-palette .paleta-lista::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+  }
+
+  dialog#command-palette .paleta-item {
+    min-height: 48px !important;
+    margin-top: 0 !important;
+    padding: 8px 10px !important;
+    border-radius: 10px !important;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  dialog#command-palette .paleta-rodape {
+    padding: 8px 12px !important;
+    font-size: 0.70rem !important;
+  }
+
+  @media (max-width: 640px) {
+    dialog#command-palette .paleta-atalho {
+      display: none !important;
+    }
+  }
+
+  /* 47.3 Loop A-B & Skip de Silencio no painel de ferramentas */
+  .ab-loop-bloco {
+    padding: 10px 4px 6px !important;
+  }
+
+  .ab-loop-btn {
+    min-height: 44px !important;
+    padding: 0 12px !important;
+    font-size: 0.78rem !important;
+  }
+
+  .ab-loop-status {
+    min-height: 28px !important;
+    font-size: 0.74rem !important;
+  }
+
+  .skip-silencio-linha {
+    min-height: 48px !important;
+  }
+
+  button#skip-silence-toggle {
+    min-height: 44px !important;
+    padding: 0 14px !important;
+  }
+
+  /* 47.4 Playlists Inteligentes (2 col <= 760px, 1 col <= 480px, sem overflow) */
+  .smart-playlists-secao {
+    margin: 10px 0 20px !important;
+    gap: 10px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .smart-playlists-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  @media (max-width: 480px) {
+    .smart-playlists-grid {
+      grid-template-columns: minmax(0, 1fr) !important;
+    }
+  }
+
+  .smart-playlist-card {
+    padding: 13px 12px !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .smart-card-acoes button {
+    min-height: 44px !important;
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    padding: 0 10px !important;
+    font-size: 0.78rem !important;
+  }
+
+  /* 47.5 Karaoke Enhanced LRC & Botao Copiar Letra */
+  #lyrics-copy {
+    min-height: 44px !important;
+    padding: 0 12px !important;
+    font-size: 0.78rem !important;
+  }
+
+  .lyrics-line.is-active {
+    padding: 8px 12px !important;
+    border-radius: 12px !important;
+  }
+
+  .lyrics-interludio {
+    margin: 10px auto 14px !important;
+    font-size: 0.88rem !important;
+  }
+
+  /* 47.6 Lista de Bloqueados em #source-dialog */
+  .bloqueados-secao {
+    padding: 12px !important;
+    margin-top: 12px !important;
+  }
+
+  .bloqueado-chip {
+    min-height: 40px !important;
+    padding: 2px 4px 2px 12px !important;
+    max-width: 100% !important;
+  }
+
+  .bloqueado-chip > span,
+  .bloqueado-chip-texto {
+    max-width: calc(100vw - 140px) !important;
+  }
+
+  dialog .bloqueado-chip button,
+  dialog .bloqueado-chip-remover {
+    position: relative !important;
+    width: 36px !important;
+    min-width: 36px !important;
+    height: 36px !important;
+    min-height: 36px !important;
+    margin-top: 0 !important;
+    padding: 0 !important;
+    border-radius: 999px !important;
+  }
+
+  dialog .bloqueado-chip button::after,
+  dialog .bloqueado-chip-remover::after {
+    content: "";
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    bottom: -4px;
+    left: -4px;
+    inset: -4px;
+    border-radius: 999px;
+  }
+
+  /* 47.7 Retrospectiva Sonora em #mais-ouvidos (2 colunas no mobile) */
+  #mais-ouvidos {
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: 76vh !important;
+    max-height: 76dvh !important;
+    padding: 12px 12px 14px !important;
+    box-sizing: border-box !important;
+  }
+
+  .stats-resumo-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .stats-cartao {
+    padding: 10px 11px !important;
+  }
+
+  .stats-cartao-valor {
+    font-size: 1.12rem !important;
+  }
+
+  .stats-barras-bloco {
+    padding: 11px 12px !important;
+    margin-bottom: 12px !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #command-palette-toggle,
+    dialog#command-palette[open],
+    .paleta-busca,
+    .paleta-esc,
+    .paleta-item,
+    .ab-loop-btn,
+    .skip-silencio-linha,
+    button#skip-silence-toggle,
+    .smart-playlist-card,
+    .smart-card-acoes button,
+    .lyrics-word,
+    .lyrics-interludio,
+    #lyrics-copy,
+    .bloqueado-chip,
+    .bloqueado-chip button,
+    .stats-cartao,
+    .stats-barra-preenchimento,
+    .audio-hud-badge,
+    #vtr-cena-toggle {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+
+  /* 47.8 Onda 4 Visual no Mobile (sem color-mix, alvo de toque >= 44px) */
+  .paleta-cabecalho {
+    padding: 10px 12px !important;
+    gap: 8px !important;
+  }
+
+  .audio-hud-badge {
+    max-width: 110px !important;
+    min-height: 30px !important;
+    font-size: 0.68rem !important;
+    padding: 0 8px !important;
+  }
+
+  #vtr-cena-toggle {
+    min-height: 36px !important;
+    padding: 0 10px !important;
+    font-size: 0.72rem !important;
+  }
+
+  #vitrine[data-vitrine-cena="cinema"]:not([data-estudio="aberto"]) .vitrine-corpo {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+
+  #vitrine[data-vitrine-cena="vinil"]:not([data-estudio="aberto"]) .vitrine-disco {
+    width: min(290px, 68vw) !important;
+    height: min(290px, 68vw) !important;
+    max-width: min(290px, 68vw) !important;
+    max-height: min(290px, 68vw) !important;
+  }
+
+  .timeline-preview-tempo {
+    display: none !important;
+  }
+
+  .history-actions {
+    gap: 10px !important;
+    align-items: center !important;
+  }
+
+  #history-view .history-actions > .extension-actions,
+  #history-view .history-actions > .extension-actions > #mais-ouvidos-open {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-height: 44px !important;
+  }
+
+  #history-view .history-actions > .extension-actions > #mais-ouvidos-open {
+    padding: 0 14px !important;
+  }
+
+  /* 47.9 Onda 5 Mobile (zero color-mix, alvos >= 44px) */
+  #vtr-estudio-toggle {
+    min-height: 36px !important;
+    padding: 0 11px !important;
+    font-size: 0.72rem !important;
+  }
+
+  .vtr-estudio-card {
+    width: 100% !important;
+    max-height: 54vh !important;
+    overflow-y: auto !important;
+  }
+
+  .vtr-eq-bands {
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 8px 4px !important;
+  }
+
+  .vtr-eq-slider {
+    height: 62px !important;
+  }
+
+  .vitrine-volume-linha {
+    width: min(280px, 86vw) !important;
+  }
+
+  .youtube-channel-row {
+    flex-direction: column !important;
+  }
+}

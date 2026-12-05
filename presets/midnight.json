@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Azul noturno",
+  "autor": "Roquetify",
+  "descricao": "Azul profundo, com superficies frias.",
+  "aparencia": {
+    "theme": "midnight",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "formato": 1,
+  "nome": "Escuro",
+  "autor": "Roquetify",
+  "descricao": "O tema de sempre: fundo #121212 e destaque verde.",
+  "aparencia": {
+    "theme": "dark",
+    "accent": "green",
+    "density": "comfortable"
+  },
+  "tags": [
+    "dark",
+    "green"
+  ]
+}
