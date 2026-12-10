@@ -56,7 +56,7 @@
     <link rel="apple-touch-icon" href="./icons/roquetify-180.png" />
   <script src="./src/theme-bootstrap.js?v=75"></script>
   <link rel="stylesheet" href="./styles.css?v=275" />
-  <link rel="stylesheet" href="./src/theme.css?v=75" />
+  <link rel="stylesheet" href="./src/theme.css?v=76" />
   <link rel="stylesheet" href="./mobile.css?v=420" />
   </head>
   <body>
@@ -447,6 +447,7 @@
               <div id="recent-list" class="recent-list"></div>
             </section>
 
+            <nav id="platform-nav" class="platform-nav" aria-label="Filtrar busca por plataforma"></nav>
             <nav id="category-nav" class="category-nav" aria-label="Filtrar resultados" hidden></nav>
             <nav id="catalog-links" class="catalog-links" aria-label="Buscar também em outros catálogos" hidden>
               <span>Pesquisar também</span>
@@ -1049,6 +1050,7 @@
         <button id="vtr-cena-toggle" type="button" aria-label="Alternar cena visual da vitrine" title="Alternar cena da vitrine: Padrão, Cinema ou Vinil (tecla C)">Cena: Padrão</button>
         <button id="vtr-estudio-toggle" class="text-button vitrine-estudio-btn" type="button" aria-pressed="false" aria-controls="vtr-estudio-card" title="Estúdio de áudio: Equalizador, Velocidade e Tom (tecla E)">Estúdio</button>
         <button id="vtr-fullscreen-toggle" class="icon-button" type="button" aria-label="Tela cheia imersiva (F11)" aria-pressed="false" title="Tela cheia imersiva (F11)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path data-icon="expandir" d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/><path data-icon="retrair" hidden d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg></button>
+        <button id="vtr-miniplayer-toggle" class="icon-button" type="button" aria-label="Abrir miniplayer" title="Ir para o miniplayer"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><rect x="7.6" y="7.6" width="5" height="4.2" rx="1" fill="currentColor" stroke="none"/></svg></button>
         <button id="vtr-visual-ligar" class="icon-button" type="button" aria-pressed="false"
                 aria-label="Ligar o visualizador" title="Ligar o visualizador"><svg data-icon="ligado" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24Zm0 192a88 88 0 1 1 88-88 88.1 88.1 0 0 1-88 88Zm0-136a48 48 0 1 0 48 48 48.05 48.05 0 0 0-48-48Zm0 80a32 32 0 1 1 32-32 32 32 0 0 1-32 32Z"/></svg></button>
         <!-- O botao PEDIDO, com o estilo do «Preferências» do Home:
@@ -2669,7 +2671,7 @@
 <div id="track-context-menu" class="track-context-menu" role="menu" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script type="module" src="./src/app.js?v=199"></script>
+<script type="module" src="./src/app.js?v=200"></script>
 
     <!-- =======================================================================
          2026-10-25 — O PAINEL DE AJUDA SAIU DO #player-dock

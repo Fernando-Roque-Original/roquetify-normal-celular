@@ -3,7 +3,11 @@ import { catalog } from "./data.js?v=70";
 import {
   CATEGORY_LABELS, CATEGORY_ORDER, RemoteMusicService, SearchService,
   mergeSearchResults, normalizeText, ordemDasSecoes, scoreItem
-} from "./search.js?v=70";
+} from "./search.js?v=71";
+import {
+  PLATFORM_FILTERS, normalizarFontesBusca, serializarFontesBusca,
+  extrairAtalhoPlataformaDaBusca, alternarFonteNaBarra, rotuloPlataformaBusca
+} from "./search-sources.mjs?v=1";
 import { consultaSugereBuscaExpandida, interpretarLinkDiretoNaBusca } from "./youtube-video-search.mjs?v=1";
 import { createSpicetifyCompatibility } from "./spicetify-compat.js?v=70";
 import { mergePlaybackHistory, normalizePlaybackSession } from "./session.js?v=70";
@@ -370,6 +374,7 @@ const input = byId("search-input");
 const searchClearBtn = byId("search-clear");
 const form = byId("search-form");
 const categoryNav = byId("category-nav");
+const platformNav = byId("platform-nav");
 const catalogLinks = byId("catalog-links");
 const resultsContent = byId("results-content");
 const resultsRegion = byId("results");
@@ -1178,7 +1183,9 @@ function fatiaCircular(lista, inicio, quantos) {
 // Verdadeiro enquanto o feed está em voo. Impede que o segundo renderHome
 // do boot (disparado pela resposta de /api/providers) refaça a busca externa.
 let homeLoading = false;
-let activeState = { view: "home", query: "", category: "all", offset: 0 };
+let activeState = { view: "home", query: "", category: "all", sources: [], offset: 0 };
+let localLibraryTracksCache = [];
+let multiPlataformaAtivo = false;
 let compatController;
 let toastTimer;
 let youtubePlayer;
@@ -2117,8 +2124,10 @@ function licenseLabel(item) {
 // que errar para o lado do nome errado: o id feio denuncia a falta de mapa.
 const NOME_DA_FONTE = {
   audius: "Audius",
+  hearthis: "Hearthis.at",
   youtube: "YouTube",
   "youtube-music": "YouTube Music",
+  "youtube-video": "Vídeos do YouTube",
   "youtube-artista": "YouTube Music",
   ytmusic: "YouTube Music",
   soundcloud: "SoundCloud",
@@ -2129,7 +2138,8 @@ const NOME_DA_FONTE = {
   spotify: "Spotify",
   "spotify-embed": "Spotify",
   musicbrainz: "MusicBrainz",
-  "radio-browser": "Rádio"
+  "radio-browser": "Rádio",
+  "local-pc": "Pasta local"
 };
 
 function nomeDaFonte(item) {
@@ -4273,9 +4283,27 @@ function desenharOSeletorDePlaylists(filtro = "", idQueMudou = null) {
   }
 }
 
+let miniRedimensionadoPeloSeletor = false;
+
+function restaurarMiniAposSeletor() {
+  if (!miniRedimensionadoPeloSeletor) return;
+  miniRedimensionadoPeloSeletor = false;
+  if (miniPlayerEnabled) {
+    const layoutAtual = document.body.dataset.miniLayout || "card";
+    void window.roquetifyDesktop?.janelaAcao?.("mini-dimensao", layoutAtual);
+  }
+}
+
 /** Abre o seletor, *ancorado ao menu, *e nunca fora do ecra.*/
 function abrirOSeletorDePlaylists(itemOuLista) {
   if (!seletorDePlaylists) return;
+  if (miniPlayerEnabled) {
+    const layoutAtual = document.body.dataset.miniLayout || "card";
+    if (layoutAtual !== "vertical" || (typeof window !== "undefined" && window.innerHeight < 420)) {
+      miniRedimensionadoPeloSeletor = true;
+      void window.roquetifyDesktop?.janelaAcao?.("mini-dimensao", "seletor");
+    }
+  }
   if (Array.isArray(itemOuLista)) {
     const validas = itemOuLista.filter((f) => f?.id);
     if (!validas.length) {
@@ -4352,12 +4380,14 @@ function fecharOSeletorDePlaylists() {
   // `abrir` tira-o. *E o `close()` **nao** precisa dele: `dialog:not([open])` ja'
   // e' `display: none` pelo user-agent.
   if (seletorDePlaylists.open) seletorDePlaylists.close();
+  restaurarMiniAposSeletor();
   itemDoSeletor = null;
   itensEmLoteDoSeletor = null;
   quemAbriuOSeletor?.focus?.();
   quemAbriuOSeletor = null;
 }
 
+seletorDePlaylists?.addEventListener("close", restaurarMiniAposSeletor);
 seletorFechar?.addEventListener("click", fecharOSeletorDePlaylists);
 seletorCriar?.addEventListener("click", () => {
   const item = itemDoSeletor;
@@ -5089,33 +5119,46 @@ function makeHeading(title, count, action) {
 }
 
 function parseRoute() {
-  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  if (parts[0] === "library") return { view: "library", query: "", category: "all" };
+  const rawHash = location.hash.replace(/^#\/?/, "");
+  const qIdx = rawHash.indexOf("?");
+  const hashPath = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash;
+  const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : "";
+  const parts = hashPath.split("/").filter(Boolean);
+  if (parts[0] === "library") return { view: "library", query: "", category: "all", sources: [] };
   if (parts[0] === "playlist" && parts[1]) {
     // O id vem da URL, entao pode ser qualquer coisa — inclusive a das
     // curtidas. `renderPlaylist` resolve o id contra a biblioteca real e
     // volta para a biblioteca se nao achar; nao ha lista "virtual" aqui.
-    return { view: "playlist", id: decodeURIComponent(parts.slice(1).join("/")), query: "", category: "all" };
+    return { view: "playlist", id: decodeURIComponent(parts.slice(1).join("/")), query: "", category: "all", sources: [] };
   }
-  if (parts[0] === "history") return { view: "history", query: "", category: "all" };
+  if (parts[0] === "history") return { view: "history", query: "", category: "all", sources: [] };
   if (parts[0] === "collection" && ["artists", "albums", "playlists"].includes(parts[1]) && parts[2]) {
-    return { view: "collection", type: parts[1], id: decodeURIComponent(parts.slice(2).join("/")), query: "", category: "all" };
+    return { view: "collection", type: parts[1], id: decodeURIComponent(parts.slice(2).join("/")), query: "", category: "all", sources: [] };
   }
   if (parts[0] === "search") {
+    const hashParams = new URLSearchParams(hashQuery);
+    const sources = normalizarFontesBusca(hashParams.get("sources"));
     return {
       view: "search",
       query: decodeURIComponent(parts[1] ?? ""),
-      category: CATEGORY_LABELS[parts[2]] ? parts[2] : "all"
+      category: CATEGORY_LABELS[parts[2]] ? parts[2] : "all",
+      sources
     };
   }
-  return { view: "home", query: "", category: "all" };
+  return { view: "home", query: "", category: "all", sources: [] };
 }
 
-function navigateSearch(query, category = "all") {
-  const cleanQuery = query.trim();
+function navigateSearch(query, category = "all", explicitSources = null) {
+  const parsedShortcut = extrairAtalhoPlataformaDaBusca(query);
+  const cleanQuery = parsedShortcut.query.trim();
+  const sources = parsedShortcut.hadShortcut
+    ? parsedShortcut.sources
+    : normalizarFontesBusca(explicitSources !== null ? explicitSources : (activeState.sources ?? []));
+  const sourcesCsv = serializarFontesBusca(sources);
+  const qs = sourcesCsv ? `?sources=${encodeURIComponent(sourcesCsv)}` : "";
   const hash = cleanQuery
-    ? `#/search/${encodeURIComponent(cleanQuery)}${category !== "all" ? `/${category}` : ""}`
-    : "#/search";
+    ? `#/search/${encodeURIComponent(cleanQuery)}${category !== "all" ? `/${category}` : ""}${qs}`
+    : `#/search${qs}`;
   if (location.hash === hash) runRoute();
   else location.hash = hash;
 }
@@ -5219,6 +5262,67 @@ function renderCatalogLinks(query) {
   catalogLinks.querySelector('[data-provider="spotify"]').href = `https://open.spotify.com/search/${encoded}`;
   catalogLinks.querySelector('[data-provider="youtube"]').href = `https://music.youtube.com/search?q=${encoded}`;
   catalogLinks.querySelector('[data-provider="soundcloud"]').href = `https://soundcloud.com/search/sounds?q=${encoded}`;
+}
+
+function renderPlatformNav(selectedSources = [], providers = null) {
+  if (!platformNav) return;
+  const atuais = normalizarFontesBusca(selectedSources);
+  const contagens = new Map();
+  if (Array.isArray(providers)) {
+    for (const p of providers) {
+      if (p?.id && Number.isFinite(Number(p.count))) {
+        contagens.set(p.id, (contagens.get(p.id) || 0) + Number(p.count));
+      }
+    }
+  }
+  const chips = PLATFORM_FILTERS.map((entry) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "platform-chip";
+    btn.dataset.platform = entry.id;
+    const ativo = entry.id === "all" ? atuais.length === 0 : atuais.includes(entry.id);
+    btn.setAttribute("aria-pressed", String(ativo));
+    btn.title = entry.shortcut
+      ? `Filtrar por ${entry.label} (atalho ${entry.shortcut} · Ctrl+clique para combinar)`
+      : "Buscar em todas as plataformas";
+    const lbl = document.createElement("span");
+    lbl.textContent = entry.label;
+    btn.append(lbl);
+    if (entry.shortcut && atuais.length === 0 && !providers) {
+      const sc = document.createElement("span");
+      sc.className = "platform-chip-shortcut";
+      sc.textContent = entry.shortcut;
+      btn.append(sc);
+    }
+    const qtd = contagens.get(entry.id);
+    if (qtd > 0) {
+      const badge = document.createElement("span");
+      badge.className = "platform-chip-count";
+      badge.textContent = String(qtd);
+      btn.append(badge);
+    }
+    btn.addEventListener("click", (ev) => {
+      const multi = Boolean(ev.ctrlKey || ev.metaKey || ev.shiftKey || multiPlataformaAtivo);
+      const proximas = alternarFonteNaBarra(activeState.sources ?? [], entry.id, { multi });
+      activeState = { ...activeState, sources: proximas };
+      const qAtual = (input?.value || activeState.query || "").trim();
+      navigateSearch(qAtual, activeState.category || "all", proximas);
+    });
+    return btn;
+  });
+
+  const btnCombinar = document.createElement("button");
+  btnCombinar.type = "button";
+  btnCombinar.className = "platform-chip platform-chip--combine";
+  btnCombinar.setAttribute("aria-pressed", String(multiPlataformaAtivo));
+  btnCombinar.title = "Combinar múltiplas plataformas sem precisar segurar Ctrl";
+  btnCombinar.textContent = multiPlataformaAtivo ? "Combinando fontes" : "+ Combinar";
+  btnCombinar.addEventListener("click", () => {
+    multiPlataformaAtivo = !multiPlataformaAtivo;
+    renderPlatformNav(activeState.sources ?? [], providers);
+  });
+  chips.push(btnCombinar);
+  platformNav.replaceChildren(...chips);
 }
 
 function renderCategories(query, selected, sections) {
@@ -5381,7 +5485,7 @@ function renderLoading() {
   resultsContent.replaceChildren(grid);
 }
 
-function buscarItensDaBibliotecaDoUsuario(query, category = "all") {
+function buscarItensDaBibliotecaDoUsuario(query, category = "all", { limit = 6 } = {}) {
   const consulta = String(query ?? "").trim();
   if (consulta.length < 2 || /^letra\s*:/i.test(consulta) || interpretarLinkDiretoNaBusca(consulta)) return [];
   const candidatos = [];
@@ -5408,6 +5512,7 @@ function buscarItensDaBibliotecaDoUsuario(query, category = "all") {
 
   if (category === "all" || category === "tracks") {
     const fontesFaixas = [
+      ...(Array.isArray(localLibraryTracksCache) ? localLibraryTracksCache : []),
       ...(Array.isArray(downloadedTracks) ? downloadedTracks : []),
       ...(typeof readFavorites === "function" ? readFavorites() : []),
       ...readPlaylists().flatMap((pl) => Array.isArray(pl?.faixas) ? pl.faixas : [])
@@ -5417,44 +5522,72 @@ function buscarItensDaBibliotecaDoUsuario(query, category = "all") {
       const chave = `${normalizeText(faixa.name)}|${normalizeText(faixa.creator)}`;
       if (vistos.has(chave)) continue;
       vistos.add(chave);
+      const ehLocalPc = String(faixa.source || "") === "local-pc" || String(faixa.streamUrl || "").startsWith("/api/local-library/");
       const item = {
         ...faixa,
         type: "tracks",
-        sourceLabel: faixa.sourceLabel && !String(faixa.sourceLabel).includes("Na biblioteca")
-          ? `${faixa.sourceLabel} · Na biblioteca`
-          : (faixa.sourceLabel || "Na sua biblioteca")
+        source: ehLocalPc ? "local-pc" : (faixa.source || "biblioteca-usuario"),
+        sourceLabel: ehLocalPc
+          ? "Local · Pasta do PC"
+          : (faixa.sourceLabel && !String(faixa.sourceLabel).includes("Na biblioteca")
+            ? `${faixa.sourceLabel} · Na biblioteca`
+            : (faixa.sourceLabel || "Na sua biblioteca"))
       };
       const pts = scoreItem(consulta, item);
-      if (pts >= 105) candidatos.push({ item, pts });
+      if (pts >= 80) candidatos.push({ item, pts: ehLocalPc ? pts + 10 : pts });
     }
   }
 
   candidatos.sort((a, b) => b.pts - a.pts);
-  return candidatos.slice(0, 6).map((c) => c.item);
+  return candidatos.slice(0, limit).map((c) => c.item);
 }
 
-async function getCombinedResult(query, category, offset, signal) {
+async function getCombinedResult(query, category, offset, signal, sources = activeState.sources ?? []) {
+  const fontes = normalizarFontesBusca(sources);
+  const somenteLocal = fontes.length === 1 && fontes[0] === "local";
+  const incluirLocal = fontes.length === 0 || fontes.includes("local");
   const local = await localService.search(query, {
     category, offset: category === "tracks" ? 0 : offset, limit: PAGE_SIZE
   }, signal);
-  const userItems = offset === 0 ? buscarItensDaBibliotecaDoUsuario(query, category) : [];
+  const userItems = (offset === 0 && incluirLocal)
+    ? buscarItensDaBibliotecaDoUsuario(query, category, { limit: somenteLocal ? 50 : 6 })
+    : [];
+  if (somenteLocal) {
+    const mergedLocal = mergeSearchResults(local, null, { category, offset, limit: 50, userItems });
+    sourceStatus.textContent = mergedLocal.allItems.length
+      ? `${mergedLocal.allItems.length} resultados na sua biblioteca local e pastas do PC (0 ms).`
+      : `Nenhum arquivo local encontrado para "${query}".`;
+    return { ...mergedLocal, remoteProviders: [{ id: "local", label: "Local", ok: true, count: mergedLocal.allItems.length }] };
+  }
   const remoteCategories = new Set(["all", "tracks", "artists", "albums", "playlists", "stations", "videos"]);
   if (!remoteCategories.has(category)) {
     return userItems.length ? mergeSearchResults(local, null, { category, offset, limit: PAGE_SIZE, userItems }) : local;
   }
   try {
-    const usarExpandida = buscaExpandidaLigada() || category === "videos";
-    const remote = await remoteService.search(query, { offset, limit: PAGE_SIZE, category, expandida: usarExpandida }, signal);
+    const fontesRemotas = fontes.filter((f) => f !== "local");
+    const usarExpandida = buscaExpandidaLigada() || category === "videos" || fontesRemotas.includes("youtube-video");
+    const remote = await remoteService.search(query, {
+      offset, limit: PAGE_SIZE, category, expandida: usarExpandida, sources: fontesRemotas
+    }, signal);
     const available = (remote.providers ?? []).filter((provider) => provider.ok).map((provider) => provider.label);
-    const unavailable = (remote.providers ?? []).filter((provider) => !provider.ok).map((provider) => provider.label);
-    sourceStatus.textContent = remote.discoveryScope === 'suggestions'
+    const unavailable = (remote.providers ?? []).filter((provider) => !provider.ok);
+    const filtroTag = fontesRemotas.length
+      ? `Filtro: ${fontesRemotas.map(rotuloPlataformaBusca).join(" + ")} · `
+      : "";
+    const erroUnico = unavailable.length === 1 && !available.length && unavailable[0]?.error
+      ? unavailable[0].error
+      : "";
+    sourceStatus.textContent = erroUnico
+      ? erroUnico
+      : remote.discoveryScope === 'suggestions'
       ? "Sugestões pelo trecho no YouTube Music. Confira a música; a letra ainda não foi confirmada."
       : ['session', 'global'].includes(remote.discoveryScope)
       ? `Músicas encontradas pela letra · ${available.join(", ")}.`
       : available.length
-      ? `${remote.items.length} resultados em ${available.join(", ")}${unavailable.length ? ` · ${unavailable.join(", ")} indisponível` : ""}.`
-      : "Catálogos públicos consultados.";
-    return mergeSearchResults(local, remote, { category, offset, limit: PAGE_SIZE, userItems });
+      ? `${filtroTag}${remote.items.length} resultados em ${available.join(", ")}${unavailable.length ? ` · ${unavailable.map((p) => p.label).join(", ")} indisponível` : ""}.`
+      : `${filtroTag}Catálogos públicos consultados.`;
+    const merged = mergeSearchResults(local, remote, { category, offset, limit: PAGE_SIZE, userItems });
+    return { ...merged, remoteProviders: remote.providers ?? [] };
   } catch (error) {
     if (error.name === "AbortError") throw error;
     if (/^letra\s*:/i.test(query)) throw error;
@@ -8074,6 +8207,7 @@ async function renderSearch(route) {
   //     actualiza-se como sempre fez
   if (document.activeElement !== input) input.value = route.query;
   sincronizarBotaoLimparBusca();
+  renderPlatformNav(route.sources ?? []);
   renderRecent();
   renderCatalogLinks(route.query);
   activeController?.abort();
@@ -8161,8 +8295,9 @@ async function renderSearch(route) {
     ? "Buscando no catálogo público e nos vídeos do YouTube…"
     : "Buscando no catálogo público e comparando grafias…";
   try {
-    const result = await getCombinedResult(route.query, route.category, 0, meuController.signal);
+    const result = await getCombinedResult(route.query, route.category, 0, meuController.signal, route.sources ?? []);
     if (meuController.signal.aborted || activeController !== meuController) return;
+    renderPlatformNav(route.sources ?? [], result.remoteProviders ?? null);
     renderCategories(route.query, route.category, result.sections);
     renderFrequency(result.sections);
     if (!result.total || !result.topResult) renderEmpty(route.query, route.category);
@@ -11586,6 +11721,9 @@ aplicarFaixaDoMini();
 
 async function toggleMiniPlayer(force) {
   miniPlayerEnabled = typeof force === "boolean" ? force : !miniPlayerEnabled;
+  if (miniPlayerEnabled && vitrine?.estaAberta?.()) {
+    alternarAVitrine();
+  }
   // **GUARDAR ANTES DE APLICAR.** Se o `setMiniPlayer` do Electron falhar (por
   // exemplo, numa versao sem essa ponte), **o estado do RENDERER ja esta
   // decidido** — e e ele que aplica o CSS. *Guardar depois de um `await` que
@@ -12640,6 +12778,26 @@ async function alternarTelaCheiaReal() {
 
 byId("vtr-fullscreen-toggle")?.addEventListener("click", () => {
   void alternarTelaCheiaReal();
+});
+byId("vtr-miniplayer-toggle")?.addEventListener("click", async () => {
+  try {
+    if (document.body.dataset.telaCheia === "true") {
+      const ponte = globalThis.roquetifyDesktop;
+      if (ponte?.janelaAcao) {
+        const resp = await ponte.janelaAcao("tela-cheia", false);
+        atualizarUiTelaCheia(Boolean(resp?.telaCheia));
+      } else if (document.fullscreenElement || document.webkitFullscreenElement) {
+        await (document.exitFullscreen?.() ?? document.webkitExitFullscreen?.());
+        atualizarUiTelaCheia(false);
+      }
+    }
+  } catch { /* segue */ }
+  if (vitrine?.estaAberta?.()) {
+    alternarAVitrine();
+  } else if (vitrineEl && !vitrineEl.hidden) {
+    vitrineEl.hidden = true;
+  }
+  await toggleMiniPlayer(true);
 });
 document.addEventListener("fullscreenchange", () => {
   if (!globalThis.roquetifyDesktop?.janelaAcao) {
@@ -16921,6 +17079,7 @@ async function carregarBibliotecaLocalPC() {
     painel.hidden = false;
     const pastas = Array.isArray(data.folders) ? data.folders : [];
     const faixas = Array.isArray(data.tracks) ? data.tracks : [];
+    localLibraryTracksCache = faixas;
 
     if (summaryEl) {
       if (!pastas.length) {

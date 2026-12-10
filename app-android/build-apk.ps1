@@ -13,7 +13,7 @@ $BT = Join-Path $S "build-tools\36.1.0"
 $ADB = Join-Path $S "platform-tools\adb.exe"
 $JAR = Join-Path $S "platforms\android-36\android.jar"
 
-$VERSAO = "5.1.0"
+$VERSAO = "5.2.0"
 $SUFIXO = if ($Abi -eq "arm64-v8a") { "arm64" } else { $Abi }
 $APK = Join-Path $A "build\Roquetify-Normal-$VERSAO-$SUFIXO.apk"
 $KS = Join-Path $A "build\roquetify-android.jks"

@@ -218,7 +218,8 @@ export function mapMusicBrainzRecording(recording, { youtubeConfigured = false }
   if (!id || !name || !creator) return null;
   const release = recording.releases?.[0];
   const releaseId = String(release?.id ?? "").trim();
-  const isrc = String(recording.isrcs?.[0] ?? "").trim();
+  const rawIsrc = recording.isrcs?.[0];
+  const isrc = String(typeof rawIsrc === "string" ? rawIsrc : (rawIsrc?.id ?? "")).trim();
   return {
     id: `musicbrainz:${id}`,
     remoteId: id,
@@ -991,7 +992,8 @@ export function mapItunesTrack(result) {
 export function mapSpotifyTrack(track) {
   const id = String(track?.id ?? "").trim();
   const name = String(track?.name ?? "").trim();
-  const creator = (track?.artists ?? []).map((artist) => String(artist?.name ?? "").trim()).filter(Boolean).join(", ");
+  const artistNames = (track?.artists ?? []).map((artist) => String(artist?.name ?? "").trim()).filter(Boolean);
+  const creator = artistNames.join(", ");
   if (!/^[a-zA-Z0-9]{16,32}$/.test(id) || !name || !creator) return null;
   const preview = /^https:\/\//i.test(String(track?.preview_url ?? "")) ? track.preview_url : "";
   const isrc = String(track?.external_ids?.isrc ?? "").trim();
@@ -1003,6 +1005,7 @@ export function mapSpotifyTrack(track) {
     type: "tracks",
     name,
     creator,
+    ...(artistNames.length ? { artistNames } : {}),
     tags: [track.album?.name, track.album?.release_date, isrc].filter(Boolean),
     tone: "#1ed760",
     artworkUrl: artwork,

@@ -107,6 +107,12 @@ function maiorArte(track) {
 
 export function mapSoundCloudTrack(track) {
   if (!track?.id || !track?.title) return null;
+  const policy = String(track.policy ?? "").toUpperCase();
+  const durMs = Number(track.duration) || 0;
+  const fullDurMs = Number(track.full_duration) || 0;
+  if (policy === "SNIP" || policy === "BLOCK") return null;
+  if (fullDurMs > 45_000 && durMs > 0 && durMs <= 35_000 && fullDurMs - durMs > 15_000) return null;
+  const isrc = String(track.publisher_metadata?.isrc ?? "").trim();
   return {
     id: `soundcloud:${track.id}`,
     remoteId: String(track.id),
@@ -119,11 +125,12 @@ export function mapSoundCloudTrack(track) {
     streamUrl: `soundcloud:${track.id}`,
     playbackType: "audio",
     externalUrl: String(track.permalink_url ?? `https://soundcloud.com/tracks/${track.id}`),
-    durationSeconds: Math.max(0, Math.round((Number(track.duration) || 0) / 1000)),
+    durationSeconds: Math.max(0, Math.round(durMs / 1000)),
     source: "soundcloud",
     sourceLabel: "SoundCloud",
     genre: track.genre ?? "",
-    tags: [track.genre, track.tag_list].filter(Boolean)
+    tags: [track.genre, track.tag_list].filter(Boolean),
+    ...(isrc ? { isrc } : {})
   };
 }
 
@@ -243,8 +250,13 @@ export async function resolveSoundCloudSegments(trackId, signal) {
   }
   if (!hls?.url) return null;
 
+  const hlsRel = hls.url.replace(API, "");
+  const trackAuth = String(track?.track_authorization ?? "").trim();
+  const hlsPath = trackAuth && !hlsRel.includes("track_authorization=")
+    ? `${hlsRel}${hlsRel.includes("?") ? "&" : "?"}track_authorization=${encodeURIComponent(trackAuth)}`
+    : hlsRel;
   const playlist = await chamarApi(
-    hls.url.replace(API, ""),
+    hlsPath,
     signal
   );
   if (!playlist?.url) return null;

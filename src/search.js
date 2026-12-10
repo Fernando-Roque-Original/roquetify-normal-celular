@@ -1,3 +1,5 @@
+import { serializarFontesBusca } from "./search-sources.mjs?v=1";
+
 export const CATEGORY_LABELS = {
   all: "Tudo",
   tracks: "Músicas",
@@ -181,17 +183,15 @@ export class RemoteMusicService {
     return { accept: "application/json", ...(key ? { "x-roquetify-youtube-key": key } : {}) };
   }
   clear() { this.cache.entries.clear(); }
-  async search(query, { offset = 0, limit = 16, category = "all", expandida = false } = {}, signal) {
+  async search(query, { offset = 0, limit = 16, category = "all", expandida = false, sources = "" } = {}, signal) {
     signal?.throwIfAborted();
-    // *`expandida` ENTRA na chave de cache* — *sem isso, ligar o botao devolvia
-    // a resposta guardada da busca normal, e o botao parecia nao fazer nada.*
-    const key = JSON.stringify(["v2", String(query).trim().toLocaleLowerCase('pt-BR'), category, offset, limit, Boolean(this.youtubeKey()), Boolean(expandida)]);
+    const sourcesKey = serializarFontesBusca(sources);
+    const key = JSON.stringify(["v3", String(query).trim().toLocaleLowerCase('pt-BR'), category, offset, limit, Boolean(this.youtubeKey()), Boolean(expandida), sourcesKey]);
     const cached = this.cache.get(key);
     if (cached) return cached;
     const params = new URLSearchParams({ q: query, category, offset: String(offset), limit: String(limit) });
-    // *O server so' usa `expandida` quando ela vem a "1" — *o nome e' explicito
-    // de proposito: um leitor tem de saber o que muda sem abrir o servidor.*
     if (expandida) params.set("expandida", "1");
+    if (sourcesKey) params.set("sources", sourcesKey);
     const response = await fetch(`/api/music-search?${params}`, { signal, headers: this.headers() });
     signal?.throwIfAborted();
     if (!response.ok) {
@@ -208,6 +208,7 @@ export class RemoteMusicService {
       title: item.name,
       artist: item.creator,
       isrc: item.isrc ?? "",
+      remoteId: String(item.remoteId ?? ""),
       catalogSource: item.catalogSource ?? item.metadataSource ?? item.source ?? "",
       durationSeconds: String(item.catalogDurationSeconds ?? item.durationSeconds ?? 0)
     });

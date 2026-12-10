@@ -874,69 +874,142 @@ final class ServidorLocal {
         }
 
         if (caminho.equals("/api/providers")) {
+            String spTokProv = spObterTokenValido(cab.get("cookie"));
+            boolean spOk = spTokProv != null && !spTokProv.isEmpty();
             json(saida, "{\"providers\":["
-                    + "{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"configured\":true,\"audio\":true},"
-                    + "{\"id\":\"deezer\",\"label\":\"Deezer\",\"configured\":true,\"audio\":false},"
-                    + "{\"id\":\"itunes\",\"label\":\"iTunes\",\"configured\":true,\"audio\":false},"
-                    + "{\"id\":\"audius\",\"label\":\"Audius\",\"configured\":true,\"audio\":true},"
-                    + "{\"id\":\"internet-archive\",\"label\":\"Internet Archive\",\"configured\":true,\"audio\":true},"
-                    + "{\"id\":\"radio-browser\",\"label\":\"Radio Browser\",\"configured\":true,\"audio\":true}"
+                    + "{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"configured\":true,\"audio\":true,\"audioScope\":\"full\"},"
+                    + "{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"configured\":true,\"audio\":true,\"audioScope\":\"full\"},"
+                    + "{\"id\":\"spotify\",\"label\":\"Spotify\",\"configured\":" + spOk + ",\"audio\":false,\"audioScope\":\"preview\"},"
+                    + "{\"id\":\"deezer\",\"label\":\"Deezer\",\"configured\":true,\"audio\":false,\"audioScope\":\"preview\"},"
+                    + "{\"id\":\"audius\",\"label\":\"Audius\",\"configured\":true,\"audio\":true,\"audioScope\":\"full\"},"
+                    + "{\"id\":\"hearthis\",\"label\":\"Hearthis.at\",\"configured\":true,\"audio\":true,\"audioScope\":\"full\"},"
+                    + "{\"id\":\"itunes\",\"label\":\"iTunes\",\"configured\":true,\"audio\":false,\"audioScope\":\"preview\"},"
+                    + "{\"id\":\"internet-archive\",\"label\":\"Internet Archive\",\"configured\":true,\"audio\":true,\"audioScope\":\"full\"},"
+                    + "{\"id\":\"radio-browser\",\"label\":\"Radio Browser\",\"configured\":true,\"audio\":true,\"audioScope\":\"live\"}"
                     + "]}");
             return;
         }
 
-        // A busca: o YouTube Music responde a um pedido nativo, e nao ao browser.
+        // Busca multi-plataforma com filtro ?sources= e paridade com o PC.
         if (caminho.equals("/api/music-search")) {
             String texto = param(query, "q");
             if (texto.isEmpty()) { json(saida, "{\"items\":[],\"nextOffset\":null,\"providers\":[]}"); return; }
             String categoria = param(query, "category");
             if (categoria.isEmpty()) categoria = "all";
             boolean expandida = "1".equals(param(query, "expandida"));
+            String sourcesRaw = param(query, "sources");
+            java.util.Set<String> fontesSel = parseFontesBuscaAndroid(sourcesRaw);
+            String tokenSpBusca = spObterTokenValido(cab.get("cookie"));
+            boolean spConectado = tokenSpBusca != null && !tokenSpBusca.isEmpty();
+
             try {
-                if ("videos".equals(categoria)) {
+                if ("videos".equals(categoria) || (fontesSel.size() == 1 && fontesSel.contains("youtube-video"))) {
                     String videos = buscarYoutubeVideos(texto);
                     json(saida, "{\"items\":" + videos + ",\"nextOffset\":null,"
                             + "\"provider\":\"V\u00eddeos do YouTube\","
                             + "\"providers\":[{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"ok\":true}]}");
                     return;
                 }
-                final String[] videosHolder = new String[] { "[]" };
-                final boolean[] videosOk = new boolean[] { false };
-                Thread threadVideos = null;
-                if (expandida && "all".equals(categoria)) {
-                    final String consultaFinal = texto;
-                    threadVideos = new Thread(() -> {
+                if (fontesSel.size() == 1 && fontesSel.contains("spotify") && !spConectado) {
+                    json(saida, "{\"items\":[],\"nextOffset\":null,\"provider\":\"Spotify\","
+                            + "\"providers\":[{\"id\":\"spotify\",\"label\":\"Spotify\",\"ok\":false,"
+                            + "\"error\":\"Conecte sua conta Spotify em Importar para buscar no cat\u00e1logo Spotify.\"}]}");
+                    return;
+                }
+
+                boolean querTodos = fontesSel.isEmpty();
+                boolean querYtm = querTodos || fontesSel.contains("youtube-music");
+                boolean querYtv = (expandida && "all".equals(categoria) && querTodos) || fontesSel.contains("youtube-video");
+                boolean querDeezer = querTodos || fontesSel.contains("deezer");
+                boolean querAudius = querTodos || fontesSel.contains("audius");
+                boolean querHearthis = querTodos || fontesSel.contains("hearthis");
+                boolean querItunes = fontesSel.contains("itunes");
+                boolean querSpotify = (querTodos || fontesSel.contains("spotify")) && spConectado;
+
+                final String consultaFinal = texto;
+                final String tokenSpFinal = tokenSpBusca;
+                final java.util.List<String[]> tarefasMeta = new java.util.ArrayList<>();
+                final java.util.List<String[]> resultados = new java.util.ArrayList<>();
+                final java.util.List<Thread> threads = new java.util.ArrayList<>();
+
+                if (querYtm) tarefasMeta.add(new String[] { "youtube-music", "YouTube Music" });
+                if (querSpotify) tarefasMeta.add(new String[] { "spotify", "Spotify" });
+                if (querDeezer) tarefasMeta.add(new String[] { "deezer", "Deezer" });
+                if (querAudius) tarefasMeta.add(new String[] { "audius", "Audius" });
+                if (querHearthis) tarefasMeta.add(new String[] { "hearthis", "Hearthis.at" });
+                if (querItunes) tarefasMeta.add(new String[] { "itunes", "iTunes" });
+                if (querYtv) tarefasMeta.add(new String[] { "youtube-video", "V\u00eddeos do YouTube" });
+                if (tarefasMeta.isEmpty()) tarefasMeta.add(new String[] { "youtube-music", "YouTube Music" });
+
+                for (String[] meta : tarefasMeta) {
+                    final String pid = meta[0];
+                    final String plabel = meta[1];
+                    final String[] holder = new String[] { pid, plabel, "[]", "0" };
+                    resultados.add(holder);
+                    Thread t = new Thread(() -> {
                         try {
-                            String v = buscarYoutubeVideos(consultaFinal);
-                            if (v != null && v.startsWith("[")) {
-                                videosHolder[0] = v;
-                                videosOk[0] = true;
+                            String arr = "[]";
+                            if ("youtube-music".equals(pid)) {
+                                arr = buscarYoutubeMusic(consultaFinal);
+                                preencherDuracoes(arr, 6);
+                                arr = aplicarDuracoes(arr);
+                            } else if ("youtube-video".equals(pid)) {
+                                arr = buscarYoutubeVideos(consultaFinal);
+                            } else if ("deezer".equals(pid)) {
+                                arr = buscarDeezer(consultaFinal, querTodos ? 8 : 16);
+                            } else if ("audius".equals(pid)) {
+                                arr = buscarAudiusJava(consultaFinal, querTodos ? 6 : 16);
+                            } else if ("hearthis".equals(pid)) {
+                                arr = buscarHearthisJava(consultaFinal, querTodos ? 6 : 16);
+                            } else if ("itunes".equals(pid)) {
+                                arr = buscarItunesJava(consultaFinal, 12);
+                            } else if ("spotify".equals(pid)) {
+                                arr = buscarSpotifyJava(consultaFinal, tokenSpFinal, 10);
+                            }
+                            if (arr != null && arr.startsWith("[")) {
+                                holder[2] = arr;
+                                holder[3] = "1";
                             }
                         } catch (Exception ex) {
-                            android.util.Log.w(TAG, "busca expandida falhou: " + ex);
+                            android.util.Log.w(TAG, "busca " + pid + " falhou: " + ex);
                         }
-                    }, "roq-yt-videos");
-                    threadVideos.start();
+                    }, "roq-search-" + pid);
+                    threads.add(t);
+                    t.start();
                 }
 
-                String itens = buscarYoutubeMusic(texto);
-                preencherDuracoes(itens, 8);
-                itens = aplicarDuracoes(itens);
+                long prazo = System.currentTimeMillis() + (fontesSel.size() == 1 ? 9000L : 6500L);
+                for (Thread t : threads) {
+                    long falta = Math.max(50L, prazo - System.currentTimeMillis());
+                    try { t.join(falta); } catch (InterruptedException ignored) { }
+                }
 
-                if (threadVideos != null) {
-                    try { threadVideos.join(12000); } catch (InterruptedException ignored) { }
-                    if (videosOk[0]) {
-                        itens = juntarArraysJson(itens, videosHolder[0]);
+                String itens = "[]";
+                StringBuilder provsJson = new StringBuilder("[");
+                StringBuilder rotuloSb = new StringBuilder();
+                int okCount = 0;
+                for (int i = 0; i < resultados.size(); i++) {
+                    String[] h = resultados.get(i);
+                    boolean ok = "1".equals(h[3]);
+                    if (ok) {
+                        itens = juntarArraysJson(itens, h[2]);
+                        okCount++;
+                        if (rotuloSb.length() > 0) rotuloSb.append(" + ");
+                        rotuloSb.append(h[1]);
                     }
+                    if (i > 0) provsJson.append(',');
+                    provsJson.append("{\"id\":\"").append(escaparJson(h[0]))
+                            .append("\",\"label\":\"").append(escaparJson(h[1]))
+                            .append("\",\"ok\":").append(ok).append('}');
                 }
-                String provedores = videosOk[0]
-                        ? "[{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"ok\":true},"
-                          + "{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"ok\":true}]"
-                        : "[{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"ok\":true}]";
-                String rotulo = videosOk[0] ? "YouTube Music + V\u00eddeos do YouTube" : "YouTube Music (local)";
+                provsJson.append(']');
+                if (okCount == 0) {
+                    jsonErro(saida, 502, "Cat\u00e1logos indispon\u00edveis no momento.");
+                    return;
+                }
                 json(saida, "{\"items\":" + itens + ",\"nextOffset\":null,"
-                        + "\"provider\":\"" + rotulo + "\","
-                        + "\"providers\":" + provedores + "}");
+                        + "\"provider\":\"" + escaparJson(rotuloSb.toString()) + "\","
+                        + "\"providers\":" + provsJson.toString() + "}");
             } catch (Exception e) {
                 android.util.Log.w(TAG, "busca falhou: " + e);
                 jsonErro(saida, 502, "busca falhou: " + e.getMessage());
@@ -1573,6 +1646,11 @@ final class ServidorLocal {
 
         if (caminho.startsWith("/api/music-radio/")) {
             tratarRadio(caminho, saida);
+            return;
+        }
+
+        if (caminho.equals("/api/hearthis-stream")) {
+            tratarHearthisStream(param(query, "id"), cab.get("range"), saida);
             return;
         }
 
@@ -3560,8 +3638,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.1.0";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-10T20:04:00Z";
+    private static final String APP_UPDATE_VERSION = "5.2.0";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-10T23:58:14Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -6408,6 +6486,7 @@ final class ServidorLocal {
     private String buscarYoutubeMusic(String texto) throws IOException {
         String corpo = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\","
                 + "\"clientVersion\":\"1.20250219.01.00\",\"hl\":\"pt\",\"gl\":\"BR\"}},"
+                + "\"params\":\"EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D\","
                 + "\"query\":\"" + texto.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
 
         URL url = new URL("https://music.youtube.com/youtubei/v1/search?key=" + CHAVE_YOUTUBE + "&prettyPrint=false&alt=json");
@@ -7116,6 +7195,292 @@ final class ServidorLocal {
         }
         String s = sb.toString();
         return s.startsWith("https://") ? s : null;
+    }
+
+    // =========================================================================
+    // ONDA 18 — FILTRO DE PLATAFORMAS, HEARTHIS, AUDIUS, ITUNES E SPOTIFY PKCE
+    // =========================================================================
+    private static final java.util.Map<String, String> hearthisStreamCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static java.util.Set<String> parseFontesBuscaAndroid(String raw) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String part : raw.split("[,\\s]+")) {
+            String k = part.trim().toLowerCase(Locale.ROOT).replaceAll("^@+", "");
+            if (k.isEmpty()) continue;
+            if ("all".equals(k) || "todas".equals(k) || "tudo".equals(k)) {
+                out.clear();
+                return out;
+            }
+            if ("yt".equals(k) || "ytm".equals(k) || "youtube-music".equals(k)) out.add("youtube-music");
+            else if ("ytv".equals(k) || "video".equals(k) || "videos".equals(k) || "youtube-video".equals(k)) out.add("youtube-video");
+            else if ("sp".equals(k) || "spotify".equals(k)) out.add("spotify");
+            else if ("dz".equals(k) || "deezer".equals(k)) out.add("deezer");
+            else if ("au".equals(k) || "audius".equals(k)) out.add("audius");
+            else if ("ht".equals(k) || "hearthis".equals(k) || "hearthis.at".equals(k)) out.add("hearthis");
+            else if ("it".equals(k) || "itunes".equals(k) || "apple".equals(k)) out.add("itunes");
+            else if ("ia".equals(k) || "archive".equals(k) || "internet-archive".equals(k)) out.add("internet-archive");
+            else if ("radio".equals(k) || "rd".equals(k) || "radio-browser".equals(k)) out.add("radio-browser");
+            else if ("sc".equals(k) || "soundcloud".equals(k)) out.add("soundcloud");
+            else if ("bc".equals(k) || "bandcamp".equals(k)) out.add("bandcamp");
+        }
+        return out;
+    }
+
+    private static boolean ehUrlHearthisSegura(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return false;
+        try {
+            java.net.URI u = new java.net.URI(raw.trim());
+            if (!"https".equalsIgnoreCase(u.getScheme()) || u.getUserInfo() != null) return false;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            return host.matches("^(?:[a-z0-9-]+\\.)*hearthis\\.(?:at|cn)$");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String httpGetJsonCurto(String urlStr, String authBearer, int timeoutMs) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setRequestMethod("GET");
+        c.setConnectTimeout(timeoutMs);
+        c.setReadTimeout(timeoutMs);
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.0");
+        c.setRequestProperty("Accept", "application/json");
+        if (authBearer != null && !authBearer.isEmpty()) {
+            c.setRequestProperty("Authorization", "Bearer " + authBearer);
+        }
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("HTTP " + code);
+            try (InputStream in = c.getInputStream()) {
+                return new String(lerTudo(in), StandardCharsets.UTF_8);
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private String buscarAudiusJava(String consulta, int limite) throws IOException {
+        String host = obterHostAudius();
+        String corpo = httpGetJsonCurto(host + "/v1/tracks/search?query=" + urlEnc(consulta) + "&limit=" + limite + "&app_name=Roquetify", null, 5000);
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            org.json.JSONArray data = new org.json.JSONObject(corpo).optJSONArray("data");
+            if (data != null) {
+                for (int i = 0; i < data.length() && out.length() < limite; i++) {
+                    org.json.JSONObject t = data.optJSONObject(i);
+                    if (t == null) continue;
+                    String id = t.optString("id", "").trim();
+                    String title = t.optString("title", "").trim();
+                    if (id.isEmpty() || title.isEmpty()) continue;
+                    org.json.JSONObject user = t.optJSONObject("user");
+                    String artist = user != null ? user.optString("name", "Audius").trim() : "Audius";
+                    org.json.JSONObject art = t.optJSONObject("artwork");
+                    String capa = art != null ? art.optString("480x480", art.optString("150x150", "")) : "";
+                    int dur = t.optInt("duration", 0);
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("id", "audius:" + id);
+                    item.put("remoteId", id);
+                    item.put("type", "tracks");
+                    item.put("name", title);
+                    item.put("creator", artist.isEmpty() ? "Audius" : artist);
+                    item.put("artworkUrl", capa);
+                    item.put("streamUrl", "/api/music-stream/" + urlEncPath(id));
+                    item.put("playbackType", "audio");
+                    item.put("playbackScope", "full");
+                    item.put("seekable", true);
+                    item.put("durationSeconds", Math.max(0, dur));
+                    item.put("source", "audius");
+                    item.put("sourceLabel", "Audius");
+                    item.put("tone", "#cc0fe0");
+                    out.put(item);
+                }
+            }
+        } catch (Throwable ignored) { }
+        return out.toString();
+    }
+
+    private String buscarHearthisJava(String consulta, int limite) throws IOException {
+        String corpo = httpGetJsonCurto("https://api-v2.hearthis.at/search?t=" + urlEnc(consulta) + "&page=1&count=" + Math.min(20, Math.max(1, limite)), null, 5000);
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(corpo);
+            for (int i = 0; i < arr.length() && out.length() < limite; i++) {
+                org.json.JSONObject t = arr.optJSONObject(i);
+                if (t == null) continue;
+                String id = t.optString("id", "").replaceAll("[^0-9]", "");
+                String title = t.optString("title", "").trim();
+                String sUrl = t.optString("stream_url", "").trim();
+                if (id.isEmpty() || title.isEmpty() || !ehUrlHearthisSegura(sUrl)) continue;
+                if ("1".equals(t.optString("private", "0"))) continue;
+                int dur = 0;
+                try { dur = Integer.parseInt(t.optString("duration", "0").trim()); } catch (Throwable ignored) { }
+                if ("1".equals(t.optString("preview", "0")) && dur > 0 && dur <= 45) continue;
+                org.json.JSONObject user = t.optJSONObject("user");
+                String artist = user != null ? user.optString("username", "Hearthis").trim() : "Hearthis";
+                String capa = t.optString("artwork_url_retina", t.optString("artwork_url", t.optString("thumb", "")));
+                hearthisStreamCache.put(id, sUrl);
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("id", "hearthis:" + id);
+                item.put("remoteId", id);
+                item.put("type", "tracks");
+                item.put("name", title);
+                item.put("creator", artist.isEmpty() ? "Hearthis" : artist);
+                item.put("artworkUrl", capa);
+                item.put("streamUrl", "/api/hearthis-stream?id=" + urlEnc(id));
+                item.put("playbackType", "audio");
+                item.put("playbackScope", "full");
+                item.put("seekable", true);
+                item.put("durationSeconds", Math.max(0, dur));
+                item.put("source", "hearthis");
+                item.put("sourceLabel", "Hearthis.at");
+                item.put("tone", "#f05a28");
+                out.put(item);
+            }
+        } catch (Throwable ignored) { }
+        return out.toString();
+    }
+
+    private void tratarHearthisStream(String rawId, String rangeHeader, OutputStream saida) throws IOException {
+        String id = rawId == null ? "" : rawId.replaceAll("[^0-9]", "");
+        if (id.isEmpty()) { jsonErro(saida, 400, "Faixa Hearthis invalida."); return; }
+        String sUrl = hearthisStreamCache.get(id);
+        if (!ehUrlHearthisSegura(sUrl)) {
+            try {
+                String body = httpGetJsonCurto("https://api-v2.hearthis.at/" + id + "/", null, 5000);
+                sUrl = new org.json.JSONObject(body).optString("stream_url", "").trim();
+                if (ehUrlHearthisSegura(sUrl)) hearthisStreamCache.put(id, sUrl);
+            } catch (Throwable ignored) { sUrl = null; }
+        }
+        if (!ehUrlHearthisSegura(sUrl)) { jsonErro(saida, 502, "Hearthis indisponivel."); return; }
+        HttpURLConnection c = (HttpURLConnection) new URL(sUrl).openConnection();
+        c.setRequestMethod("GET");
+        c.setInstanceFollowRedirects(true);
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(30000);
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.0");
+        if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
+            c.setRequestProperty("Range", rangeHeader.trim());
+        }
+        try {
+            int code = c.getResponseCode();
+            if (code != 200 && code != 206) { jsonErro(saida, 502, "Hearthis HTTP " + code); return; }
+            String ct = c.getContentType();
+            if (ct == null || ct.isEmpty()) ct = "audio/mpeg";
+            String cr = c.getHeaderField("Content-Range");
+            long cl = c.getContentLengthLong();
+            StringBuilder hdr = new StringBuilder();
+            hdr.append("HTTP/1.1 ").append(code == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
+            hdr.append("Content-Type: ").append(ct).append("\r\n");
+            hdr.append("Accept-Ranges: bytes\r\n");
+            if (cr != null && !cr.isEmpty()) hdr.append("Content-Range: ").append(cr).append("\r\n");
+            if (cl >= 0) hdr.append("Content-Length: ").append(cl).append("\r\n");
+            hdr.append("Connection: close\r\n\r\n");
+            saida.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+            try (InputStream in = c.getInputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) { saida.write(buf, 0, n); }
+            }
+            saida.flush();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private String buscarItunesJava(String consulta, int limite) throws IOException {
+        String corpo = httpGetJsonCurto("https://itunes.apple.com/search?term=" + urlEnc(consulta) + "&media=music&entity=song&limit=" + limite, null, 5000);
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            org.json.JSONArray res = new org.json.JSONObject(corpo).optJSONArray("results");
+            if (res != null) {
+                for (int i = 0; i < res.length() && out.length() < limite; i++) {
+                    org.json.JSONObject r = res.optJSONObject(i);
+                    if (r == null) continue;
+                    String id = String.valueOf(r.optLong("trackId", 0L));
+                    String title = r.optString("trackName", "").trim();
+                    String artist = r.optString("artistName", "").trim();
+                    if ("0".equals(id) || title.isEmpty() || artist.isEmpty()) continue;
+                    String art = r.optString("artworkUrl100", "").replace("100x100bb", "600x600bb");
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("id", "itunes:" + id);
+                    item.put("remoteId", id);
+                    item.put("type", "tracks");
+                    item.put("name", title);
+                    item.put("creator", artist);
+                    item.put("artworkUrl", art);
+                    item.put("streamUrl", "resolve:" + id);
+                    item.put("playbackType", "youtube-resolve");
+                    item.put("fullOnly", true);
+                    item.put("durationSeconds", Math.max(0, (int) Math.round(r.optLong("trackTimeMillis", 0L) / 1000.0)));
+                    item.put("source", "itunes");
+                    item.put("sourceLabel", "iTunes \u00b7 resolver ao tocar");
+                    item.put("tone", "#fa57c1");
+                    out.put(item);
+                }
+            }
+        } catch (Throwable ignored) { }
+        return out.toString();
+    }
+
+    private String buscarSpotifyJava(String consulta, String token, int limite) throws IOException {
+        String corpo = httpGetJsonCurto("https://api.spotify.com/v1/search?q=" + urlEnc(consulta)
+                + "&type=track&limit=" + Math.min(10, Math.max(1, limite)) + "&market=BR", token, 5000);
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            org.json.JSONObject tracks = new org.json.JSONObject(corpo).optJSONObject("tracks");
+            org.json.JSONArray arr = tracks != null ? tracks.optJSONArray("items") : null;
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject t = arr.optJSONObject(i);
+                    if (t == null) continue;
+                    String id = t.optString("id", "").trim();
+                    String title = t.optString("name", "").trim();
+                    org.json.JSONArray arts = t.optJSONArray("artists");
+                    StringBuilder artistSb = new StringBuilder();
+                    org.json.JSONArray artistNames = new org.json.JSONArray();
+                    if (arts != null) {
+                        for (int j = 0; j < arts.length(); j++) {
+                            org.json.JSONObject a = arts.optJSONObject(j);
+                            String nm = a != null ? a.optString("name", "").trim() : "";
+                            if (!nm.isEmpty()) {
+                                if (artistSb.length() > 0) artistSb.append(", ");
+                                artistSb.append(nm);
+                                artistNames.put(nm);
+                            }
+                        }
+                    }
+                    if (id.isEmpty() || title.isEmpty() || artistSb.length() == 0) continue;
+                    org.json.JSONObject ext = t.optJSONObject("external_ids");
+                    String isrc = ext != null ? ext.optString("isrc", "").trim() : "";
+                    String capa = "";
+                    org.json.JSONObject alb = t.optJSONObject("album");
+                    org.json.JSONArray imgs = alb != null ? alb.optJSONArray("images") : null;
+                    if (imgs != null && imgs.length() > 0) {
+                        capa = imgs.optJSONObject(0) != null ? imgs.optJSONObject(0).optString("url", "") : "";
+                    }
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("id", "spotify:" + id);
+                    item.put("remoteId", "spotify:track:" + id);
+                    item.put("type", "tracks");
+                    item.put("name", title);
+                    item.put("creator", artistSb.toString());
+                    if (artistNames.length() > 0) item.put("artistNames", artistNames);
+                    item.put("artworkUrl", capa);
+                    item.put("streamUrl", "resolve:" + (isrc.isEmpty() ? id : isrc));
+                    item.put("playbackType", "youtube-resolve");
+                    item.put("fullOnly", true);
+                    item.put("durationSeconds", Math.max(0, (int) Math.round(t.optLong("duration_ms", 0L) / 1000.0)));
+                    item.put("source", "spotify");
+                    item.put("sourceLabel", "Spotify \u00b7 resolver ao tocar");
+                    item.put("tone", "#1ed760");
+                    if (!isrc.isEmpty()) item.put("isrc", isrc);
+                    out.put(item);
+                }
+            }
+        } catch (Throwable ignored) { }
+        return out.toString();
     }
 
     // =========================================================================

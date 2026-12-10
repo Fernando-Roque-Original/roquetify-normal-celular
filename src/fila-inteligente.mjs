@@ -5,7 +5,7 @@
 const CARACTERES_INVISIVEIS_RE = /[\u200b\u2060-\u2064\ufeff]/g;
 
 const PRESERVAR_VERSAO_RE =
-  /\b(?:ao\s+vivo|live|acustic[oa]|acoustic|unplugged|remix|slowed|reverb|sped\s*up|speed\s*up|nightcore|instrumental|versao|version|karaoke|mashup|medley|cover|8d|bass\s*boost(?:ed)?)\b/i;
+  /\b(?:ao\s+vivo|live|acustic[oa]|acoustic|unplugged|remix|slowed|reverb|sped\s*up|speed\s*up|nightcore|instrumental|versao|version|karaoke|mashup|medley|cover|8d|bass\s*boost(?:ed)?|flip|bootleg|edit|vip|rework|dub|extended|club\s+mix|demo|session)\b/i;
 
 const RUIDO_SEGMENTO_RE = new RegExp(
   [
@@ -70,6 +70,7 @@ const SUFIXOS_CANAL_COLADOS = [
 ];
 
 const PESO_FONTE = Object.freeze({
+  "local-pc": 55,
   deezer: 50,
   spotify: 50,
   itunes: 48,
@@ -78,6 +79,7 @@ const PESO_FONTE = Object.freeze({
   "youtube-artista": 48,
   musicbrainz: 35,
   bandcamp: 25,
+  hearthis: 20,
   audius: 15,
   youtube: 10,
   "youtube-video": 10,
@@ -309,6 +311,7 @@ export function extrairArtistaETituloEmbutidos(titulo, artista = "", item = null
 
 function temCapaValida(item) {
   const url = String(item?.artworkUrl ?? item?.artwork ?? "").trim();
+  if (url.startsWith("/api/local-library/cover")) return true;
   if (!/^https?:\/\/\S+$/i.test(url)) return false;
   if (/\/d41d8cd98f00b204e9800998ecf8427e\b/i.test(url)) return false;
   if (/roquetify\.svg|default_avatar/i.test(url)) return false;
