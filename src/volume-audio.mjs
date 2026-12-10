@@ -36,13 +36,58 @@
  * SILENCIO. Um player do YouTube ausente (faixa que nao e do YT) nao pode
  * impedir o `<audio>` de receber o volume.
  */
-export function destinosDeVolume({ audio, getYoutubePlayer } = {}) {
+export function destinosDeVolume({
+  audio,
+  audioB,
+  getAudioB,
+  barramento,
+  onGanho,
+  getYoutubePlayer,
+} = {}) {
   const destinos = [];
 
-  if (audio && typeof audio === 'object') {
+  const resolverAudioB = () => {
+    if (audioB && typeof audioB === 'object') return audioB;
+    if (typeof getAudioB === 'function') {
+      try { return getAudioB(); } catch { return null; }
+    }
+    return null;
+  };
+
+  if (barramento && typeof barramento.aplicarVolumePerceptual === 'function') {
+    destinos.push((valor, ganho) => {
+      // Aplica o ganho perceptual real (curva 60 dB de volume.mjs) no GainNode mestre
+      // do barramento compartilhado, cobrindo ambos os decks A e B simultaneamente.
+      const ganhoEfetivo = Number.isFinite(ganho) ? ganho : valor;
+      barramento.aplicarVolumePerceptual(ganhoEfetivo);
+    });
+  }
+
+  if (typeof onGanho === 'function') {
+    destinos.push((valor, ganho) => {
+      const ganhoEfetivo = Number.isFinite(ganho) ? ganho : valor;
+      onGanho(ganhoEfetivo, valor);
+    });
+  }
+
+  if (
+    (audio && typeof audio === 'object') ||
+    (audioB && typeof audioB === 'object') ||
+    typeof getAudioB === 'function'
+  ) {
     destinos.push((valor) => {
-      // Escreve na escala 0..1 — a escala nativa do elemento.
-      audio.volume = valor;
+      // Quando o barramento Web Audio esta montado, o volume perceptual de 60 dB
+      // atua no masterVolumeGain; os elementos `<audio>` ficam em ganho unitario (1)
+      // para evitar atenuacao dupla. Enquanto o caminho nativo estiver ativo, ambos
+      // os decks (A e B) recebem o mesmo volume para o canal B nunca entrar a 100%.
+      const nivelElemento = barramento?.disponivel === true ? 1 : valor;
+      if (audio && typeof audio === 'object') {
+        try { audio.volume = nivelElemento; } catch { /* segue */ }
+      }
+      const elB = resolverAudioB();
+      if (elB && typeof elB === 'object' && elB !== audio) {
+        try { elB.volume = nivelElemento; } catch { /* segue */ }
+      }
     });
   }
 

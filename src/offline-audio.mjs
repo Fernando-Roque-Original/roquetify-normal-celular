@@ -1,5 +1,6 @@
 // Downloads explícitos. O cache do shell nunca deve remover este cache.
 export const OFFLINE_AUDIO_CACHE = 'roquetify-audio-v1';
+export const OFFLINE_LYRICS_CACHE = 'roquetify-lyrics-v1';
 const META = 'x-roquetify-track';
 const explicitVideo = (track) => Boolean(track?.videoId || /^ytmusic:[\w-]{11}$/.test(String(track?.streamUrl ?? '')));
 
@@ -45,7 +46,25 @@ export function createOfflineAudioStore({ caches = globalThis.caches, fetch = gl
     if (!caches) throw new Error('Downloads exigem contexto seguro (localhost ou HTTPS).');
     return caches.open(OFFLINE_AUDIO_CACHE);
   };
+  const openLyrics = async () => {
+    if (!caches) return null;
+    return caches.open(OFFLINE_LYRICS_CACHE);
+  };
   const urlFor = (key) => `${origin}/__roquetify_offline_audio__/${encodeURIComponent(key)}`;
+  const lyricsUrlFor = (key) => `${origin}/__roquetify_offline_lyrics__/${encodeURIComponent(key)}`;
+  function lyricsKeysFor(track) {
+    if (!track || typeof track !== 'object') return [];
+    const keys = [];
+    try {
+      const k = offlineAudioKey(track);
+      if (k) keys.push(k);
+    } catch { /* fallback por id */ }
+    if (track.id) {
+      const idKey = `id:${String(track.id)}`;
+      if (!keys.includes(idKey)) keys.push(idKey);
+    }
+    return keys;
+  }
   function metadata(response, url) {
     try {
       if (!response || response.status !== 200) return null;
@@ -86,7 +105,7 @@ export function createOfflineAudioStore({ caches = globalThis.caches, fetch = gl
     }
     return tracks;
   }
-  async function save(track) {
+  async function save(track, { preferM4a = false } = {}) {
     track = { ...track };
     if (track.isLive || ['preview', 'partial'].includes(track.playbackScope) || Number(track.previewSeconds) > 0 || Number(track.truncatedAt) > 0 || String(track.playbackType).startsWith('youtube') || track.playbackType === 'spotify-embed') {
       throw new Error('Download disponível apenas para faixa completa com áudio direto.');
@@ -94,7 +113,11 @@ export function createOfflineAudioStore({ caches = globalThis.caches, fetch = gl
     const key = offlineAudioKey(track);
     if (pending.has(key)) return pending.get(key);
     const operation = (async () => {
-      const response = await fetch(offlineStreamUrl(track), { cache: 'no-store' });
+      let fetchUrl = offlineStreamUrl(track);
+      if (preferM4a && fetchUrl.startsWith('/api/ytmusic-stream') && !/[?&]formato=/.test(fetchUrl)) {
+        fetchUrl = `${fetchUrl}${fetchUrl.includes('?') ? '&' : '?'}formato=m4a`;
+      }
+      const response = await fetch(fetchUrl, { cache: 'no-store' });
       if (!response.ok) throw new Error(`Não foi possível baixar o áudio (HTTP ${response.status}).`);
       const type = response.headers.get('content-type') || '';
       if (!/^(audio\/|video\/webm|application\/ogg)/i.test(type)) throw new Error('A fonte não entregou um arquivo de áudio.');
@@ -122,8 +145,68 @@ export function createOfflineAudioStore({ caches = globalThis.caches, fetch = gl
     try { return await operation; }
     finally { pending.delete(key); }
   }
+  async function saveLyrics(track, lyrics) {
+    if (!track || typeof track !== 'object' || !lyrics || typeof lyrics !== 'object') return null;
+    const syncedLyrics = typeof lyrics.syncedLyrics === 'string' ? lyrics.syncedLyrics : '';
+    const plainLyrics = typeof lyrics.plainLyrics === 'string' ? lyrics.plainLyrics : '';
+    const instrumental = Boolean(lyrics.instrumental);
+    if (!syncedLyrics.trim() && !plainLyrics.trim() && !instrumental) return null;
+    const keys = lyricsKeysFor(track);
+    if (!keys.length) return null;
+    const cache = await openLyrics();
+    if (!cache) return null;
+    const payload = {
+      syncedLyrics,
+      plainLyrics,
+      instrumental,
+      ...(lyrics.manualSaved === true ? { manualSaved: true } : {}),
+      provider: typeof lyrics.provider === 'string' && lyrics.provider.trim() ? lyrics.provider.trim() : 'Offline',
+      savedAt: new Date().toISOString(),
+    };
+    const body = JSON.stringify(payload);
+    for (const k of keys) {
+      try {
+        await cache.put(
+          lyricsUrlFor(k),
+          new Response(body, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } })
+        );
+      } catch { /* nao falha o fluxo principal se cota de letra estourar */ }
+    }
+    return payload;
+  }
+  async function readLyrics(track) {
+    const keys = lyricsKeysFor(track);
+    if (!keys.length) return null;
+    const cache = await openLyrics();
+    if (!cache) return null;
+    for (const k of keys) {
+      try {
+        const res = await cache.match(lyricsUrlFor(k));
+        if (!res || res.status !== 200) continue;
+        const parsed = await res.json();
+        if (parsed && typeof parsed === 'object' && (parsed.syncedLyrics || parsed.plainLyrics || parsed.instrumental)) {
+          return parsed;
+        }
+      } catch { /* segue para a proxima chave */ }
+    }
+    return null;
+  }
+  async function removeLyrics(track) {
+    const keys = lyricsKeysFor(track);
+    if (!keys.length) return false;
+    const cache = await openLyrics();
+    if (!cache) return false;
+    let removed = false;
+    for (const k of keys) {
+      try {
+        if (await cache.delete(lyricsUrlFor(k))) removed = true;
+      } catch { /* segue */ }
+    }
+    return removed;
+  }
   return {
     save, list,
+    saveLyrics, readLyrics, removeLyrics,
     read: async (track) => {
       const found = await find(track);
       if (!found) return null;

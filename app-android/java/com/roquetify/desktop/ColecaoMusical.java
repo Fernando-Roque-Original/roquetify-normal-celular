@@ -55,6 +55,7 @@ import java.util.regex.Pattern;
 public class ColecaoMusical {
 
     private static final String UA = "Roquetify/5.1.0 (Android)";
+    static volatile String apiBaseUrl = "https://api.deezer.com";
 
     /**
      * *Monta a resposta JSON de uma colecao do Deezer.*
@@ -69,16 +70,20 @@ public class ColecaoMusical {
             return null;
         }
 
+        String base = apiBaseUrl;
         if (tipo.equals("artists")) {
-            String artista = pedir("https://api.deezer.com/artist/" + idPuro);
+            String artista = pedir(base + "/artist/" + idPuro);
             if (artista == null || artista.contains("\"error\"")) return null;
-            String topo = pedir("https://api.deezer.com/artist/" + idPuro + "/top?limit=50");
-            String relacionados = pedir("https://api.deezer.com/artist/" + idPuro + "/related?limit=8");
+            String nomeArtista = texto(artista, "name");
+            String topo = pedir(base + "/artist/" + idPuro + "/top?limit=50");
+            String albuns = pedir(base + "/artist/" + idPuro + "/albums?limit=24");
+            String relacionados = pedir(base + "/artist/" + idPuro + "/related?limit=8");
 
             StringBuilder sb = new StringBuilder();
             sb.append("{\"provider\":\"Deezer\",\"collection\":")
                     .append(artista(artista))
-                    .append(",\"tracks\":").append(listaDeFaixas(topo));
+                    .append(",\"tracks\":").append(listaDeFaixas(topo))
+                    .append(",\"albums\":").append(listaDeAlbuns(albuns, nomeArtista));
             if (relacionados != null) {
                 sb.append(",\"related\":").append(listaDeArtistas(relacionados));
             }
@@ -86,7 +91,7 @@ public class ColecaoMusical {
             return sb.toString();
         }
 
-        String entidade = pedir("https://api.deezer.com/"
+        String entidade = pedir(base + "/"
                 + (tipo.equals("albums") ? "album/" : "playlist/") + idPuro);
         if (entidade == null || entidade.contains("\"error\"")) return null;
 
@@ -130,6 +135,22 @@ public class ColecaoMusical {
         return sb.append(']').toString();
     }
 
+    /** *Le' `{"data":[…],…}` de `/artist/<id>/albums?limit=24` e mapeia cada album.* */
+    private static String listaDeAlbuns(String json, String artistaFallback) {
+        if (json == null) return "[]";
+        String dados = blocoDeDados(json);
+        StringBuilder sb = new StringBuilder("[");
+        int n = 0;
+        for (String obj : objectosDe(dados)) {
+            String al = album(obj, artistaFallback);
+            if (al == null) continue;
+            if (n++ >= 24) break;
+            if (n > 1) sb.append(',');
+            sb.append(al);
+        }
+        return sb.append(']').toString();
+    }
+
     // -----------------------------------------------------------------------
     // os mapeadores — `src/providers.js` L667-L790
     // -----------------------------------------------------------------------
@@ -167,7 +188,9 @@ public class ColecaoMusical {
                 .append(",\"tone\":\"#a238ff\"")
                 .append(",\"artworkUrl\":\"").append(esc(capa)).append('"')
                 .append(",\"streamUrl\":\"resolve:")
-                .append(esc(isrc != null && !isrc.isEmpty() ? isrc : id)).append('"');
+                .append(esc(isrc != null && !isrc.isEmpty() ? isrc : id)).append('"')
+                .append(",\"playbackType\":\"youtube-resolve\"")
+                .append(",\"fullOnly\":true");
         if (previa != null && previa.startsWith("https://")) {
             sb.append(",\"previewUrl\":\"").append(esc(previa)).append('"');
         }
@@ -189,31 +212,42 @@ public class ColecaoMusical {
         if (id == null || !id.matches("\\d+")) return null;
         if (nome == null || nome.isEmpty()) return null;
         int fas = (int) numero(o, "nb_fan");
-        String capa = campoString(o, "picture_medium");
-        if (capa == null) capa = campoString(o, "picture");
+        String capa = maiorFoto(o);
         return "{\"id\":\"deezer:artist:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
                 + ",\"type\":\"artists\",\"name\":\"" + esc(nome) + "\""
                 + ",\"creator\":\"" + (fas > 0 ? esc(String.format("%,d", fas) + " seguidores") : "Deezer") + "\""
                 + ",\"tags\":[\"Deezer\"],\"tone\":\"#a238ff\""
-                + ",\"artworkUrl\":\"" + esc(capa == null ? "" : capa) + "\""
+                + ",\"artworkUrl\":\"" + esc(capa) + "\""
                 + ",\"externalUrl\":\"https://www.deezer.com/artist/" + id + "\""
                 + ",\"source\":\"deezer\",\"sourceLabel\":\"Deezer\""
                 + ",\"popularity\":" + fas + "}";
     }
 
     private static String album(String o) {
+        return album(o, null);
+    }
+
+    private static String album(String o, String artistaFallback) {
         String id = texto(o, "id");
         String nome = texto(o, "title");
         String criador = textoAninhado(o, "artist", "name");
+        if (criador == null || criador.isEmpty()) criador = artistaFallback;
         if (id == null || !id.matches("\\d+")) return null;
         if (nome == null || nome.isEmpty()) return null;
-        if (criador == null || criador.isEmpty()) return null;
+        if (criador == null || criador.isEmpty()) criador = "Deezer";
         String data = campoString(o, "release_date");
+        String tipoReg = campoString(o, "record_type");
         String link = campoString(o, "link");
+        StringBuilder tags = new StringBuilder();
+        if (data != null && !data.isEmpty()) tags.append('"').append(esc(data)).append('"');
+        if (tipoReg != null && !tipoReg.isEmpty()) {
+            if (tags.length() > 0) tags.append(',');
+            tags.append('"').append(esc(tipoReg)).append('"');
+        }
         return "{\"id\":\"deezer:album:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
                 + ",\"type\":\"albums\",\"name\":\"" + esc(nome) + "\""
                 + ",\"creator\":\"" + esc(criador) + "\""
-                + ",\"tags\":[" + (data != null ? "\"" + esc(data) + "\"" : "") + "]"
+                + ",\"tags\":[" + tags + "]"
                 + ",\"tone\":\"#a238ff\""
                 + ",\"artworkUrl\":\"" + esc(maiorCapa(o)) + "\""
                 + ",\"externalUrl\":\"" + esc(link != null ? link : "https://www.deezer.com/album/" + id) + "\""
@@ -229,18 +263,26 @@ public class ColecaoMusical {
         String criador = textoAninhado(o, "user", "name");
         if (criador == null || criador.isEmpty()) criador = "Deezer";
         String link = campoString(o, "link");
-        String capa = campoString(o, "picture_medium");
-        if (capa == null) capa = campoString(o, "picture");
+        String capa = maiorFoto(o);
         int dur = (int) numero(o, "duration");
         int nFaixas = (int) numero(o, "nb_tracks");
         return "{\"id\":\"deezer:playlist:" + id + "\",\"remoteId\":\"deezer:" + id + "\""
                 + ",\"type\":\"playlists\",\"name\":\"" + esc(nome) + "\""
                 + ",\"creator\":\"" + esc(criador) + "\""
                 + ",\"tags\":[],\"tone\":\"#a238ff\""
-                + ",\"artworkUrl\":\"" + esc(capa == null ? "" : capa) + "\""
+                + ",\"artworkUrl\":\"" + esc(capa) + "\""
                 + ",\"externalUrl\":\"" + esc(link != null ? link : "https://www.deezer.com/playlist/" + id) + "\""
                 + ",\"durationSeconds\":" + dur + ",\"trackCount\":" + nFaixas
                 + ",\"source\":\"deezer\",\"sourceLabel\":\"Deezer\"}";
+    }
+
+    /** *A maior foto disponivel de artista ou playlist (`picture_xl` > `picture_big` > ...).* */
+    private static String maiorFoto(String o) {
+        for (String campo : new String[]{"picture_xl", "picture_big", "picture_medium", "picture"}) {
+            String v = campoString(o, campo);
+            if (v != null && v.startsWith("http")) return v;
+        }
+        return "";
     }
 
     /** *A maior capa disponivel do album (`cover_xl` > `cover_big` > ...).* */

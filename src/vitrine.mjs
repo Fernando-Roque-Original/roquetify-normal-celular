@@ -41,7 +41,14 @@
 // perderam o foco, e as duas custaram uma correcao.
 
 /** O que pode receber foco dentro da vitrine. */
-const FOCAVEIS = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+const FOCAVEIS = [
+  'button:not([disabled]):not([hidden]):not([tabindex="-1"])',
+  '[href]:not([tabindex="-1"])',
+  'input:not([disabled]):not([hidden]):not([tabindex="-1"])',
+  'select:not([disabled]):not([hidden]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([hidden]):not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"]):not([disabled]):not([hidden])',
+].join(', ');
 const ICONE_PADRAO = "./icons/roquetify.svg";
 const DURACAO_BROWSING_MS = 2500;
 const JANELA_SCROLL_PROGRAMATICO_MS = 600;
@@ -125,6 +132,7 @@ export function criarVitrine(opcoes) {
     faixaAtual, proximas, tocar, fonteDaLetra, nomeDaFonte, garantirLetra,
     tentarLetra, aplicarArte, obterCapa,
   } = opcoes;
+  const capaPrev = opcoes.capaPrev ?? raiz?.querySelector?.("#vitrine-capa-prev") ?? null;
 
   if (!raiz || !botao) throw new Error("A vitrine precisa da raiz e do botao.");
 
@@ -134,6 +142,8 @@ export function criarVitrine(opcoes) {
   let navegandoLetra = false;
   let temporizadorNavegacao = 0;
   let ultimoScrollProgramatico = 0;
+  let capaPrevTimer = 0;
+  let ultimaFaixaIdCapa = "";
 
   function srcDe(imgEl) {
     return imgEl?.getAttribute?.("src") ?? imgEl?.src ?? "";
@@ -380,6 +390,9 @@ export function criarVitrine(opcoes) {
       const procurando = /procurando/i.test(textoStatus);
       const desligada = /desligada/i.test(textoStatus);
       if (item && !item.isLive && !procurando && (typeof tentarLetra === "function" || typeof garantirLetra === "function")) {
+        const grupoAcoes = document.createElement("div");
+        grupoAcoes.className = "vitrine-letra-vazia-acoes";
+
         const acao = document.createElement("button");
         acao.type = "button";
         acao.className = "text-button vitrine-letra-acao";
@@ -388,7 +401,29 @@ export function criarVitrine(opcoes) {
           if (typeof tentarLetra === "function") tentarLetra({ reativar: desligada });
           else garantirLetra?.();
         });
-        cartao.append(acao);
+        grupoAcoes.append(acao);
+
+        if (!desligada) {
+          const btnManual = document.createElement("button");
+          btnManual.type = "button";
+          btnManual.className = "text-button vitrine-letra-acao";
+          btnManual.textContent = "Buscar / Colar letra";
+          btnManual.addEventListener("click", () => {
+            globalThis.__roquetifyAbrirBuscaManualLetra?.();
+          });
+          grupoAcoes.append(btnManual);
+
+          const btnLrc = document.createElement("button");
+          btnLrc.type = "button";
+          btnLrc.className = "text-button vitrine-letra-acao";
+          btnLrc.textContent = "Importar .LRC";
+          btnLrc.addEventListener("click", () => {
+            document.getElementById("vtr-lyric-lrc-file")?.click?.();
+          });
+          grupoAcoes.append(btnLrc);
+        }
+
+        cartao.append(grupoAcoes);
       }
       letra.replaceChildren(cartao);
       return;
@@ -398,6 +433,10 @@ export function criarVitrine(opcoes) {
     const clones = linhas.map((linha) => {
       const p = document.createElement("p");
       p.className = linha.className; // preserva `is-active` e `lyrics-interludio`
+      if (linha.dataset?.sincronizada) p.dataset.sincronizada = linha.dataset.sincronizada;
+      if (linha.dataset?.tempoFmt) p.dataset.tempoFmt = linha.dataset.tempoFmt;
+      const progVerso = linha.style?.getPropertyValue?.("--progresso-verso");
+      if (progVerso) p.style?.setProperty?.("--progresso-verso", progVerso);
       const palavras = typeof linha.querySelectorAll === "function"
         ? [...linha.querySelectorAll(".lyrics-word")]
         : [];
@@ -419,7 +458,28 @@ export function criarVitrine(opcoes) {
     letra.replaceChildren(...clones);
   }
 
-  /** Espelha a linha ativa do painel. Chamado a cada quadro de sincronia. */
+  /** Espelha progresso karaoke e palavras ativas sem acionar rolagem extra. */
+  function espelharPalavrasAtivas() {
+    if (!aberta || !letra) return;
+    const origem = fonteDaLetra?.();
+    if (!origem) return;
+    const origemAtiva = origem.querySelector?.(".lyrics-line.is-active");
+    const linhaAtiva = letra.querySelector?.(".lyrics-line.is-active");
+    if (!origemAtiva || !linhaAtiva) return;
+    const progVerso = origemAtiva.style?.getPropertyValue?.("--progresso-verso");
+    if (progVerso) linhaAtiva.style?.setProperty?.("--progresso-verso", progVerso);
+    if (typeof origemAtiva.querySelectorAll === "function" && typeof linhaAtiva.querySelectorAll === "function") {
+      const wOrig = origemAtiva.querySelectorAll(".lyrics-word");
+      const wAlvo = linhaAtiva.querySelectorAll(".lyrics-word");
+      const totalW = Math.min(wOrig.length, wAlvo.length);
+      for (let j = 0; j < totalW; j += 1) {
+        wAlvo[j].classList.toggle("is-cantada", wOrig[j].classList.contains("is-cantada"));
+        wAlvo[j].classList.toggle("is-atual", wOrig[j].classList.contains("is-atual"));
+      }
+    }
+  }
+
+  /** Espelha a linha ativa do painel. Chamado a cada troca de linha. */
   function espelharLinhaAtiva() {
     if (!aberta || !letra) return;
     const origem = fonteDaLetra?.();
@@ -432,24 +492,12 @@ export function criarVitrine(opcoes) {
       return;
     }
     let linhaAtiva = null;
-    let origemAtiva = null;
     for (let i = 0; i < origemLinhas.length; i += 1) {
       const ativa = origemLinhas[i].classList.contains("is-active");
       minhas[i].classList.toggle("is-active", ativa);
-      if (ativa) {
-        linhaAtiva = minhas[i];
-        origemAtiva = origemLinhas[i];
-      }
+      if (ativa) linhaAtiva = minhas[i];
     }
-    if (linhaAtiva && origemAtiva && typeof origemAtiva.querySelectorAll === "function") {
-      const wOrig = origemAtiva.querySelectorAll(".lyrics-word");
-      const wAlvo = linhaAtiva.querySelectorAll(".lyrics-word");
-      const totalW = Math.min(wOrig.length, wAlvo.length);
-      for (let j = 0; j < totalW; j += 1) {
-        wAlvo[j].classList.toggle("is-cantada", wOrig[j].classList.contains("is-cantada"));
-        wAlvo[j].classList.toggle("is-atual", wOrig[j].classList.contains("is-atual"));
-      }
-    }
+    espelharPalavrasAtivas();
     aplicarDistanciasNaLetra(minhas);
     if (linhaAtiva && !navegandoLetra) {
       // `scrollIntoView` com `smooth` e o que faz a letra ACOMPANHAR.
@@ -605,6 +653,30 @@ export function criarVitrine(opcoes) {
       // 2026-10-27 - A CAPA QUE FALTA HERDA A DE UMA FAIXA IGUAL ou usa obterCapa/aplicarArte.
       const irmas = proximas?.() ?? [];
       const urlCapa = resolverCapaDoItem(item, irmas);
+      const idCapaAtual = item?.id ?? item?.name ?? "";
+      const srcAnterior = srcDe(capa);
+      const deveCruzarCapa = Boolean(
+        aberta &&
+        capaPrev &&
+        srcAnterior &&
+        !srcAnterior.endsWith("roquetify.svg") &&
+        ultimaFaixaIdCapa &&
+        idCapaAtual &&
+        idCapaAtual !== ultimaFaixaIdCapa &&
+        srcAnterior !== urlCapa
+      );
+      if (deveCruzarCapa) {
+        if (capaPrevTimer) {
+          clearTimeout(capaPrevTimer);
+          capaPrevTimer = 0;
+        }
+        capaPrev.src = srcAnterior;
+        capaPrev.hidden = false;
+        if (capaPrev.style) {
+          capaPrev.style.transition = "none";
+          capaPrev.style.opacity = "1";
+        }
+      }
       capa.alt = item ? `Capa de ${item.name}` : "";
       if (typeof aplicarArte === "function" && item) {
         aplicarArte(capa, item, {
@@ -615,6 +687,19 @@ export function criarVitrine(opcoes) {
         });
       } else {
         capa.src = urlCapa || ICONE_PADRAO;
+      }
+      ultimaFaixaIdCapa = idCapaAtual;
+      if (deveCruzarCapa && capaPrev) {
+        agendarQuadro(() => {
+          if (!capaPrev.style) return;
+          capaPrev.style.transition = "opacity 360ms ease";
+          capaPrev.style.opacity = "0";
+        });
+        capaPrevTimer = setTimeout(() => {
+          capaPrevTimer = 0;
+          capaPrev.hidden = true;
+          capaPrev.removeAttribute?.("src");
+        }, 360);
       }
     }
     pintarFundo(item);
@@ -665,6 +750,15 @@ export function criarVitrine(opcoes) {
     if (trocaDeCapaAgendada) {
       clearTimeout(trocaDeCapaAgendada);
       trocaDeCapaAgendada = 0;
+    }
+    if (capaPrevTimer) {
+      clearTimeout(capaPrevTimer);
+      capaPrevTimer = 0;
+    }
+    if (capaPrev) {
+      capaPrev.hidden = true;
+      if (capaPrev.style) capaPrev.style.opacity = "0";
+      capaPrev.removeAttribute?.("src");
     }
     limparNavegacaoLetra();
     const estudio = raiz?.querySelector?.("#vtr-estudio-card");
@@ -745,20 +839,24 @@ export function criarVitrine(opcoes) {
     if (!aberta) return;
 
     if (evento.key === "Escape") {
-      if (globalThis.document?.querySelector?.("dialog[open]")) return;
+      if (evento.defaultPrevented) return;
+      if (globalThis.document?.querySelector?.("dialog[open], #queue-panel:not([hidden]), #lyrics-panel:not([hidden]), #eq-panel:not([hidden]), #track-context-menu:not([hidden])")) return;
       const estudio = raiz?.querySelector?.("#vtr-estudio-card");
       if (estudio && !estudio.hidden) {
         evento.preventDefault();
+        evento.stopPropagation?.();
         raiz.querySelector("#vtr-estudio-toggle")?.click?.();
         return;
       }
       const painel = raiz?.querySelector("#vtr-visual-ajustes");
       if (painel && !painel.hidden) {
         evento.preventDefault();
+        evento.stopPropagation?.();
         raiz.querySelector("#vtr-visual-painel")?.click();
         return;
       }
       evento.preventDefault();
+      evento.stopPropagation?.();
       fecharVitrine();
       return;
     }
@@ -769,7 +867,7 @@ export function criarVitrine(opcoes) {
     // pagina de tras — que esta visivelmente coberta. Quem usa leitor de tela
     // passa a navegar em algo que nao consegue ver.
     const focaveis = [...raiz.querySelectorAll(FOCAVEIS)]
-      .filter((el) => !el.disabled && el.offsetParent !== null);
+      .filter((el) => !el.disabled && el.offsetParent !== null && el.getAttribute("aria-hidden") !== "true");
     if (!focaveis.length) return;
 
     const primeiro = focaveis[0];
@@ -821,6 +919,7 @@ export function criarVitrine(opcoes) {
     atualizar,
     atualizarFila: montarFila,
     espelharLinhaAtiva,
+    espelharPalavrasAtivas,
     mostrarLetra,
     estaAberta: () => aberta,
     /** Solta todos os ouvintes e temporizadores da vitrine. */
@@ -828,6 +927,10 @@ export function criarVitrine(opcoes) {
       if (trocaDeCapaAgendada) {
         clearTimeout(trocaDeCapaAgendada);
         trocaDeCapaAgendada = 0;
+      }
+      if (capaPrevTimer) {
+        clearTimeout(capaPrevTimer);
+        capaPrevTimer = 0;
       }
       limparNavegacaoLetra();
       globalThis.document?.removeEventListener("keydown", aoTeclar);

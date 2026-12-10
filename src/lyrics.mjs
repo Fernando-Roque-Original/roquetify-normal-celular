@@ -227,3 +227,178 @@ export function progressoDaLinha(linhas, indiceAtivo, tempoAtualSec) {
 
   return { progresso, indicePalavraAtiva: -1 };
 }
+
+const PADRAO_SUFIXO_CANAL = /\s*(?:[-–—|]\s*topic|official\s+artist\s+channel|official\s+channel|canal\s+oficial|oficial|official)$/i;
+const PADRAO_RUIDO_COLCHETES = /\s*[\(\[]\s*(?:official\s+(?:music\s+|lyric\s+|audio\s+)?video|official\s+(?:audio|visualizer|mv)|music\s+video|lyric\s+video|lyrics?|letra(?:\s+oficial)?|clipe\s+oficial|v[ií]deo\s+oficial|[aá]udio\s+oficial|visualizer|m\/?v|hd|hq|4k|8k|explicit|clean|prod\.?\s+[^\)\]]+|directed\s+by\s+[^\)\]]+|dir\.?\s+[^\)\]]+|feat\.?\s+[^\)\]]+|ft\.?\s+[^\)\]]+|featuring\s+[^\)\]]+|part\.?\s+[^\)\]]+)\s*[\)\]]/gi;
+const PADRAO_RUIDO_FINAL = /\s*(?:[-–—|]\s*(?:official\s+(?:music\s+|lyric\s+|audio\s+)?video|official\s+(?:audio|visualizer)|music\s+video|lyric\s+video|clipe\s+oficial|v[ií]deo\s+oficial|[aá]udio\s+oficial|lyrics?|letra)|(?:\s+(?:feat\.?|ft\.?|featuring|part\.?)\s+.+))$/i;
+const PADRAO_VERSAO_PARENTESES = /\s*[\(\[]\s*(?:ao\s+vivo(?:\s+[^\)\]]*)?|live(?:\s+[^\)\]]*)?|ac[uú]stico(?:\s+[^\)\]]*)?|acoustic(?:\s+[^\)\]]*)?|remaster(?:ed)?(?:\s+[^\)\]]*)?|vers[aã]o\s+[^\)\]]+|radio\s+edit|album\s+version|single\s+version)\s*[\)\]]/gi;
+const PADRAO_VERSAO_FINAL = /\s*[-–—]\s*(?:ao\s+vivo(?:\s+.*)?|live(?:\s+.*)?|ac[uú]stico(?:\s+.*)?|acoustic(?:\s+.*)?|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|album\s+version|single\s+version)$/i;
+
+/**
+ * Remove sufixos típicos de canal do YouTube/streaming (`- Topic`, `VEVO`, `Official`, `@handle`)
+ * preservando o nome real do artista.
+ */
+export function limparArtistaParaLetra(artista) {
+  let texto = String(artista ?? "").replace(/\s+/g, " ").trim();
+  if (!texto) return "";
+  if (/^@[a-z0-9._-]{2,}$/i.test(texto)) {
+    texto = texto.slice(1).replace(/[._-]+/g, " ").trim();
+  }
+  let anterior = "";
+  while (texto !== anterior) {
+    anterior = texto;
+    texto = texto.replace(PADRAO_SUFIXO_CANAL, "").trim();
+  }
+  if (/^[a-z0-9\s]{3,}VEVO$/i.test(texto) && texto.length > 6) {
+    const semVevo = texto.slice(0, -4).trim();
+    if (semVevo.length >= 3) texto = semVevo;
+  }
+  return texto.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Extrai o artista principal antes de colaborações (`feat.`, `ft.`, `,`, `&`, `;`, `/`, `part.`).
+ */
+export function artistaPrincipalParaLetra(artista) {
+  const limpo = limparArtistaParaLetra(artista);
+  if (!limpo) return "";
+  const semFeat = limpo.split(/\s+(?:feat\.?|ft\.?|featuring|part\.?|participa[cç][aã]o|with|vs\.?)\s+/i)[0]?.trim() || limpo;
+  const principal = semFeat.split(/\s*[,;&/]\s*/)[0]?.trim() || semFeat;
+  return principal.length >= 2 ? principal : limpo;
+}
+
+function escaparRegexLiteral(texto) {
+  return String(texto ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Remove ruídos de título de YouTube/uploads e prefixo duplicado do artista.
+ * Preserva versões musicais genuínas salvo quando `removerVersao: true` (fallback de estúdio).
+ */
+export function limparTituloParaLetra(titulo, artista = "", { removerVersao = false } = {}) {
+  let texto = String(titulo ?? "").replace(/\s+/g, " ").trim();
+  if (!texto) return "";
+
+  const candidatosArtista = [String(artista ?? "").trim(), limparArtistaParaLetra(artista)]
+    .filter((a) => a.length >= 2);
+  for (const a of candidatosArtista) {
+    const re = new RegExp(`^${escaparRegexLiteral(a)}\\s*[-–—:|]\\s*`, "i");
+    if (re.test(texto)) {
+      const semPrefixo = texto.replace(re, "").trim();
+      if (semPrefixo.length >= 2) {
+        texto = semPrefixo;
+        break;
+      }
+    }
+  }
+
+  let anterior = "";
+  while (texto !== anterior) {
+    anterior = texto;
+    texto = texto
+      .replace(PADRAO_RUIDO_COLCHETES, "")
+      .replace(PADRAO_RUIDO_FINAL, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  if (removerVersao) {
+    let antVersao = "";
+    while (texto !== antVersao) {
+      antVersao = texto;
+      const reduzido = texto
+        .replace(PADRAO_VERSAO_PARENTESES, "")
+        .replace(PADRAO_VERSAO_FINAL, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (reduzido.length >= 2) texto = reduzido;
+      else break;
+    }
+  }
+
+  return texto.replace(/^["“”'‘’]+|["“”'‘’]+$/g, "").trim();
+}
+
+/**
+ * Gera pares ordenados e deduplicados `{ track, artist, motivo }` para recuperar letras
+ * de títulos sujos do YouTube, uploaders (`Artista - Música`), múltiplos artistas e versões ao vivo.
+ */
+export function gerarCandidatosDeBuscaDeLetra({ trackName = "", artistName = "" } = {}) {
+  const brutoTitulo = String(trackName ?? "").replace(/\s+/g, " ").trim();
+  const brutoArtista = String(artistName ?? "").replace(/\s+/g, " ").trim();
+  const artistaLimpo = limparArtistaParaLetra(brutoArtista);
+  const artistaPrincipal = artistaPrincipalParaLetra(brutoArtista);
+  const tituloLimpo = limparTituloParaLetra(brutoTitulo, brutoArtista);
+
+  const lista = [];
+  const vistos = new Set();
+  const adicionar = (track, artist, motivo) => {
+    const t = String(track ?? "").replace(/\s+/g, " ").trim();
+    const a = String(artist ?? "").replace(/\s+/g, " ").trim();
+    if (!t || !a) return;
+    const chave = `${t.toLocaleLowerCase("pt-BR")}|${a.toLocaleLowerCase("pt-BR")}`;
+    if (vistos.has(chave)) return;
+    vistos.add(chave);
+    lista.push({ track: t, artist: a, motivo });
+  };
+
+  // 1. Título e artista limpos (remove "- Topic", VEVO, "(Official Video)", etc.)
+  adicionar(tituloLimpo || brutoTitulo, artistaLimpo || brutoArtista, "limpo");
+
+  // 2. Divisão "Artista Real - Título Real" dentro do título (uploaders como 7clouds, canais de rap/lyrics)
+  const tituloSemRuido = limparTituloParaLetra(brutoTitulo, "");
+  const matchSplit = tituloSemRuido.match(/^(.{2,70}?)\s+[-–—]\s+(.{2,120})$/);
+  if (matchSplit) {
+    const esquerda = limparArtistaParaLetra(matchSplit[1]);
+    const direita = limparTituloParaLetra(matchSplit[2], esquerda);
+    const esqPrincipal = artistaPrincipalParaLetra(esquerda);
+    if (esquerda.length >= 2 && direita.length >= 2 && esquerda.toLocaleLowerCase("pt-BR") !== direita.toLocaleLowerCase("pt-BR")) {
+      adicionar(direita, esquerda, "split-titulo");
+      if (esqPrincipal && esqPrincipal !== esquerda) {
+        adicionar(direita, esqPrincipal, "split-artista-principal");
+      }
+      const direitaEstudio = limparTituloParaLetra(direita, esquerda, { removerVersao: true });
+      if (direitaEstudio && direitaEstudio !== direita) {
+        adicionar(direitaEstudio, esqPrincipal || esquerda, "split-estudio");
+      }
+    }
+  }
+
+  // 3. Artista principal (remove colaborações ", ", "&", "feat.")
+  if (artistaPrincipal && artistaPrincipal !== artistaLimpo) {
+    adicionar(tituloLimpo || brutoTitulo, artistaPrincipal, "artista-principal");
+  }
+
+  // 4. Fallback de versão de estúdio (remove "(Ao Vivo)", "(Acústico)", "- Remastered")
+  const tituloEstudio = limparTituloParaLetra(tituloLimpo || brutoTitulo, artistaLimpo || brutoArtista, { removerVersao: true });
+  if (tituloEstudio && tituloEstudio !== (tituloLimpo || brutoTitulo)) {
+    adicionar(tituloEstudio, artistaLimpo || brutoArtista, "estudio");
+    if (artistaPrincipal && artistaPrincipal !== artistaLimpo) {
+      adicionar(tituloEstudio, artistaPrincipal, "estudio-artista-principal");
+    }
+  }
+
+  return lista;
+}
+
+/**
+ * Converte uma letra sincronizada LRC (ou texto simples) em texto simples limpo,
+ * útil quando a duração do videoclipe diverge demais da gravação de estúdio.
+ */
+export function converterParaLetraSimples(syncedOuPlain) {
+  const texto = String(syncedOuPlain ?? "").trim();
+  if (!texto) return "";
+  const linhas = texto
+    .split(/\r?\n/)
+    .map((linha) => {
+      const limpa = linha.trim();
+      if (/^\[(?:ti|ar|al|by|au|length|offset|re|ve):[^\]]*\]$/i.test(limpa)) return "";
+      return limpa
+        .replace(/^(?:\[\d{1,3}:\d{2}(?:[.,]\d+|:\d{2})?\])+\s*/g, "")
+        .replace(/<\d{1,3}:[0-5]\d(?:[.,]\d+|:\d{2})?>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    })
+    .filter(Boolean);
+  return linhas.join("\n");
+}

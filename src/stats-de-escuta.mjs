@@ -214,25 +214,35 @@ export function artistasMaisOuvidos(historico, { limite = 20, agora = Date.now()
 export function resumoDoHistorico(historico) {
   const lista = Array.isArray(historico) ? historico.slice(0, LIMITE_DE_HISTORICO) : [];
   const chaves = new Set();
-  let primeira = "";
-  let ultima = "";
+  let primeiraMs = 0;
+  let primeira = null;
+  let ultimaMs = 0;
+  let ultima = null;
 
   for (const item of lista) {
     const chave = chaveDaFaixa(item);
     if (chave) chaves.add(chave);
-    const quando = String(item?.playedAt ?? "");
-    // `playedAt` em ISO ordena lexicograficamente — nao precisa virar Date.
-    if (quando) {
-      if (!primeira || quando < primeira) primeira = quando;
-      if (!ultima || quando > ultima) ultima = quando;
+    const ms = paraMillis(item?.playedAt);
+    if (ms > 0) {
+      const valor = typeof item.playedAt === "string" && !/^\d+$/.test(item.playedAt.trim())
+        ? item.playedAt
+        : ms;
+      if (!primeiraMs || ms < primeiraMs) {
+        primeiraMs = ms;
+        primeira = valor;
+      }
+      if (!ultimaMs || ms > ultimaMs) {
+        ultimaMs = ms;
+        ultima = valor;
+      }
     }
   }
 
   return {
     reproducoes: lista.length,
     faixasDistintas: chaves.size,
-    desde: primeira || null,
-    ate: ultima || null,
+    desde: primeira,
+    ate: ultima,
     truncado: Array.isArray(historico) && historico.length > LIMITE_DE_HISTORICO,
   };
 }

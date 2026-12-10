@@ -32,12 +32,28 @@ import {
   criarRastreadorDePicos,
 } from './espectro-perceptual.mjs';
 
-// Estado pre-alocado de peak-hold 60Hz e interpolacao parabolica (zero alocacao por quadro).
+// Estado pre-alocado de peak-hold 60Hz, interpolacao parabolica e geometria das barras (zero alocacao por quadro).
 let rastreadorDePicos = null;
 let bandasDosPicos = 0;
 let bufferPerceptual = null;
 let bufferAlturasPicos = null;
+let bufferBrutos = null;
+let pontasAnelAng = null;
+let pontasAnelCos = null;
+let pontasAnelSin = null;
+let pontasAnelR = null;
+let pontasAnelR0 = null;
+let pontasAnelOk = null;
+let pontasLinhaX = null;
+let pontasLinhaY = null;
+let pontasLinhaBase = null;
+let pontasLinhaLado = null;
+let pontasLinhaAlcance = null;
+let pontasLinhaOk = null;
 let ultimoInstantePicos = 0;
+
+const CAMADAS_CAMPO_PAINEL = Object.freeze([[2.4, 0.04], [1.6, 0.07], [0.9, 0.1]]);
+const CAMADAS_CAMPO_ANEL = Object.freeze([[2.2, 0.05], [1.5, 0.08], [0.9, 0.12]]);
 
 function garantirRastreadorDePicos(n) {
   const total = Math.max(1, Math.floor(Number(n) || 48));
@@ -46,8 +62,52 @@ function garantirRastreadorDePicos(n) {
     rastreadorDePicos = criarRastreadorDePicos(total, { holdPassos: 12 });
     bufferPerceptual = new Float32Array(total);
     bufferAlturasPicos = new Float32Array(total);
+    bufferBrutos = new Float32Array(total);
+    pontasAnelAng = new Float32Array(total);
+    pontasAnelCos = new Float32Array(total);
+    pontasAnelSin = new Float32Array(total);
+    pontasAnelR = new Float32Array(total);
+    pontasAnelR0 = new Float32Array(total);
+    pontasAnelOk = new Uint8Array(total);
+    pontasLinhaX = new Float32Array(total);
+    pontasLinhaY = new Float32Array(total);
+    pontasLinhaBase = new Float32Array(total);
+    pontasLinhaLado = new Int8Array(total);
+    pontasLinhaAlcance = new Float32Array(total);
+    pontasLinhaOk = new Uint8Array(total);
   }
   return rastreadorDePicos;
+}
+
+/**
+ * Onda de choque espectral radial disparada na batida forte (`choque` em `0.02..0.98`).
+ * Zero alocacao por quadro; nao executa nada quando `choque` esta ausente/zerado.
+ */
+function desenharOndaDeChoque(ctx, { cx, cy, raioBase, raioCanvas, choque, cor, agudos = 0 }) {
+  if (!(choque > 0.02 && choque < 0.98)) return;
+  if (typeof ctx.arc !== 'function' || typeof ctx.stroke !== 'function') return;
+  const c = Math.max(0, Math.min(1, choque));
+  const resto = 1 - c;
+  const raio = Math.min(Math.max(2, raioCanvas - 2), Math.max(2, raioBase) + 4 + c * 26);
+  const opacidade = resto * resto * 0.42;
+  if (!(opacidade > 0.002)) return;
+  const espessura = 2.4 - 1.8 * c;
+  const brilhoAgudos = 1 + 0.18 * Math.max(0, Math.min(1, agudos));
+
+  ctx.save();
+  ctx.strokeStyle = cor;
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = Math.min(0.32, opacidade * 0.35 * brilhoAgudos);
+  ctx.lineWidth = espessura * 2.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, raio, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = Math.min(0.65, opacidade * brilhoAgudos);
+  ctx.lineWidth = espessura;
+  ctx.beginPath();
+  ctx.arc(cx, cy, raio, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** Zera o estado de peak-hold entre trocas de faixa ou pausas. */
@@ -697,7 +757,7 @@ export function nivelDaCurva(valores, posicao) {
 }
 
 /** **Desenha a CURVA do equalizador** â€” *o estilo da imagem 9 do operador.* */
-function desenharCurvaEmAnel(ctx, { alturas, largura, altura, cor, tocando, continuo, fase, batida = 0, forma = 'onda', ladoDoAro = null }) {
+function desenharCurvaEmAnel(ctx, { alturas, largura, altura, cor, tocando, continuo, fase, batida = 0, choque = 0, agudos = 0, forma = 'onda', ladoDoAro = null }) {
   // A capa (z-index 1) cobre o canvas por dentro: a curva horizontal ficava escondida.
   // Aqui a mesma soma de gaussianas (EqualizerCurve.qml) corre ao longo do anel, FORA da capa,
   // com distancia circular para o anel fechar sem emenda.
@@ -1108,6 +1168,17 @@ function desenharCurvaEmAnel(ctx, { alturas, largura, altura, cor, tocando, cont
     ctx.beginPath();
     ctx.arc(cx + r * Math.cos(ang(p)), cy + r * Math.sin(ang(p)), rr, 0, 2 * Math.PI);
     ctx.fill();
+  }
+  if (tocando > 0 && choque > 0.02 && choque < 0.98) {
+    desenharOndaDeChoque(ctx, {
+      cx,
+      cy,
+      raioBase: raioCapa,
+      raioCanvas,
+      choque,
+      cor,
+      agudos,
+    });
   }
   return passos;
 }
@@ -2087,7 +2158,7 @@ export function desenhar(ctx, {
   // QUANDO), `bater` sao os GRAVES (o QUANTO).* *O primeiro da' o salto; o
   // segundo da' o inchaco.*
   // =======================================================================
-  batida = 0, bater = 0,
+  batida = 0, bater = 0, choque = 0, agudos = 0,
   limpar = true,
   // =======================================================================
   // 2026-10-27 — ***O LADO DO ARO: O BURACO DO CLIP E' A CAPA, NAO O CANVAS***
@@ -2231,7 +2302,7 @@ export function desenhar(ctx, {
     // a inverti ao «corrigir» um problema que nao existia.*
     // =====================================================================
     return forma === 'onda'
-      ? desenharCurvaEmAnel(ctx, { alturas, largura, altura, cor, tocando, continuo, fase, batida, forma, ladoDoAro })
+      ? desenharCurvaEmAnel(ctx, { alturas, largura, altura, cor, tocando, continuo, fase, batida, choque, agudos, forma, ladoDoAro })
       // =====================================================================
       // 2026-10-27 — ***AS DUAS FORMAS DO `curva` SAO O MESMO ANEL***
       // =====================================================================
@@ -3444,9 +3515,11 @@ export function desenhar(ctx, {
       ctx.save();
       ctx.clip(fora, 'evenodd');
     }
-    const pontasDoAnel = [];
-    const pontasLinha = [];
     const rastreador = garantirRastreadorDePicos(n);
+    if (circular) pontasAnelOk.fill(0);
+    else pontasLinhaOk.fill(0);
+    let qtdPontasAnel = 0;
+    let qtdPontasLinha = 0;
     interpolarParabolico(alturas, bufferPerceptual);
     const agoraPicos = (typeof performance !== 'undefined' && performance.now)
       ? performance.now()
@@ -4316,537 +4389,210 @@ export function desenhar(ctx, {
       // > ### nao para 48 barras num circulo."***
       const tetoDoHalo =
         ((passoEmPixelsSeguro || passo) / Math.max(0.001, larguraFita)) * FOLGA_DO_HALO;
-      // **O traÃ§o da barra, guardado â€” o brilho e ele, mais grosso e mais fraco.**
-      const tracarBarra = () => {
-        ctx.beginPath();
-        if (circular) {
-          // ===============================================================
-          // O `#1485` â€” *e no anel a barra nasce NA LINHA do `squiggle`*
-          // ===============================================================
-          // ***E foi ele que o pediu, com estas palavras:***
-          //
-          // > ### ***"foto 6 equalizador feio em comparaÃ§ao aos premiums do
-          // > ### repositorio switifity â€” *use rea la para entender como Ã©
-          // > ### feito o de la"***
-          //
-          // -----------------------------------------------------------------
-          // E O `#1305` â€” *a frase deles, e a formula*
-          // -----------------------------------------------------------------
-          //     `src/render/SpectrumItem.h` ** L33-36 **:
-          //
-          // > ### ***Â«a ring round a squiggly cover is **cut along the cover's
-          // > ### squiggle line**, *`r = cutRadius + cutAmplitude * sin(cutWaves
-          // > ### * angle - cutPhase)`* from the item's centre, *clockwise from
-          // > ### the top. * **no waves, no cut.**Â»***
-          //
-          //     `qml/immersive/ImmersiveNowPlaying.qml` L153-154:
-          //
-          // > ### ***Â«the bars rise from **under the cover** and are **cut along
-          // > ### its squiggle line**, *so they **start where the line is**Â»***
-          //
-          // -----------------------------------------------------------------
-          // E O `#1486` â€” *o defeito era o `r0` FIXO*
-          // -----------------------------------------------------------------
-          //     ** ANTES ** ... `r0 = raioBase + m.amplitude + m.espessura / 2`
-          //         *â€” *o **raio maximo** do `squiggle`, *igual para todas*
-          //     ** AGORA ** ... `r0 = a linha NAQUELE angulo`
-          //         *â€” *e por isso as barras **acompanham** a onda*
-          //
-          // ***E as quatro pecas ja existiam*** *(`#1480`):* *o
-          // `medidasDoSquiggle` da `m.meio`, `m.amplitude`, `m.ondas` â€”
-          // *e a `fase` e a mesma que desenha o anel.*
-          //
-          // > ### ***"E o `#1489`: *e a formula do desenho e **a mesma** do
-          // > ### `sine` do `ArtworkImage` deles â€” *e por isso as barras e a
-          // > ### linha **coincidem**, *em vez de se cruzarem."***
-          // ===============================================================
-          // ===============================================================
-          // 2026-10-26 — *E O `r0` PASSA A SOMAR O `pisoDoRaio`*
-          // ===============================================================
-          // ***Era `meioEfetivo + onda + espessura/2`*** — *a onda a mandar
-          // sozinha, e o `pisoDoRaio` a nao entrar.* **Ver a medicao acima: a
-          // tinta vivia toda na coroa `251..287`, e o piso declarado era `88`.**
-          //
-          // *Agora o `r0` e' o que o comentario do `pisoDoRaio` sempre disse —
-          // **«a fraccao do raio onde as barras NASCEM»** — e a onda do
-          // `squiggle` soma-se por cima, como o `SpectrumItem.h` deles descreve
-          // («`r = cutRadius + cutAmplitude * sin(...)` *from the item's
-          // centre*»).*
-          //
-          //     `r0 = pisoDoRaio * meioEfetivo + onda + espessura / 2`
-          //
-          // *O `piso` multiplica o `meioEfetivo` — *e nao o `raioDoCanvas` —
-          // porque e' o meio que as barras do anel ja' usam: assim o piso fica
-          // a **`35%` da linha do squiggle**, e nao a 35% de uma medida que
-          // nada mais no anel usa.*
-          //
-          // > ### ***"E' o `#301` pela terceira vez nesta funcao: *o mesmo dado,
-          // > ### e a pergunta e' sempre **quem e' que o le'.**"***
-          // ===============================================================
-          // ===============================================================
-          // 2026-10-27 - ***O DESENHO FAZIA A SUA PROPRIA CONTA DO `r0`***
-          // ===============================================================
-          // *Era:*
-          //
-          //     `pisoDoRaio * meioEfetivo + onda + espessura/2`
-          //
-          // ***E o `ladoDoAro` nao entrava nela.***
-          //
-          //     `geometriaDoAnel` .. `geo.r0 = ladoDoAro/2 + ...` = **`134`**
-          //     `traçarBarra` ...... o mesmo sitio, sem o aro       = **` 33`**
-          //
-          // *MEDIDO:*
-          //
-          //     a geometria diz que as `48` barras passam a capa
-          //     a tinta FORA da capa ... **`0 px`**
-          //     a tinta DENTRO da capa . `9.678 px`
-          //
-          // > ### ***"Corrigi a geometria e deixei o desenho a fazer a sua
-          // > ### propria conta. *E' a quarta vez nesta sessao."***
-          //
-          // **Agora o `r0` vem da geometria** — *a fonte unica* — *e a onda
-          // soma-se em cima, porque a barra tem de nascer na linha do squiggle.*
-          // *Sem aro, o `geo.r0` cai na formula antiga, e o desenho nao muda.*
-          // ===============================================================
-          // ***A ONDA VEM DA GEOMETRIA*** - *nao do escopo de cima:*
-          // *o `ondaDoCorte` vive dentro da `geometriaDoAnel`, e este
-          // `traçarBarra` esta' noutra funcao.*
-          // **Com `corte: 'liso'` o `geo.onda` e' `0`** — *e a barra nasce
-          // a' mesma distancia em todo o angulo: **um disco, e nao uma serra.***
-          const r0 = geo.r0 + (geo.onda ?? m.amplitude) * Math.sin(a * m.ondas + fase);
-          // =================================================================
-          // 2026-10-27 - ***O DESENHO PRECISA DO SENTIDO***
-          // =================================================================
-          // *A geometria passou a dizer «cresce para dentro» (`r0` = a borda),
-          // **e esta linha continuava a SOMAR**:*
-          //
-          //     `lineTo(cx + (r0 + comprimento)*cos, ...)`
-          //
-          // ***Com `r0 = 233` e `comprimento = 99`, a barra ia de `233` a
-          // `332` — *fora do canvas.***
-          //
-          // *MEDIDO:* a coroa ficou com **`4 px`**, e so' **`141` de `720`**
-          // angulos tinham tinta.
-          //
-          // > ### ***"Mudei a fonte e deixei o consumidor com o sinal antigo.
-          // > ### *Decima quarta variante do `#301`."***
-          //
-          // *O sentido vem da MESMA constante que o `r0` — *as duas leem
-          // `ANEL_CRESCE_PARA_DENTRO`, e nao ha' como discordarem.*
-          // =================================================================
-          const sentidoDaBarra = ANEL_CRESCE_PARA_DENTRO ? -1 : 1;
-          const raioDaPonta = r0 + sentidoDaBarra * comprimento;
-          // *A ponta real da barra alimenta o campo de luz que a segue.*
-          pontasDoAnel[i] = { a, r: raioDaPonta, r0 };
-          ctx.moveTo(cx + r0 * Math.cos(a), cy + r0 * Math.sin(a));
-          ctx.lineTo(cx + raioDaPonta * Math.cos(a),
-                     cy + raioDaPonta * Math.sin(a));
+      // **Calculo geometrico unico por barra (zero alocacao por quadro).**
+      bufferBrutos[i] = bruto;
+      let bx0 = 0;
+      let by0 = 0;
+      let bx1 = 0;
+      let by1 = 0;
+      let gx1 = 0;
+      let gy1 = 0;
+      if (circular) {
+        const r0 = geo.r0 + (geo.onda ?? m.amplitude) * Math.sin(a * m.ondas + fase);
+        const sentidoDaBarra = ANEL_CRESCE_PARA_DENTRO ? -1 : 1;
+        const raioPontaBar = r0 + sentidoDaBarra * comprimento;
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        bx0 = cx + r0 * cosA;
+        by0 = cy + r0 * sinA;
+        bx1 = cx + raioPontaBar * cosA;
+        by1 = cy + raioPontaBar * sinA;
+        const raioGrad = Math.max(r0 + 1, raioPontaBar);
+        gx1 = cx + raioGrad * cosA;
+        gy1 = cy + raioGrad * sinA;
+        pontasAnelAng[i] = a;
+        pontasAnelCos[i] = cosA;
+        pontasAnelSin[i] = sinA;
+        pontasAnelR[i] = raioPontaBar;
+        pontasAnelR0[i] = r0;
+        pontasAnelOk[i] = 1;
+        qtdPontasAnel++;
+      } else {
+        const x = i * passo + passo / 2;
+        const haDisco = typeof Path2D === 'function'
+          && typeof ctx?.clip === 'function';
+        const eixo = (haDisco && !continuo)
+          ? (altura - raioDaPonta)
+          : (altura - fracaoDaBase * altura);
+        if (continuo) {
+          const metadeDoBloom = (larguraBarraSegura * 2.4 * FOLGA_DO_HALO) / 2;
+          const margemDoChao = Math.max(raioDaPonta, metadeDoBloom);
+          const chao = altura - margemDoChao;
+          bx0 = x;
+          by0 = chao;
+          bx1 = x;
+          by1 = chao - comprimento;
+          gx1 = x;
+          gy1 = by1;
+          pontasLinhaX[i] = x;
+          pontasLinhaY[i] = by1;
+          pontasLinhaBase[i] = chao;
+          pontasLinhaLado[i] = 1;
+          pontasLinhaAlcance[i] = distanciaAteABorda;
+          pontasLinhaOk[i] = 1;
+          qtdPontasLinha++;
         } else {
-          // ===============================================================
-          // 2026-10-26 — *O `normal` GANHA MEIO, E O `modo` DECIDE O LADO*
-          // ===============================================================
-          // ***Era, sempre:***
-          //
-          //     `moveTo(x, altura - piso*altura)`   -> a base, em `0,98h`
-          //     `lineTo(x, altura - comprimento)`   -> so' para CIMA
-          //
-          // *Duas consequencias, e as duas medidas:*
-          //
-          //     (1) a barra crescia **so' para cima**, a partir de um chao em
-          //         `0,98h` — *logo o canvas inteiro por baixo ficava vazio*
-          //     (2) o `modo` **nao chegava aqui** — *o `continuo` so' existia
-          //         no `desenharCurvaEmAnel` (`:658`)*
-          //
-          // **Agora o eixo esta' em `altura - fracaoDaBase*altura`, e o SINAL
-          // do `desvio` decide o lado:**
-          //
-          //     `espelhado` ... *`moveTo(eixo)` -> `lineTo(eixo ∓ comprimento)`,
-          //         com o sinal do `desvio` — *cresce do MEIO para os dois lados*
-          //     `continuo` .... *`moveTo(altura)` -> `lineTo(eixo - comprimento)`,
-          //         — *a barra PREENCHE de baixo, como o `SeekBar` deles*
-          //
-          // > ### ***"E e' o `#122` a valer outra vez: `paraCima = desvio >= 0`
-          // > ### — *o SINAL e' que decide, e nao um `if` de estilo."***
-          // ===============================================================
-          const x = i * passo + passo / 2;
-          // =================================================================
-          // 2026-10-27 — O EIXO DO `espelhado` DESCE QUANDO HA' DISCO
-          // =================================================================
-          // ***MEDIDO com `sondas/a-borda-de-baixo-do-disco.mjs` e
-          // `medir_o_disco_no_png.py`: o DISCO ocupa 98,5-99,4 % da altura
-          // e 75,4 % da AREA do canvas.***
-          //
-          //     L=351 .. disco de y=4  a y=347  (98,9 %)
-          //     L=475 .. disco de y=7  a y=472  (99,4 %)
-          //     L=600 .. disco de y=3  a y=591  (98,5 %)
-          //
-          // ***E o `normal` recorta o disco*** *(`ctx.clip(fora,'evenodd')`,
-          // L~1749). **Logo o que sobra para desenhar sao as QUATRO QUINAS.**
-          //
-          // MEDIDO na distribuição da tinta, nos dois modos:
-          //
-          //     faixa y     continuo   espelhado
-          //     200-239         243        1207
-          //     240-279         240        1160
-          //     280-319         675         140
-          //     400-479       19470           0
-          //
-          // > ### ***"O `espelhado` pinta 2.367 px em volta do eixo `y=240`
-          // > ### — QUE E' O CENTRO DO DISCO — *e ZERO abaixo de 320."***
-          //
-          // *A barra nasce no eixo, que esta' dentro do recorte. **O `clip`
-          // apaga o nascimento, e so' sobra o pedaco que sai pela borda.***
-          //
-          // ***A cura e' a do `SpectrumItem.cpp:678-681` deles:***
-          //
-          // > ### ***«the feet stand UNDER the cover, so its wavy cut is where
-          // > ### the bars appear, and they rise through the gap and past the
-          // > ### line; the cover hides the rest»***
-          //
-          // **Os pes ficam DEBAIXO da capa.** *Logo o eixo do `espelhado`,
-          // quando ha' disco, desce ao CHAO (`altura - raioDaPonta`) — *o
-          // mesmo nascimento do `continuo`.*
-          //
-          // *E as barras passam a crescer TODAS PARA CIMA a partir do chao
-          // (fora do recorte), com o espelhamento a vir do `desvio`:*
-          //
-          //     `espelhado` .. `moveTo(x, chao)` -> `lineTo(x, chao - comprimento)`
-          //     `continuo` ... `moveTo(x, chao)` -> `lineTo(x, chao - comprimento)`
-          //
-          // *A diferenca entre os dois passa a ser o COMPRIMENTO (o `espelhado`
-          // usa o desvio com sinal, o `continuo` o `0..1`), e nao o nascimento.*
-          // **O `espelhado` continua a ler-se como espelho porque as barras
-          // sobem e descem em torno do nivel medio** — *so' que agora o fazem
-          // sobre um chao visivel, e nao sobre um eixo escondido pelo disco.*
-          //
-          // ***Sem disco (`circular`), nada muda:*** *ali nao ha' recorte no
-          // `normal`, e o eixo no meio continua certo.*
-          // =================================================================
-          const haDisco = typeof Path2D === 'function'
-            && typeof ctx?.clip === 'function';
-          // *Quando ha' disco, o eixo desce ao chao. Sem disco, fica no meio.*
-          const eixo = (haDisco && !continuo)
-            ? (altura - raioDaPonta)
-            : (altura - fracaoDaBase * altura);
-          // ===============================================================
-          // 2026-10-26 — A BARRA GANHA LARGURA, e vira um RECTANGULO
-          // ===============================================================
-          // ***E o `#1520` outra vez, agora no eixo X:***
-          //
-          //     `lineTo(x, ...)` com `lineWidth: larguraFita`
-          //         -> *um traco VERTICAL de `larguraFita` de LARGURA*
-          //
-          // *E e' isso que faz a barra **ler-se como barra** em vez de fio.*
-          //
-          // **O `x` fica no MEIO do passo** (`+ passo/2`) — *e nao na borda —
-          // *para a primeira e a ultima barra nao colarem nas margens do canvas.*
-          // ===============================================================
-          // ===============================================================
-          // 2026-10-26 — *A BARRA DO `continuo` NAO NASCE NA BORDA: nasce
-          // na folga dela*
-          // ===============================================================
-          // ***Era `moveTo(x, altura)`.*** *O `altura` e' o limite do CANVAS,
-          // e nao o limite da TINTA: com `lineCap: 'round'` o traco ainda
-          // estende `raioDaPonta` para la' do ponto, *logo metade da ponta
-          // ficava FORA do canvas — *e o `#1506` diz que o que se desenha fora
-          // do canvas **nao existe**.*
-          //
-          // ***A conta, com `altura = 600` e `n = 48`:***
-          //
-          //     `larguraBarra` ....... `7,84`   (o `passo * 0,62`)
-          //     `raioDaPonta` ........ `3,92`
-          //     teco do chao ......... `altura - raioDaPonta` = ** `596,08` **
-          //
-          // *E o tecto desconta o mesmo `raioDaPonta`, *logo o alcance total
-          // e' `altura - 2 * raioDaPonta - 2` — *a barra mais alta termina a
-          // `2 px` do topo e a `2 px` do chao, **nos dois sentidos**.*
-          // ===============================================================
-          if (continuo) {
-            // ===============================================================
-            // 2026-10-27 - ***A BARRA CABE NO CANVAS; O BLOOM NAO***
-            // ===============================================================
-            // *A auditoria (`a-auditoria-dos-outros-modos.mjs`) mediu:*
-            //
-            //     `normal|barras` .. ** `1.966 px` de tinta a tocar o limite **
-            //     o pico da tinta na ULTIMA faixa de raio — *a borda*
-            //
-            // ***A conta acima reserva o `raioDaPonta` (`3,92 px`), mas o bloom
-            // da' `25,9 px` por cima da barra.***
-            //
-            // > ### ***"A barra cabe no canvas; o brilho nao."***
-            //
-            // *A referencia e' o `swiftify`:* `margin = glowRadius * 3 + 1` —
-            // *o halo TEM margem propria, e nao a da barra.*
-            //
-            // *A margem passa a cobrir o MAIOR dos dois — *a ponta redonda ou
-            // metade do bloom.*
-            // ===============================================================
-            const metadeDoBloom = (larguraBarraSegura * 2.4 * FOLGA_DO_HALO) / 2;
-            const margemDoChao = Math.max(raioDaPonta, metadeDoBloom);
-            const chao = altura - margemDoChao;
-            pontasLinha[i] = { x, y: chao - comprimento, base: chao, lado: 1, alcance: distanciaAteABorda };
-            ctx.moveTo(x, chao);
-            ctx.lineTo(x, chao - comprimento);
-          } else {
-            // ===============================================================
-            // O SINAL, e o caso do ZERO
-            // ===============================================================
-            // ***`Math.sign(0)` devolve `0`*** — *e um `lineTo` no proprio
-            // `moveTo` e' um traco DEGENERADO: com o `lineCap: 'round'` ele
-            // colapsa num ponto, e a barra **desaparece**.*
-            //
-            // *E o `tocando: 0` poe o `v` exactamente em `0`* — *logo o caso
-            // nao e' raro: e' a pausa.*
-            //
-            // **Por isso o zero escolhe um lado** (`+`), *e a barra parada
-            // fica um quadrado do tamanho da largura, **para cima do eixo** —
-            // que e' o `minHeight` deles a valer.*
-            // ===============================================================
-            // ===============================================================
-            // 2026-10-27 — ***E COM DISCO, O LADO NUNCA E' PARA BAIXO***
-            // ===============================================================
-            // ***MEDIDO: com o eixo no chao e o `lado` a valer `-1`, o `lineTo`
-            // ia para `chao + comprimento`*** — *para FORA do canvas.*
-            //
-            //     coluna a coluna, o `normal|espelhado` depois do eixo descer:
-            //         x=300 .. x=470   y 238..479   ** 8 a 14 px **
-            //     *isto e' so' a linha de base e alguns pontos no chao:*
-            //     ** as barras do lado direito NAO existiam.**
-            //
-            // *O `lado` existe para o `espelhado` crescer para os DOIS lados
-            // do eixo — e isso so' faz sentido quando o eixo esta' no MEIO.*
-            //
-            // **Com o eixo no chao, so' ha' um lado: para cima.**
-            // *A simetria do `espelhado` vem entao do `v` COM SINAL no
-            // comprimento (que ja' vem) — e nao do `lineTo` a atravessar o
-            // chao.*
-            //
-            //     eixo no meio (sem disco) ... `lado` decide  .. sobe OU desce
-            //     eixo no chao (com disco) ... sempre `+1`     .. sobe SEMPRE
-            //
-            // > ### ***"Um eixo no chao nao tem lado de baixo. *Mandar metade
-            // > ### das barras para baixo dele e' desenha'-las fora do canvas."***
-            // ===============================================================
-            const eixoNoChao = haDisco;
-            const lado = eixoNoChao ? 1 : (v < 0 ? -1 : 1);
-            pontasLinha[i] = { x, y: eixo - lado * comprimento, base: eixo, lado, alcance: distanciaAteABorda };
-            ctx.moveTo(x, eixo);
-            ctx.lineTo(x, eixo - lado * comprimento);
-          }
+          const eixoNoChao = haDisco;
+          const lado = eixoNoChao ? 1 : (v < 0 ? -1 : 1);
+          bx0 = x;
+          by0 = eixo;
+          bx1 = x;
+          by1 = eixo - lado * comprimento;
+          gx1 = x;
+          gy1 = by1;
+          pontasLinhaX[i] = x;
+          pontasLinhaY[i] = by1;
+          pontasLinhaBase[i] = eixo;
+          pontasLinhaLado[i] = lado;
+          pontasLinhaAlcance[i] = distanciaAteABorda;
+          pontasLinhaOk[i] = 1;
+          qtdPontasLinha++;
         }
-      };
+      }
 
-      // =====================================================================
-      // 2026-10-25 — A COR SAI DO `strokeStyle` GLOBAL E PASSA A SER DA BARRA
-      // =====================================================================
-      // ***Antes o `strokeStyle` era um gradiente **vertical** unico*** — *e no
-      // anel todas as barras ficavam da **mesma** cor, porque o gradiente varia
-      // em `y` e as barras sao **radiais**.*
-      //
-      // **Agora cada barra tem a sua**, *pelo angulo (`corDaBarra(i)`), como o
-      // `SpectrumItem.cpp:823-833` deles e a receita R1 do audioMotion.*
-      //
-      // **E o brilho acompanha** — *um barra com halo de outra cor seria o mesmo
-      // erro de «dois desenhos que nao combinam».*
-      // =====================================================================
       const corDaBarrinha = corDaBarra(i);
-      // ***E as duas passadas do BRILHO — *antes* do traco principal.***
-      // *A barra agora tem largura propria (`larguraFita`), e o brilho e'
-      // ela mais gorda — *e nao um multiplicador de um traco de `1px`.*
-      //
-      // ***E os factores recuaram de `2.6`/`1.7` para `1.76`/`1.27`:*** *com um
-      // traco de `1px` o brilho tinha de ser **muito** mais grosso para se ver
-      // — *mas agora a barra ja' tem `14.2px` de fita, e um brilho a `2.6×`
-      // (`37px`) tapava as barras vizinhas.*
-      //
-      //     barra `14.2px`  ->  brilho1 `25.0`  ·  brilho2 `18.0`
-      //     e o `passo` e' `20.3` — *logo `37px` de brilho invadia a barra do lado.*
-      //
-      // > ### ***"O brilho tem de CABER no passo. *Um brilho mais largo que o
-      // > ### passo nao e' brilho — e' a barra do vizinho."***
-      // ***E O TECTO E' POR BARRA — *o `tetoDoHalo` sozinho nao chega.***
-      //
-      // *O `tetoDoHalo` garante `halo <= passo` — *mas isso e' a margem que
-      // uma barra do MEIO tem, `passo / 2` para cada lado.*
-      //
-      // **As duas barras das pontas nao tem essa margem:** *a barra `0` tem
-      // `passo / 2` a' esquerda e `largura − passo/2` a' direita.* *A margem
-      // dela e' `min(x, largura − x)`, e e' essa que manda.*
-      //
-      //     `x = i * passo + passo / 2`  (calculado dentro do `tracarBarra`)
-      //     `margem = min(x, largura − x)`
-      //     `tetoLocal = 2 * margem / larguraFita`
-      //
-      // *Com a barra 0 num canvas de `600`: `min(6,25; 593,75) = 6,25`* —
-      // *logo `tetoLocal = 12,5 / 8,75 = 1,4286`, e o halo mede `12,5`
-      // **exactos**: comeca em `x = 0` cravado.*
-      //
-      // > ### ***"O `tetoDoHalo` global diz «cabe no passo». O `tetoLocal` diz
-      // > ### «cabe no CANVAS». *Os dois sao precisos, e o segundo e' o que
-      // > ### faltava."***
-      //
-      // *Na `curva` a barra nao usa `x` — *ela desenha no `i * passoX` da
-      // onda, e o `min` do tecto local nao se aplica: fica so' o global.*
-      // =====================================================================
       const xDaBarra = i * passo + passo / 2;
       const margemDaBarra = circular ? Infinity : Math.min(xDaBarra, largura - xDaBarra);
       const tetoLocal = Math.max(1, (2 * margemDaBarra) / Math.max(0.001, larguraFita));
-      // 2026-10-27 (premium): o brilho ACENDE com o nivel — a ~45% com sinal baixo (o
-      // `inactiveOpacity` do Swiftify) e a 100% com sinal cheio. A barra solida fica a 1.
       const nivelDaBarra = Math.max(0, Math.min(1, bruto));
       const acendeDoBrilho = 0.45 + 0.55 * nivelDaBarra;
-      // ===================================================================
-      // 2026-10-27 - ***O BLOOM APAGAVA O PERFIL***
-      // ===================================================================
-      // *MEDIDO (`as-formas-do-perfil-do-painel.mjs`):*
-      //
-      //     o `escurecer(0,55)` num amarelo de `203` da' **`112`** — *o perfil existe*
-      //     mas o desenho real do `normal|barras` media **`190 -> 209`**, so' `19`
-      //
-      // ***Porque o halo desenhava a barra INTEIRA com a cor CHEIA:***
-      //
-      //     `ctx.strokeStyle = corDaBarrinha;`   <- *sem gradiente*
-      //     `0,11` de alfa, em tracos de `2,4x` — *e a base ficava clara*
-      //
-      // > ### ***"O perfil existe na barra solida — e o bloom apaga-o."***
-      //
-      // *A cura: o gradiente calcula-se ANTES do halo, e o halo usa-o.*
-      // *O brilho escurece na base como a barra, e o perfil sobrevive.*
-      //
-      // ***E O `traçarBarra` VEM PRIMEIRO, PORQUE E ELE QUE ENCHE O ARRAY.***
-      // *MEDIDO depois da primeira tentativa: **o perfil desapareceu de todos os
-      // modos** (`circular|barras` `50 -> 2`, `normal|barras` `48 -> 0`).*
-      // *Porque o `pontasDoAnel[i]` / `pontasLinha[i]` so' sao escritos DENTRO
-      // do `tracarBarra` — e eu fui busca-los antes de ele correr.*
-      // ***Chamar o `tracarBarra` aqui e' barato:*** *ele faz `beginPath()` e
-      // constroi o caminho — **sem `stroke`, nao pinta nada.***
-      // ===================================================================
-      tracarBarra();
+
       let pincelDaBarra = corDaBarrinha;
-      const pontaDoPainel = circular ? pontasDoAnel[i] : pontasLinha[i];
-      const temPerfil = pontaDoPainel
-        && typeof ctx.createLinearGradient === 'function';
-      if (temPerfil) {
-        const x0 = circular
-          ? cx + Math.cos(pontaDoPainel.a) * pontaDoPainel.r0
-          : pontaDoPainel.x;
-        const y0 = circular
-          ? cy + Math.sin(pontaDoPainel.a) * pontaDoPainel.r0
-          : pontaDoPainel.base;
-        const x1 = circular
-          ? cx + Math.cos(pontaDoPainel.a) * Math.max(pontaDoPainel.r0 + 1, pontaDoPainel.r)
-          : pontaDoPainel.x;
-        const y1 = circular
-          ? cy + Math.sin(pontaDoPainel.a) * Math.max(pontaDoPainel.r0 + 1, pontaDoPainel.r)
-          : pontaDoPainel.y;
-        const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-        // *A base a `55 %` de luz, a ponta cheia.*
+      if (typeof ctx.createLinearGradient === 'function') {
+        const grad = ctx.createLinearGradient(bx0, by0, gx1, gy1);
         grad.addColorStop(0, escurecer(corDaBarrinha, 0.55));
         grad.addColorStop(1, corDaBarrinha);
         pincelDaBarra = grad;
       }
       for (const [fator, alfa] of (circular ? BRILHO_DAS_BARRAS : BRILHO_DO_PAINEL)) {
         ctx.globalAlpha = Math.min(1, alfa * acendeDoBrilho);
-        // ***O HALO LEVA O MESMO PERFIL*** — *e nao a cor cheia.*
         ctx.strokeStyle = pincelDaBarra;
-        // *O `Math.min` e' o «cabe no passo» a valer:* *um halo mais largo que
-        // o passo nao e' brilho — e' a barra do vizinho, e nas pontas e' tinta
-        // fora do canvas.*
         ctx.lineWidth = larguraFita * Math.min(fator, tetoDoHalo, tetoLocal);
-        tracarBarra();
+        ctx.beginPath();
+        ctx.moveTo(bx0, by0);
+        ctx.lineTo(bx1, by1);
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
-      // =====================================================================
-      // 2026-10-27 — ***A BARRA GANHA PERFIL: a base escura, a ponta clara***
-      // =====================================================================
-      // *E' a unica coisa das imagens do operador que NENHUM dos dois
-      // repositorios faz.*
-      //
-      // ***O `applyPalette()` deles (`SpectrumItem.cpp:362-370`) da' UMA cor
-      // por barra*** — *e o nosso `corDaBarraDoAnel` ja' faz o mesmo, com a
-      // mesma formula.*
-      //
-      // *Mas a imagem do operador tem MAIS:* **cada barra vai do escuro na
-      // base ao claro na ponta.**
-      //
-      //     `addColorStop(0, <a cor, mais escura>)`   <- *onde a barra nasce*
-      //     `addColorStop(1, <a cor, mais clara>)`    <- *a ponta*
-      //
-      // *O gradiente corre ao LONGO do raio, na direcao da barra — *por isso
-      // se calculam os dois pontos a partir do angulo e do `r0`/`r0+comprimento`.*
-      //
-      // ***E so' no NUCLEO:*** *o halo fica com a cor unica — *um brilho com
-      // gradiente lê-se como duas cores, e nao como luz.*
-      //
-      // **AUDITORIA (2026-10-27) — *essa decisao estava ERRADA, e a medicao
-      // mostrou-o:*** *o halo com cor unica apagava o perfil da barra*
-      // (`190 -> 209`, so' `19` de variacao, quando o gradiente da' `203 -> 112`).
-      // ***O gradiente e o halo passaram para ANTES deste ponto, e o halo leva o
-      // mesmo pincel.*** *Ver o bloco acima.*
-      // =====================================================================
-      // ***A FONTE CERTA PARA CADA MODO — ja' resolvida ACIMA.***
-      //
-      // *O `pincelDaBarra`, o `pontaDoPainel` e o `temPerfil` calculam-se antes
-      // do halo, porque **o halo leva o mesmo perfil** (a auditoria de
-      // 2026-10-27 mostrou que com a cor cheia ele apagava o gradiente).*
-      //
-      // *Aqui so' se usa o `pincelDaBarra`, que ja' esta' pronto.*
-      // =====================================================================
       ctx.strokeStyle = pincelDaBarra;
       ctx.lineWidth = larguraFita;
-      tracarBarra();
+      ctx.beginPath();
+      ctx.moveTo(bx0, by0);
+      ctx.lineTo(bx1, by1);
       ctx.stroke();
       desenhadas++;
       }
-      // Peak-hold 60Hz (espectro-perceptual.mjs): pontos luminosos discretos com
-      // gravidade acelerada; usa apenas `arc` + `fill` (nunca altera `stroke` nem `lineTo`).
+
+      // Brilho especular suave nas pontas das barras mais intensas durante a batida
+      // (usa apenas `arc` + `fill`: preserva contagem exata de `stroke`/`lineTo`).
+      if (tocando > 0 && batida > 0.05 && typeof ctx.arc === 'function' && typeof ctx.fill === 'function') {
+        const forcaBatida = Math.max(0, Math.min(1, batida));
+        const brilhoAgudos = 1 + 0.25 * Math.max(0, Math.min(1, agudos));
+        const raioEspec = Math.max(1.3, Math.min(3.2, larguraBarraSegura * 0.48));
+        const raioEspecHalo = raioEspec * 2.1;
+        ctx.save();
+        for (let i = 0; i < n; i++) {
+          const nivelPonta = circular ? bufferBrutos[i] : (Number(alturas[i]) || 0);
+          if (!(nivelPonta > 0.55)) continue;
+          const excesso = Math.min(1, (nivelPonta - 0.55) / 0.45);
+          const forca = Math.min(1, (0.38 + 0.62 * excesso) * forcaBatida * brilhoAgudos);
+          if (circular) {
+            if (!pontasAnelOk[i]) continue;
+            const rTip = Math.max(0, Math.min(raioDoCanvas - raioEspecHalo - 2, pontasAnelR[i]));
+            const tx = cx + rTip * pontasAnelCos[i];
+            const ty = cy + rTip * pontasAnelSin[i];
+            ctx.fillStyle = corDaBarra(i);
+            ctx.globalAlpha = Math.min(0.45, 0.32 * forca);
+            ctx.beginPath();
+            ctx.arc(tx, ty, raioEspecHalo, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.92)';
+            ctx.globalAlpha = Math.min(0.55, 0.44 * forca);
+            ctx.beginPath();
+            ctx.arc(tx, ty, raioEspec, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            if (!pontasLinhaOk[i] || !(pontasLinhaAlcance[i] > 0)) continue;
+            const ty = Math.max(raioEspecHalo + 2, Math.min(altura - raioEspecHalo - 2, pontasLinhaY[i]));
+            const tx = pontasLinhaX[i];
+            ctx.fillStyle = cor;
+            ctx.globalAlpha = Math.min(0.42, 0.30 * forca);
+            ctx.beginPath();
+            ctx.arc(tx, ty, raioEspecHalo, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.92)';
+            ctx.globalAlpha = Math.min(0.52, 0.40 * forca);
+            ctx.beginPath();
+            ctx.arc(tx, ty, raioEspec, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Peak-hold 60Hz (espectro-perceptual.mjs): pontos flutuantes luminosos com
+      // gravidade acelerada e halo sutil sem estourar o raio do canvas (`arc` + `fill`).
       if (tocando > 0 && typeof ctx.arc === 'function' && typeof ctx.fill === 'function') {
         const raioPonto = Math.max(1.2, Math.min(2.6, larguraBarraSegura * 0.42));
+        const raioHaloAnel = raioPonto * 1.9;
+        const raioHaloPainel = raioPonto * 1.85;
+        const margemAnel = raioHaloAnel + 2;
+        const margemPainel = raioHaloPainel + 2;
+        const boostBatida = 1 + 0.32 * Math.max(0, Math.min(1, batida)) + 0.14 * Math.max(0, Math.min(1, agudos));
+        const repousoAnel = circular ? repousoDoAnel(m, larguraBarraSegura, geo.comprimentoMaximo) : 0;
+        const sentido = ANEL_CRESCE_PARA_DENTRO ? -1 : 1;
         ctx.save();
         for (let i = 0; i < n; i++) {
           const picoNivel = picosDasBarras[i];
           if (!(picoNivel > 0.03)) continue;
           if (circular) {
-            const p = pontasDoAnel[i];
-            if (!p) continue;
-            const repouso = repousoDoAnel(m, larguraBarraSegura, geo.comprimentoMaximo);
+            if (!pontasAnelOk[i]) continue;
             const compPico = Math.min(
               geo.comprimentoMaximo,
-              Math.max(repouso, picoNivel * geo.comprimentoMaximo),
+              Math.max(repousoAnel, picoNivel * geo.comprimentoMaximo),
             );
-            const sentido = ANEL_CRESCE_PARA_DENTRO ? -1 : 1;
             const rPico = Math.max(
               0,
-              Math.min(raioDoCanvas - raioPonto - 2, p.r0 + sentido * Math.min(geo.comprimentoMaximo, compPico + 2)),
+              Math.min(raioDoCanvas - margemAnel, pontasAnelR0[i] + sentido * Math.min(geo.comprimentoMaximo, compPico + 2)),
             );
-            const px = cx + rPico * Math.cos(p.a);
-            const py = cy + rPico * Math.sin(p.a);
+            const px = cx + rPico * pontasAnelCos[i];
+            const py = cy + rPico * pontasAnelSin[i];
             ctx.fillStyle = corDaBarra(i);
-            ctx.globalAlpha = Math.min(0.32, 0.24 * picoNivel);
+            ctx.globalAlpha = Math.min(0.42, 0.24 * picoNivel * boostBatida);
             ctx.beginPath();
-            ctx.arc(px, py, raioPonto * 1.9, 0, Math.PI * 2);
+            ctx.arc(px, py, raioHaloAnel, 0, Math.PI * 2);
             ctx.fill();
-            ctx.globalAlpha = Math.min(0.95, 0.5 + 0.45 * picoNivel);
+            ctx.globalAlpha = Math.min(0.96, (0.5 + 0.45 * picoNivel) * Math.min(1.15, boostBatida));
             ctx.beginPath();
             ctx.arc(px, py, raioPonto, 0, Math.PI * 2);
             ctx.fill();
           } else {
-            const p = pontasLinha[i];
-            if (!p || !(p.alcance > 0)) continue;
-            const compPico = Math.min(p.alcance, Math.max(larguraBarraSegura, picoNivel * p.alcance));
+            if (!pontasLinhaOk[i] || !(pontasLinhaAlcance[i] > 0)) continue;
+            const alcanceI = pontasLinhaAlcance[i];
+            const compPico = Math.min(alcanceI, Math.max(larguraBarraSegura, picoNivel * alcanceI));
             const yPico = Math.max(
-              raioPonto + 2,
-              Math.min(altura - raioPonto - 2, p.base - (p.lado || 1) * (compPico + 2)),
+              margemPainel,
+              Math.min(altura - margemPainel, pontasLinhaBase[i] - (pontasLinhaLado[i] || 1) * (compPico + 2)),
             );
+            const px = pontasLinhaX[i];
             ctx.fillStyle = cor;
-            ctx.globalAlpha = Math.min(0.3, 0.22 * picoNivel);
+            ctx.globalAlpha = Math.min(0.38, 0.22 * picoNivel * boostBatida);
             ctx.beginPath();
-            ctx.arc(p.x, yPico, raioPonto * 1.85, 0, Math.PI * 2);
+            ctx.arc(px, yPico, raioHaloPainel, 0, Math.PI * 2);
             ctx.fill();
-            ctx.globalAlpha = Math.min(0.92, 0.48 + 0.42 * picoNivel);
+            ctx.globalAlpha = Math.min(0.95, (0.48 + 0.42 * picoNivel) * Math.min(1.15, boostBatida));
             ctx.beginPath();
-            ctx.arc(p.x, yPico, raioPonto, 0, Math.PI * 2);
+            ctx.arc(px, yPico, raioPonto, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -4854,18 +4600,28 @@ export function desenhar(ctx, {
       }
       // 2026-10-27 (premium): no `normal`, um campo de luz suave segue as pontas das barras
       // (o `appendRowHalo` deles). `fill` e nao `stroke`: a contagem de tracos nao muda.
-      const ptsL = pontasLinha.filter(Boolean);
-      if (!circular && ptsL.length >= 8 && typeof ctx.fill === 'function' && typeof ctx.closePath === 'function') {
+      if (!circular && qtdPontasLinha >= 8 && typeof ctx.fill === 'function' && typeof ctx.closePath === 'function') {
         ctx.save();
         ctx.fillStyle = cor;
         const esp = Math.max(1.5, passo * 0.7);
-        for (const [fator, alfa] of [[2.4, 0.04], [1.6, 0.07], [0.9, 0.1]]) {
+        for (const [fator, alfa] of CAMADAS_CAMPO_PAINEL) {
           const d = esp * fator;
           ctx.globalAlpha = alfa;
           ctx.beginPath();
-          ctx.moveTo(ptsL[0].x, ptsL[0].y - d);
-          for (let k = 1; k < ptsL.length; k++) ctx.lineTo(ptsL[k].x, ptsL[k].y - d);
-          for (let k = ptsL.length - 1; k >= 0; k--) ctx.lineTo(ptsL[k].x, ptsL[k].y + d * 0.4);
+          let iniciou = false;
+          for (let k = 0; k < n; k++) {
+            if (!pontasLinhaOk[k]) continue;
+            if (!iniciou) {
+              ctx.moveTo(pontasLinhaX[k], pontasLinhaY[k] - d);
+              iniciou = true;
+            } else {
+              ctx.lineTo(pontasLinhaX[k], pontasLinhaY[k] - d);
+            }
+          }
+          for (let k = n - 1; k >= 0; k--) {
+            if (!pontasLinhaOk[k]) continue;
+            ctx.lineTo(pontasLinhaX[k], pontasLinhaY[k] + d * 0.4);
+          }
           ctx.closePath();
           ctx.fill();
         }
@@ -4881,8 +4637,7 @@ export function desenhar(ctx, {
     // 2026-10-27 (premium, v2): campo de luz que SEGUE as pontas reais das barras (o
     // `appendRingHalo` deles). Faixa fechada preenchida, em camadas com alfa gaussiano;
     // `fill` e nao `stroke`, para nao mexer na contagem de tracos das barras.
-    const pontas = pontasDoAnel.filter(Boolean);
-    if (circular && pontas.length >= 8 && typeof ctx.fill === 'function' && typeof ctx.closePath === 'function') {
+    if (circular && qtdPontasAnel >= 8 && typeof ctx.fill === 'function' && typeof ctx.closePath === 'function') {
       ctx.save();
       let estilo = cor;
       if (typeof ctx.createConicGradient === 'function') {
@@ -4895,30 +4650,65 @@ export function desenhar(ctx, {
         } catch { estilo = cor; }
       }
       ctx.fillStyle = estilo;
-      const espalha = Math.max(2, larguraBarraDoCampo(pontas, passo));
+      const espalha = Math.max(2, larguraBarraDoCampo(null, passo));
       // do mais largo e fraco ao mais estreito: o composto aproxima a gaussiana
-      const camadas = [[2.2, 0.05], [1.5, 0.08], [0.9, 0.12]];
-      for (const [fator, alfa] of camadas) {
+      for (const [fator, alfa] of CAMADAS_CAMPO_ANEL) {
         const d = espalha * fator;
         ctx.globalAlpha = alfa;
         ctx.beginPath();
-        for (let k = 0; k <= pontas.length; k++) {
-          const p = pontas[k % pontas.length];
-          const x = cx + (p.r + d) * Math.cos(p.a);
-          const y = cy + (p.r + d) * Math.sin(p.a);
-          if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        let primeiroIdx = -1;
+        for (let k = 0; k < n; k++) {
+          if (!pontasAnelOk[k]) continue;
+          const x = cx + (pontasAnelR[k] + d) * pontasAnelCos[k];
+          const y = cy + (pontasAnelR[k] + d) * pontasAnelSin[k];
+          if (primeiroIdx < 0) {
+            ctx.moveTo(x, y);
+            primeiroIdx = k;
+          } else {
+            ctx.lineTo(x, y);
+          }
         }
-        for (let k = pontas.length; k >= 0; k--) {
-          const p = pontas[k % pontas.length];
-          const x = cx + (p.r - d * 0.4) * Math.cos(p.a);
-          const y = cy + (p.r - d * 0.4) * Math.sin(p.a);
-          ctx.lineTo(x, y);
+        if (primeiroIdx >= 0) {
+          ctx.lineTo(
+            cx + (pontasAnelR[primeiroIdx] + d) * pontasAnelCos[primeiroIdx],
+            cy + (pontasAnelR[primeiroIdx] + d) * pontasAnelSin[primeiroIdx],
+          );
+          ctx.lineTo(
+            cx + (pontasAnelR[primeiroIdx] - d * 0.4) * pontasAnelCos[primeiroIdx],
+            cy + (pontasAnelR[primeiroIdx] - d * 0.4) * pontasAnelSin[primeiroIdx],
+          );
+          for (let k = n - 1; k >= 0; k--) {
+            if (!pontasAnelOk[k]) continue;
+            const x = cx + (pontasAnelR[k] - d * 0.4) * pontasAnelCos[k];
+            const y = cy + (pontasAnelR[k] - d * 0.4) * pontasAnelSin[k];
+            ctx.lineTo(x, y);
+          }
         }
         ctx.closePath();
         ctx.fill();
       }
       ctx.restore();
     }
+  }
+
+  // Onda de choque espectral radial expandindo ao redor do disco nas batidas fortes
+  // (ativa apenas quando `tocando` e `choque` em `0.02..0.98`; zero chamadas sem `choque`).
+  if (tocando > 0 && choque > 0.02 && choque < 0.98 && (circular || forma === 'onda')) {
+    const raioMaximoChoque = Math.max(4, raioDoCanvas - 2);
+    const raioBaseChoque = ladoDoAro && ladoDoAro > 0
+      ? Math.min(raioMaximoChoque - 6, ladoDoAro / 2)
+      : (circular && m
+          ? Math.min(Math.max(4, raioDoCanvas - 32), m.meio * 0.82)
+          : Math.max(4, raioDoCanvas * 0.68));
+    desenharOndaDeChoque(ctx, {
+      cx,
+      cy,
+      raioBase: raioBaseChoque,
+      raioCanvas: raioDoCanvas,
+      choque,
+      cor,
+      agudos,
+    });
   }
 
   return desenhadas;
@@ -5363,7 +5153,7 @@ export function desenharOHalo(ctx, {
   // canvas, em vez de à volta da capa. MEDIDO: com o `desenhar` corrigido, a
   // tinta mais perto ficou a `139..145 px` (o anel novo) e a mais longe em
   // **`234..237`** — *o anel ANTIGO, este.*
-  ladoDoAro = null, forma = 'barras',
+  ladoDoAro = null, forma = 'barras', choque = 0, agudos = 0,
 } = {}) {
   if (!ctx || !largura || !altura) return 0;
 
@@ -5578,8 +5368,9 @@ export function desenharOHalo(ctx, {
     // 2026-10-27: o sigma vem da geometria (fonte unica), limitado pelo que cabe.
     const sigma = sigmaDoAnel;
     const raioDoAnel = raio + HALO.offsets[anel] * HALO.sigmaDaEspessura * sigma;
+    const brilhoAgudosHalo = agudos > 0 ? (1 + 0.14 * Math.max(0, Math.min(1, agudos))) : 1;
     // **A cobertura gaussiana** — *o alfa do anel, e a razao de o brilho «respirar».*
-    ctx.globalAlpha = Math.max(0, Math.min(1, opacidade * HALO.cobertura[anel]));
+    ctx.globalAlpha = Math.max(0, Math.min(1, opacidade * HALO.cobertura[anel] * brilhoAgudosHalo));
     ctx.beginPath();
     for (let i = 0; i <= passos; i++) {
       const t = (i / passos) * Math.PI * 2;

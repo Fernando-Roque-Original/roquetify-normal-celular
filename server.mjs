@@ -1,10 +1,11 @@
 // ***E o `#2298` acrescentou o `readFileSync`*** *— *para o `/favicon.ico` poder
 // servir o `icons/roquetify.svg`: *o `createReadStream` funciona, *mas o SVG tem
 // `479` bytes *e um stream para meio kB e' mais maquinaria do que o problema.
-import { createReadStream, readFileSync, statSync } from "node:fs";
-import { mkdir, open, unlink } from "node:fs/promises";
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -27,7 +28,7 @@ import { isVideoId, resolveYouTubeAudio, searchYouTubeMusic, topTracksDoArtista 
 // *A BUSCA EXPANDIDA usa o YouTube normal (`www.youtube.com`, client `WEB`).*
 // *Medido: o InnerTube do YouTube Music so' devolve cartoes de musica, sem
 // `lengthText` — e o do YouTube devolve `videoRenderer` com duracao E canal.*
-import { searchYouTubeVideos } from "./src/youtube-video-search.mjs";
+import { searchYouTubeVideos, ranquearVideosExpandidos } from "./src/youtube-video-search.mjs";
 import { searchSoundCloud, resolveSoundCloudSegments, mapSoundCloudTrack } from "./src/soundcloud.mjs";
 import { createLyricsDiscovery } from "./src/lyrics-discovery.mjs";
 // **A prova do byte unico.** *"Uma URL que existe nao e uma URL que serve."*
@@ -39,23 +40,34 @@ const lyricsDiscovery = createLyricsDiscovery({ apiKey: () => process.env.MUSIXM
 import { searchBandcamp, resolveBandcampAudio } from "./src/bandcamp.mjs";
 import { ranquear, artistaDaConsulta, normalizar } from "./src/rank.mjs";
 import { consultasEmProgressao } from "./src/titulo-nucleo.mjs";
-import { createHmac } from "node:crypto";
-import { fetchPlaylistImport } from "./src/playlist-import-providers.mjs";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { fetchPlaylistImport, tokenAnonimoDoSpotify } from "./src/playlist-import-providers.mjs";
 // O RELATORIO DE FONTES. Mostra quais fontes foram candidatas e por que
 // uma venceu — sem URL assinada, sem token, sem credencial.
 import { relatorioDeFontes } from "./src/fontes-candidatas.mjs?v=76";
 import { normalizeImportCompleteness } from "./src/playlist-import.mjs?v=70";
 import { createSpotifyAuth } from "./src/spotify-auth.mjs";
 import { createYouTubeAuth } from "./src/youtube-auth.mjs";
+import { createOAuthDefaults } from "./src/oauth-defaults.mjs";
+import { createLocalLibrary } from "./src/biblioteca-local-node.mjs";
+import { createLanSyncManager } from "./src/lan-sync.mjs";
+import { comTagId3 } from "./src/tags-de-audio.mjs";
 import { createRecordingCandidates, recordingDurationMatches, recordingIdentityMatches } from "./src/recording-candidates.mjs";
 import { limparTituloParaFingerprint, limparArtistaParaFingerprint, normalizarCanonico } from "./src/track-fingerprint.mjs";
 import {
   normalizarTextoMusical,
   limparTituloCanonica,
   ehProvavelUploaderHandle,
+  extrairArtistaETituloEmbutidos,
   deduplicarGravacoesEquivalentes,
   intercalarRadioDoArtista
 } from "./src/fila-inteligente.mjs";
+import {
+  limparArtistaParaLetra,
+  limparTituloParaLetra,
+  gerarCandidatosDeBuscaDeLetra,
+  converterParaLetraSimples
+} from "./src/lyrics.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
@@ -109,7 +121,7 @@ const apiCache = new Map();
 const API_TTL = 5 * 60 * 1000;
 let spotifyAccessTokenCache = { token: "", expiresAt: 0 };
 const USER_AGENT = "Roquetify/5.1 (desktop public-music player)";
-const REMOTE_CATEGORIES = new Set(["all", "tracks", "artists", "albums", "playlists", "stations"]);
+const REMOTE_CATEGORIES = new Set(["all", "tracks", "artists", "albums", "playlists", "stations", "videos"]);
 const RADIO_HOSTS = [
   "https://de1.api.radio-browser.info",
   "https://de2.api.radio-browser.info",
@@ -1009,6 +1021,7 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
         trackName: "",
         duration: 0,
         limit: optionsOrLimit,
+        sameArtist: false,
         signal: legacySignal
       }
     : {
@@ -1016,13 +1029,15 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
         trackName: String(optionsOrLimit?.trackName ?? "").trim(),
         duration: Math.max(0, Math.round(Number(optionsOrLimit?.duration) || 0)),
         limit: Number(optionsOrLimit?.limit) || 20,
+        sameArtist: Boolean(optionsOrLimit?.sameArtist),
         signal: optionsOrLimit?.signal ?? legacySignal
       };
 
   const artistName = chamadaLegada && /^\d+$/.test(textoEntrada) ? "" : textoEntrada;
   const trackName = opcoes.trackName;
   const duration = opcoes.duration;
-  const limit = Math.max(5, Math.min(40, Math.round(opcoes.limit) || 20));
+  const limit = Math.max(5, Math.min(50, Math.round(opcoes.limit) || 20));
+  const sameArtist = opcoes.sameArtist;
   const signal = opcoes.signal;
 
   const deezer = async (pathOrUrl) => {
@@ -1035,16 +1050,18 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
   const idLimpo = String(opcoes.artistId ?? "").replace(/^deezer:/i, "").trim();
   let resolvedId = /^\d+$/.test(idLimpo) ? idLimpo : "";
   const artistaPareceUploader = Boolean(artistName && ehProvavelUploaderHandle(artistName));
-  let canonicalArtistName = artistName && !artistaPareceUploader ? artistName : "";
+  const embutido = extrairArtistaETituloEmbutidos(trackName, artistName);
+  const tituloBusca = embutido.tituloExtraido || limparTituloCanonica(trackName);
+  const artistaEfetivo = embutido.artistaExtraido || (artistName && !artistaPareceUploader ? artistName : "");
+  let canonicalArtistName = artistaEfetivo;
 
-  if (!resolvedId && trackName) {
-    const limpoTrack = limparTituloCanonica(trackName);
-    const alvoTrackNorm = normalizarTextoMusical(limpoTrack);
-    const artistaPreferidoNorm = artistaPareceUploader ? "" : normalizarTextoMusical(artistName);
+  if (!resolvedId && tituloBusca) {
+    const alvoTrackNorm = normalizarTextoMusical(tituloBusca);
+    const artistaPreferidoNorm = normalizarTextoMusical(artistaEfetivo);
 
-    if (limpoTrack && alvoTrackNorm) {
-      if (artistName && !artistaPareceUploader) {
-        const qComArtista = `track:"${limpoTrack}" artist:"${artistName}"`;
+    if (alvoTrackNorm) {
+      if (artistaEfetivo) {
+        const qComArtista = `track:"${tituloBusca}" artist:"${artistaEfetivo}"`;
         const buscaComArtista = await deezer(
           `https://api.deezer.com/search?q=${encodeURIComponent(qComArtista)}&limit=10`
         ).catch(() => null);
@@ -1056,13 +1073,13 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
         );
         if (hitComArtista) {
           resolvedId = String(hitComArtista.artist.id);
-          canonicalArtistName = String(hitComArtista.artist.name ?? artistName).trim();
+          canonicalArtistName = String(hitComArtista.artist.name ?? artistaEfetivo).trim();
         }
       }
 
       if (!resolvedId) {
         const buscaPorTitulo = await deezer(
-          `https://api.deezer.com/search?q=${encodeURIComponent(limpoTrack)}&limit=15`
+          `https://api.deezer.com/search?q=${encodeURIComponent(tituloBusca)}&limit=15`
         ).catch(() => null);
         const hitPorTitulo = escolherHitDeezerPorFaixa(
           buscaPorTitulo?.data,
@@ -1078,24 +1095,60 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
     }
   }
 
-  if (!resolvedId && artistName && !artistaPareceUploader) {
+  if (!resolvedId && artistaEfetivo) {
     const buscaArtista = await deezer(
-      `https://api.deezer.com/search/artist?q=${encodeURIComponent(artistName)}&limit=10`
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(artistaEfetivo)}&limit=10`
     );
     const candidatos = (buscaArtista?.data ?? []).filter((a) => a && /^\d+$/.test(String(a.id ?? "")));
-    const alvoArtistaNorm = normalizarTextoMusical(artistName);
+    const alvoArtistaNorm = normalizarTextoMusical(artistaEfetivo);
+    const alvoTokens = alvoArtistaNorm ? alvoArtistaNorm.split(" ").filter(Boolean) : [];
     const exatos = candidatos
       .filter((a) => normalizarTextoMusical(a.name ?? "") === alvoArtistaNorm)
       .sort((a, b) => (Number(b.nb_fan) || 0) - (Number(a.nb_fan) || 0));
-    const escolhido = exatos[0] ?? candidatos[0] ?? null;
+    const parciais = !exatos.length && alvoTokens.length <= 1 && alvoArtistaNorm.length >= 2
+      ? candidatos
+          .filter((a) => {
+            const cn = normalizarTextoMusical(a.name ?? "");
+            return cn && (cn.startsWith(alvoArtistaNorm) || alvoArtistaNorm.startsWith(cn));
+          })
+          .sort((a, b) => (Number(b.nb_fan) || 0) - (Number(a.nb_fan) || 0))
+      : [];
+    const escolhido = exatos[0] ?? parciais[0] ?? null;
     if (escolhido) {
       resolvedId = String(escolhido.id);
-      canonicalArtistName = String(escolhido.name ?? artistName).trim();
+      canonicalArtistName = String(escolhido.name ?? artistaEfetivo).trim();
     }
   }
 
   if (!resolvedId) {
     return { items: [], related: [], resolvedArtist: null };
+  }
+
+  if (sameArtist) {
+    const topPayload = await deezer(
+      `https://api.deezer.com/artist/${encodeURIComponent(resolvedId)}/top?limit=${Math.max(30, limit)}`
+    );
+    const todasDoArtista = (topPayload?.data ?? []).map(mapDeezerTrack).filter(Boolean);
+    if (!canonicalArtistName && todasDoArtista[0]?.creator) {
+      canonicalArtistName = todasDoArtista[0].creator;
+    }
+    const alvoNorm = normalizarTextoMusical(canonicalArtistName || artistaEfetivo);
+    const tituloSementeNorm = normalizarTextoMusical(tituloBusca);
+    const filtradas = todasDoArtista.filter((item) => {
+      const tNorm = normalizarTextoMusical(limparTituloCanonica(item?.name ?? ""));
+      if (!tNorm) return false;
+      if (tituloSementeNorm && tNorm === tituloSementeNorm) return false;
+      const itemArtId = String(item?.artistRemoteId ?? "").replace(/^deezer:/i, "").trim();
+      if (itemArtId && itemArtId === resolvedId) return true;
+      const cNorm = normalizarTextoMusical(item?.creator ?? "");
+      return !alvoNorm || !cNorm || cNorm === alvoNorm || cNorm.includes(alvoNorm) || alvoNorm.includes(cNorm);
+    });
+    const items = deduplicarGravacoesEquivalentes(filtradas, { colapsarPorTitulo: true }).slice(0, limit);
+    return {
+      items,
+      related: [],
+      resolvedArtist: { id: resolvedId, name: canonicalArtistName || artistaEfetivo || artistName }
+    };
   }
 
   const [topPayload, relatedPayload] = await Promise.all([
@@ -1122,15 +1175,15 @@ async function deezerArtistRadio(artistNameOrId, optionsOrLimit = {}, legacySign
   const items = intercalarRadioDoArtista({
     faixasSemente,
     gruposRelacionados,
-    sementeTitulo: trackName,
-    sementeArtista: canonicalArtistName || artistName,
+    sementeTitulo: tituloBusca || trackName,
+    sementeArtista: canonicalArtistName || artistaEfetivo || artistName,
     limite: limit
   });
 
   return {
     items,
     related: relatedRaw.map(mapDeezerArtist).filter(Boolean),
-    resolvedArtist: { id: resolvedId, name: canonicalArtistName || artistName }
+    resolvedArtist: { id: resolvedId, name: canonicalArtistName || artistaEfetivo || artistName }
   };
 }
 
@@ -1146,16 +1199,33 @@ async function deezerCollection(type, id, controller, response) {
   };
   try {
     if (type === "artists") {
-      const [artist, top, related] = await Promise.all([
+      const [artist, top, related, albumsPayload] = await Promise.all([
         deezer(`artist/${encodeURIComponent(id)}`),
         deezer(`artist/${encodeURIComponent(id)}/top?limit=50`),
-        deezer(`artist/${encodeURIComponent(id)}/related?limit=8`).catch(() => null)
+        deezer(`artist/${encodeURIComponent(id)}/related?limit=8`).catch((err) => { void err; return null; }),
+        deezer(`artist/${encodeURIComponent(id)}/albums?limit=24`).catch((err) => { void err; return null; })
       ]);
       const tracks = (top?.data ?? []).map(mapDeezerTrack).filter(Boolean);
+      const artistName = String(artist?.name ?? "").trim();
+      const albums = (albumsPayload?.data ?? [])
+        .map((item) => {
+          const mapped = mapDeezerAlbum({
+            ...item,
+            artist: item?.artist?.name ? item.artist : { name: artistName || "Artista" },
+          });
+          if (!mapped) return null;
+          return {
+            ...mapped,
+            ...(item?.release_date ? { releaseDate: String(item.release_date) } : {}),
+            ...(item?.record_type ? { recordType: String(item.record_type) } : {}),
+          };
+        })
+        .filter(Boolean);
       const value = {
         collection: mapDeezerArtist(artist),
         tracks,
         related: (related?.data ?? []).map(mapDeezerArtist).filter(Boolean).slice(0, 8),
+        albums,
         provider: "Deezer"
       };
       return sendJson(response, 200, remember(key, value));
@@ -1705,7 +1775,7 @@ async function searchYouTubeVideoCatalog(query, limit, signal) {
   const videos = await searchYouTubeVideos(query, Math.min(25, limit), signal);
   return {
     items: videos.map((video) => ({
-      id: `ytmusic:${video.videoId}`,
+      id: `ytvideo:${video.videoId}`,
       videoId: video.videoId,
       // *Uma seccao PROPRIA na tela (opcao C do operador):* *nao vai misturado
       // com as faixas, e sim numa lista com o nome do que e'.* *A chave
@@ -1718,6 +1788,9 @@ async function searchYouTubeVideoCatalog(query, limit, signal) {
       // *`durationSeconds` — o mesmo nome que todos os outros mapeadores gravam*
       // *(`L1434` explica porque nao pode ser `duration`).*
       durationSeconds: Math.max(0, Math.round(Number(video.duration) || 0)),
+      isLive: Boolean(video.isLive),
+      artworkUrl: video.artworkUrl || `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+      viewCountText: String(video.viewCountText ?? "").trim(),
       streamUrl: `ytmusic:${video.videoId}`,
       playbackType: "audio",
       source: "youtube-video",
@@ -1852,6 +1925,85 @@ function cachedYouTubeAudio(key) {
   return value;
 }
 
+const innerTubeLoudnessCache = new Map();
+const INNERTUBE_LOUDNESS_MAX = 500;
+let loudnessTapCount = 0;
+let loudnessTapBaseFetch = null;
+let loudnessTapWrapper = null;
+
+function registrarLoudnessCache(videoId, loudnessDb) {
+  if (!isVideoId(videoId)) return;
+  if (innerTubeLoudnessCache.size >= INNERTUBE_LOUDNESS_MAX) {
+    const oldest = innerTubeLoudnessCache.keys().next().value;
+    if (oldest !== undefined) innerTubeLoudnessCache.delete(oldest);
+  }
+  innerTubeLoudnessCache.set(videoId, Number.isFinite(loudnessDb) ? loudnessDb : null);
+}
+
+/**
+ * Resolve audio via InnerTube capturando `playerConfig.audioConfig.loudnessDb`
+ * na mesma chamada `/youtubei/v1/player` (zero requisicoes extras ao YouTube).
+ */
+async function resolverYouTubeAudioComLoudness(videoId, signal, preferirParaGravar = false) {
+  if (loudnessTapCount === 0) {
+    loudnessTapBaseFetch = globalThis.fetch;
+    const base = loudnessTapBaseFetch;
+    loudnessTapWrapper = async function fetchComCapturaLoudness(input, init) {
+      const response = await base(input, init);
+      const href = typeof input === "string" ? input : String(input?.url ?? input ?? "");
+      if (href.includes("/youtubei/v1/player") && response && response.ok && typeof response.clone === "function") {
+        let reqVideoId = "";
+        if (typeof init?.body === "string") {
+          try {
+            const parsedBody = JSON.parse(init.body);
+            if (isVideoId(parsedBody?.videoId)) reqVideoId = parsedBody.videoId;
+          } catch (erroBody) {
+            void erroBody;
+          }
+        }
+        try {
+          const payload = await response.clone().json();
+          const targetId = reqVideoId || (isVideoId(payload?.videoDetails?.videoId) ? payload.videoDetails.videoId : "");
+          if (targetId) {
+            const rawLoudness = payload?.playerConfig?.audioConfig?.loudnessDb;
+            const parsedLoudness = rawLoudness === null || rawLoudness === undefined || rawLoudness === ""
+              ? NaN
+              : Number(rawLoudness);
+            registrarLoudnessCache(targetId, Number.isFinite(parsedLoudness) ? parsedLoudness : null);
+          }
+        } catch (erroClone) {
+          void erroClone;
+        }
+      }
+      return response;
+    };
+    globalThis.fetch = loudnessTapWrapper;
+  }
+  loudnessTapCount += 1;
+  try {
+    const resolved = await resolveYouTubeAudio(videoId, signal, preferirParaGravar);
+    if (!resolved) return null;
+    const rawFromResolved = resolved.loudnessDb;
+    const fromResolved = rawFromResolved === null || rawFromResolved === undefined || rawFromResolved === ""
+      ? NaN
+      : Number(rawFromResolved);
+    const cachedLoudness = innerTubeLoudnessCache.has(videoId) ? innerTubeLoudnessCache.get(videoId) : null;
+    const loudnessDb = Number.isFinite(fromResolved)
+      ? fromResolved
+      : (Number.isFinite(cachedLoudness) ? cachedLoudness : null);
+    return { ...resolved, loudnessDb };
+  } finally {
+    loudnessTapCount -= 1;
+    if (loudnessTapCount === 0) {
+      if (globalThis.fetch === loudnessTapWrapper && loudnessTapBaseFetch) {
+        globalThis.fetch = loudnessTapBaseFetch;
+      }
+      loudnessTapBaseFetch = null;
+      loudnessTapWrapper = null;
+    }
+  }
+}
+
 /** Resolve a URL do vídeo, respeitando a expiração assinada e o teto do cache. */
 async function youTubeMusicStream(url, request, response) {
   const videoId = String(url.searchParams.get("videoId") ?? "").trim();
@@ -1862,8 +2014,11 @@ async function youTubeMusicStream(url, request, response) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      resolved = await resolveYouTubeAudio(videoId, controller.signal);
-    } catch { resolved = null; }
+      resolved = await resolverYouTubeAudioComLoudness(videoId, controller.signal);
+    } catch (erroResolve) {
+      void erroResolve;
+      resolved = null;
+    }
     finally { clearTimeout(timer); }
     if (!resolved) return sendJson(response, 502, { error: "Nenhum áudio disponível para esta faixa." });
     remember(key, resolved);
@@ -1910,6 +2065,10 @@ async function youTubeMusicStream(url, request, response) {
     prova = { estado, resposta: null, motivo: String(erro?.message ?? erro).slice(0, 80) };
   }
 
+  const loudnessDb = Number.isFinite(resolved.loudnessDb)
+    ? resolved.loudnessDb
+    : (Number.isFinite(innerTubeLoudnessCache.get(videoId)) ? innerTubeLoudnessCache.get(videoId) : null);
+
   return sendJson(response, 200, {
     url: resolved.url,
     mimeType: resolved.mimeType,
@@ -1918,6 +2077,7 @@ async function youTubeMusicStream(url, request, response) {
     name: resolved.title,
     creator: resolved.author,
     provider: "YouTube Music",
+    loudnessDb,
     // **O campo novo.** *`playable` e o normal; `dead-url` diz que a URL veio
     // e nao serve — e `skipped` diz que a prova nao pode ser feita.*
     streamState: estado,
@@ -2070,8 +2230,11 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
   const key = preferirMp4 ? `ytmusic-audio:m4a:${videoId}` : `ytmusic-audio:${videoId}`;
   let resolved = cachedYouTubeAudio(key);
   if (!resolved) {
-    try { resolved = await resolveYouTubeAudio(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4); }
-    catch { resolved = null; }
+    try { resolved = await resolverYouTubeAudioComLoudness(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4); }
+    catch (erroResolveStream) {
+      void erroResolveStream;
+      resolved = null;
+    }
     if (signal.aborted) return;
     if (!resolved) return sendJson(response, 502, { error: "Nenhum áudio disponível para esta faixa." });
     remember(key, resolved);
@@ -2187,7 +2350,7 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
     if ([401, 403, 410].includes(upstream.status)) {
       await upstream.body?.cancel();
       esquece(key);
-      resolved = await resolveYouTubeAudio(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4);
+      resolved = await resolverYouTubeAudioComLoudness(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4);
       if (signal.aborted) return;
       if (!resolved) return sendJson(response, 502, { error: "Não foi possível renovar o áudio desta faixa." });
       remember(key, resolved);
@@ -2246,11 +2409,15 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
 
   // Só anunciar áudio depois de a fonte aceitar o pedido (ou a renovação).
   const { total, inicio, fim } = range;
+  const streamLoudnessDb = Number.isFinite(resolved.loudnessDb)
+    ? resolved.loudnessDb
+    : (Number.isFinite(innerTubeLoudnessCache.get(videoId)) ? innerTubeLoudnessCache.get(videoId) : null);
   const headers = {
     "Content-Type": resolved.mimeType ?? "audio/webm",
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
-    ...(resolved.duration ? { "X-Audio-Duration": String(resolved.duration) } : {})
+    ...(resolved.duration ? { "X-Audio-Duration": String(resolved.duration) } : {}),
+    ...(Number.isFinite(streamLoudnessDb) ? { "X-Roquetify-Loudness-Db": String(streamLoudnessDb) } : {})
   };
   // -------------------------------------------------------------------------
   // `Content-Range` SO EXISTE EM `206`
@@ -2323,12 +2490,74 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
  * no Android sob `libnode.so`), captura o erro de disco e responde JSON 500
  * sem derrubar o servidor.
  */
+function localizarFfmpegDownload() {
+  const candidatos = [
+    process.resourcesPath ? join(process.resourcesPath, "app.asar.unpacked", "bin", "ffmpeg.exe") : "",
+    join(root, "bin", "ffmpeg.exe"),
+    join(root, "bin", "ffmpeg"),
+  ].filter(Boolean);
+  for (const candidato of candidatos) {
+    try {
+      if (existsSync(candidato)) return candidato;
+    } catch (erroStat) {
+      void erroStat;
+    }
+  }
+  return "ffmpeg";
+}
+
+function transcodificarAudioParaMp3(ffmpegBin, entrada, saida, signal) {
+  return new Promise((resolve) => {
+    let stderr = "";
+    let processo;
+    try {
+      processo = spawn(
+        ffmpegBin,
+        ["-y", "-loglevel", "error", "-i", entrada, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", saida],
+        { windowsHide: true }
+      );
+    } catch (erroSpawn) {
+      return resolve({ ok: false, motivo: String(erroSpawn?.message ?? erroSpawn) });
+    }
+    const onAbort = () => {
+      try { processo.kill(); } catch (erroKill) { void erroKill; }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    processo.stderr?.on("data", (pedaco) => { stderr += pedaco.toString(); });
+    processo.once("error", (erroProc) => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve({ ok: false, motivo: String(erroProc?.message ?? erroProc) });
+    });
+    processo.once("close", (codigo) => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve({ ok: codigo === 0, motivo: stderr.trim().slice(0, 200) || `código ${codigo}` });
+    });
+  });
+}
+
+async function abrirArquivoSemColisao(dirDownloads, baseSegura, extensao) {
+  for (let tentativa = 1; tentativa <= 999; tentativa += 1) {
+    const candidatoNome = tentativa === 1 ? `${baseSegura}.${extensao}` : `${baseSegura} (${tentativa}).${extensao}`;
+    const candidatoCaminho = join(dirDownloads, candidatoNome);
+    try {
+      const handle = await open(candidatoCaminho, "wx");
+      return { handle, fileName: candidatoNome, caminho: candidatoCaminho };
+    } catch (erroOpen) {
+      if (erroOpen?.code === "EEXIST") continue;
+      throw erroOpen;
+    }
+  }
+  throw Object.assign(new Error("Muitos arquivos com o mesmo nome na pasta de downloads."), { code: "EEXIST_LIMIT" });
+}
+
 async function downloadParaFicheiro(url, request, response) {
   const videoId = String(url.searchParams.get("videoId") ?? url.searchParams.get("id") ?? "").trim();
   const titulo = String(url.searchParams.get("titulo") ?? url.searchParams.get("title") ?? "").trim();
   const artista = String(url.searchParams.get("artista") ?? url.searchParams.get("artist") ?? "").trim();
   const album = String(url.searchParams.get("album") ?? "").trim();
-  const extFinal = "m4a";
+  const extPedida = String(url.searchParams.get("ext") ?? url.searchParams.get("formato") ?? "m4a").trim().toLowerCase();
+  const querMp3 = extPedida === "mp3";
+  let extFinal = querMp3 ? "mp3" : "m4a";
 
   if (!isVideoId(videoId)) {
     return sendJson(response, 400, { ok: false, erro: "videoId inválido ou ausente." });
@@ -2355,6 +2584,7 @@ async function downloadParaFicheiro(url, request, response) {
 
   let caminhoCriado = null;
   let handleArquivo = null;
+  let pastaTemp = null;
   try {
     const key = `ytmusic-audio:m4a:${videoId}`;
     let resolved = cachedYouTubeAudio(key);
@@ -2390,24 +2620,25 @@ async function downloadParaFicheiro(url, request, response) {
     }
 
     let fileName = `${baseSegura}.${extFinal}`;
-    for (let tentativa = 1; tentativa <= 999; tentativa += 1) {
-      const candidatoNome = tentativa === 1 ? `${baseSegura}.${extFinal}` : `${baseSegura} (${tentativa}).${extFinal}`;
-      const candidatoCaminho = join(dirDownloads, candidatoNome);
+    let caminhoBrutoTemp = "";
+    if (querMp3) {
+      pastaTemp = await mkdtemp(join(tmpdir(), "roquetify-dl-"));
+      caminhoBrutoTemp = join(pastaTemp, "origem.m4a");
+      handleArquivo = await open(caminhoBrutoTemp, "wx");
+    } else {
       try {
-        handleArquivo = await open(candidatoCaminho, "wx");
-        fileName = candidatoNome;
-        caminhoCriado = candidatoCaminho;
-        break;
+        const aberto = await abrirArquivoSemColisao(dirDownloads, baseSegura, "m4a");
+        handleArquivo = aberto.handle;
+        fileName = aberto.fileName;
+        caminhoCriado = aberto.caminho;
       } catch (erroOpen) {
-        if (erroOpen?.code === "EEXIST") continue;
         return sendJson(response, 500, {
           ok: false,
-          erro: `Não foi possível criar o ficheiro de download (${erroOpen?.code || erroOpen?.message || "EACCES"}).`
+          erro: erroOpen?.code === "EEXIST_LIMIT"
+            ? erroOpen.message
+            : `Não foi possível criar o ficheiro de download (${erroOpen?.code || erroOpen?.message || "EACCES"}).`
         });
       }
-    }
-    if (!handleArquivo || !caminhoCriado) {
-      return sendJson(response, 500, { ok: false, erro: "Muitos arquivos com o mesmo nome na pasta de downloads." });
     }
 
     const MAX_CHUNKS = 400;
@@ -2494,7 +2725,43 @@ async function downloadParaFicheiro(url, request, response) {
 
     await handleArquivo.close();
     handleArquivo = null;
-    const caminhoFinal = caminhoCriado;
+
+    let bytesFinais = offset;
+    let convertido = false;
+    let aviso = "";
+    let caminhoFinal = caminhoCriado;
+
+    if (querMp3) {
+      const saidaTempMp3 = join(pastaTemp, "convertido.mp3");
+      const conv = await transcodificarAudioParaMp3(localizarFfmpegDownload(), caminhoBrutoTemp, saidaTempMp3, controller.signal);
+      let payloadFinal;
+      if (conv.ok) {
+        const brutoMp3 = await readFile(saidaTempMp3);
+        const comTag = comTagId3(brutoMp3, {
+          titulo: titulo || resolved.title || baseSegura,
+          artista: artista || resolved.author || "",
+          album,
+        });
+        payloadFinal = comTag.bytes;
+        extFinal = "mp3";
+        convertido = true;
+      } else {
+        payloadFinal = await readFile(caminhoBrutoTemp);
+        extFinal = "m4a";
+        convertido = false;
+        aviso = "ffmpeg indisponível neste ambiente; arquivo salvo em .m4a.";
+      }
+      const abertoFinal = await abrirArquivoSemColisao(dirDownloads, baseSegura, extFinal);
+      handleArquivo = abertoFinal.handle;
+      fileName = abertoFinal.fileName;
+      caminhoCriado = abertoFinal.caminho;
+      await handleArquivo.writeFile(payloadFinal);
+      await handleArquivo.close();
+      handleArquivo = null;
+      bytesFinais = payloadFinal.byteLength;
+      caminhoFinal = caminhoCriado;
+    }
+
     caminhoCriado = null;
 
     return sendJson(response, 200, {
@@ -2505,7 +2772,9 @@ async function downloadParaFicheiro(url, request, response) {
       artista: artista || resolved.author || "",
       album,
       formato: extFinal,
-      bytes: offset,
+      ...(querMp3 ? { formatoSolicitado: "mp3", convertido } : {}),
+      ...(aviso ? { aviso } : {}),
+      bytes: bytesFinais,
     });
   } catch (erroDownload) {
     if (handleArquivo) {
@@ -2529,6 +2798,9 @@ async function downloadParaFicheiro(url, request, response) {
     controller.abort();
     if (handleArquivo) {
       try { await handleArquivo.close(); } catch (erroCloseFinal) { void erroCloseFinal; }
+    }
+    if (pastaTemp) {
+      try { await rm(pastaTemp, { recursive: true, force: true }); } catch (erroRm) { void erroRm; }
     }
   }
 }
@@ -3513,7 +3785,7 @@ async function searchMusic(url, request, response) {
   }
   // *O `expandida` ENTRA na chave — *sem isso, ligar o botao servia a resposta
   // guardada da busca normal e parecia nao fazer nada.*
-  const key = JSON.stringify(["search", query.toLocaleLowerCase("pt-BR"), category, offset, limit, Boolean(youtubeKey), Boolean(process.env.MUSIXMATCH_API_KEY), expandida]);
+  const key = JSON.stringify(["search:v2", query.toLocaleLowerCase("pt-BR"), category, offset, limit, Boolean(youtubeKey), Boolean(process.env.MUSIXMATCH_API_KEY), expandida]);
   const cached = cachedValue(key);
   if (cached) return sendJson(response, 200, cached);
 
@@ -3521,201 +3793,71 @@ async function searchMusic(url, request, response) {
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const tasks = [];
-    if (category !== "stations") {
-      tasks.push(runProvider("audius", "Audius", () => searchAudius(query, category, limit, offset, controller.signal)));
-      tasks.push(runProvider("deezer", "Deezer", () => searchDeezer(query, category, limit, offset, controller.signal)));
-    }
-    if (spotifyClientId && spotifyClientSecret && category !== "stations") {
-      tasks.push(runProvider("spotify", "Spotify", () => searchSpotify(query, category, limit, offset, controller.signal)));
-    }
-    if (["all", "tracks"].includes(category)) {
-      if (automaticLyrics && process.env.MUSIXMATCH_API_KEY) {
-        tasks.push(runProvider("lyrics-search", "Correspondências na letra", () =>
-          lyricsDiscovery.search(phrase, { signal: controller.signal, limit, offset })));
+    if (category === "videos") {
+      tasks.push(runProvider("youtube-video", "Vídeos do YouTube", () => searchYouTubeVideoCatalog(query, 25, controller.signal)));
+    } else {
+      if (category !== "stations") {
+        tasks.push(runProvider("audius", "Audius", () => searchAudius(query, category, limit, offset, controller.signal)));
+        tasks.push(runProvider("deezer", "Deezer", () => searchDeezer(query, category, limit, offset, controller.signal)));
       }
-      tasks.push(runProvider("youtube-music", "YouTube Music", () => searchYouTubeMusicCatalog(automaticLyrics ? phrase : query, limit, offset, controller.signal)));
-      // ------------------------------------------------------------------
-      // AS FAIXAS MAIS FAMOSAS DO ARTISTA — o "artist:top:tracks"
-      // ------------------------------------------------------------------
-      //
-      // O defeito do usuario, textual: "pesquise por exemplo somente bk la no
-      // app e nao apareceu nenhuma musica do author BK como no spotify que ao
-      // buscar o nome do author aparece as musicas mais famosas".
-      //
-      // Ele esta certo, e a causa foi MEDIDA. O Spotify nao resolve isso por
-      // texto: a engenharia reversa do cliente oficial revelou a string
-      //
-      //     https://open.spotify.com/artist/%s:top:tracks
-      //
-      // ou seja, o Spotify trata `artista:top:tracks` como um URI COMPOSTO e
-      // consulta o CATALOGO daquele artista. Nao busca "BK" e torce para o
-      // artista certo aparecer — ele pergunta ao catalogo do artista.
-      //
-      // Medido nas tres fontes textuais que o app usa, com a busca "BK":
-      //
-      //     Deezer:  Bk(65 fas) | BK(38) | bk(52) | BK(31) | BK'(427.010)
-      //              -> o artista pedido em 5o lugar. A fonte NAO ordena por
-      //                 popularidade; ordena por semelhanca textual, e "BK"
-      //                 casa melhor com "BK" do que com "BK'". Sao 6.570x de
-      //                 diferenca em fas, e o homonimo de 65 fas vem primeiro.
-      //     iTunes:  5 artistas chamados "BK" antes do "Bk'" correto.
-      //     Spotify oficial: `configured=False` — endpoint morto.
-      //
-      // O caminho que funciona e o YouTube Music por InnerTube, que o app ja
-      // usa para o audio. Medido: buscar "BK" devolve, nos cinco primeiros,
-      // CINCO faixas do canal do artista — o mesmo comportamento do Spotify.
-      //
-      // Por isso esta tarefa nao e um "a mais": e a correcao do defeito. Ela
-      // usa a MESMA maquina de ranking das outras (entra em `items` e passa
-      // por `ranquear`), entao nao ha caminho privilegiado — a identidade
-      // continua sendo julgada por `pontuarIdentidade` como todo o resto.
-      //
-      // `nomeDeArtistaDaConsulta` devolve "" quando a consulta NAO nomeia um
-      // artista, e nesse caso nada e adicionado.
-      const artistaPedido = nomeDeArtistaDaConsulta(query);
-      if (artistaPedido && offset === 0) {
-        tasks.push(runProvider("youtube-artista", "Artista (YouTube Music)", () => searchArtistaTopFaixas(artistaPedido, query, limit, controller.signal)));
+      if (spotifyClientId && spotifyClientSecret && category !== "stations") {
+        tasks.push(runProvider("spotify", "Spotify", () => searchSpotify(query, category, limit, offset, controller.signal)));
       }
-      // O SoundCloud entrega faixa COMPLETA, sem o teto de ~768 KB que o
-      // googlevideo impõe. Por isso ele entra na busca junto das fontes
-      // principais. Ver TETO-DO-GOOGLEVIDEO.txt.
-      tasks.push(runProvider("soundcloud", "SoundCloud", () => searchSoundCloud(query, Math.min(10, limit), controller.signal)));
-      // O Bandcamp entrega faixa COMPLETA com seek, sem conta e sem teto
-      // (medido: 3.238.346 bytes = 202 s de uma faixa de 202 s). Entrou
-      // depois da varredura do GitHub, que mostrou o Bandcamp na lista de
-      // provedores do spotDL e o Roquetify sem ele.
-      tasks.push(runProvider("bandcamp", "Bandcamp", () => searchBandcamp(query, Math.min(8, limit), controller.signal)));
-      tasks.push(runProvider("itunes", "iTunes", () => searchItunes(query, limit, offset, controller.signal)));
-      tasks.push(runProvider("musicbrainz", "MusicBrainz", () => searchMusicBrainz(query, limit, offset, controller.signal, Boolean(youtubeKey))));
-      // ====================================================================
-      // O YouTube NA BUSCA — *e a BUSCA EXPANDIDA nao precisa de chave*
-      // ====================================================================
-      // *Duas portas, e a segunda e' a da feature:*
-      //
-      //   com chave (`youtubeKey`) ... `searchYouTube` da Data API, com `${query} music`
-      //   expandida (sem chave) ...... `searchYouTubeVideoCatalog`: *o InnerTube do
-      //                               YouTube Music **sem** o `params` de musica —
-      //                               *e' o que devolve «1 hora de lofi brasileiro».*
-      //
-      // *Por isso a condicao deixa de ser so' `youtubeKey`.*
-      if (offset === 0 && (youtubeKey || expandida)) tasks.push(runProvider("youtube", "YouTube", () => (
-        youtubeKey
-          ? searchYouTube(expandida ? query : `${query} music`, expandida ? Math.min(25, Math.max(10, limit)) : Math.min(10, limit), controller.signal, youtubeKey)
-          : searchYouTubeVideoCatalog(query, 25, controller.signal)
-      )));
-      tasks.push(runProvider("internet-archive", "Internet Archive", () => searchInternetArchive(query, Math.min(6, limit), offset, controller.signal)));
-    }
-    if (["all", "stations"].includes(category) && offset === 0) {
-      tasks.push(runProvider("radio-browser", "Radio Browser", () => searchRadioBrowser(query, Math.min(10, limit), controller.signal)));
+      if (["all", "tracks"].includes(category)) {
+        if (automaticLyrics && process.env.MUSIXMATCH_API_KEY) {
+          tasks.push(runProvider("lyrics-search", "Correspondências na letra", () =>
+            lyricsDiscovery.search(phrase, { signal: controller.signal, limit, offset })));
+        }
+        tasks.push(runProvider("youtube-music", "YouTube Music", () => searchYouTubeMusicCatalog(automaticLyrics ? phrase : query, limit, offset, controller.signal)));
+        const artistaPedido = nomeDeArtistaDaConsulta(query);
+        if (artistaPedido && offset === 0) {
+          tasks.push(runProvider("youtube-artista", "Artista (YouTube Music)", () => searchArtistaTopFaixas(artistaPedido, query, limit, controller.signal)));
+        }
+        tasks.push(runProvider("soundcloud", "SoundCloud", () => searchSoundCloud(query, Math.min(10, limit), controller.signal)));
+        tasks.push(runProvider("bandcamp", "Bandcamp", () => searchBandcamp(query, Math.min(8, limit), controller.signal)));
+        tasks.push(runProvider("itunes", "iTunes", () => searchItunes(query, limit, offset, controller.signal)));
+        tasks.push(runProvider("musicbrainz", "MusicBrainz", () => searchMusicBrainz(query, limit, offset, controller.signal, Boolean(youtubeKey))));
+        if (offset === 0 && youtubeKey) {
+          tasks.push(runProvider("youtube", "YouTube", () => searchYouTube(`${query} music`, Math.min(10, limit), controller.signal, youtubeKey)));
+        }
+        if (offset === 0 && expandida && category === "all") {
+          tasks.push(runProvider("youtube-video", "Vídeos do YouTube", () => searchYouTubeVideoCatalog(query, 25, controller.signal)));
+        }
+        tasks.push(runProvider("internet-archive", "Internet Archive", () => searchInternetArchive(query, Math.min(6, limit), offset, controller.signal)));
+      }
+      if (["all", "stations"].includes(category) && offset === 0) {
+        tasks.push(runProvider("radio-browser", "Radio Browser", () => searchRadioBrowser(query, Math.min(10, limit), controller.signal)));
+      }
     }
     const providers = await Promise.all(tasks);
     const successful = providers.filter((provider) => provider.ok);
     if (!successful.length) return sendJson(response, 502, { error: "Todos os catálogos públicos estão indisponíveis.", providers: providers.map(publicProviderStatus) });
 
-    // ========================================================================
-    // A ORDEM DOS RESULTADOS — o defeito de relevância, corrigido aqui
-    // ========================================================================
-    //
-    // ANTES: `deduplicate(successful.flatMap(...))`.
-    //
-    // Isso concatena os provedores na ordem em que as tarefas foram
-    // empilhadas — SoundCloud, Bandcamp, iTunes, MusicBrainz, Internet
-    // Archive, Deezer, Audius... — e o `deduplicate` deixa passar a PRIMEIRA
-    // ocorrência. Como o flatMap junta tudo antes, a posição final era pura
-    // ordem de provedor.
-    //
-    // O efeito medido, busca real "the weeknd blinding lights":
-    //
-    //     1. [audius] The Weeknd Blinding Lights - [COVER]
-    //     2. [audius] The Weeknd - Blinding lights (Pivalk Remix)
-    //     3. [audius] The Weeknd - Blinding Lights (DJ Luciano Ve…)
-    //     4. [audius] the weeknd - blinding lights (soldat remix)
-    //     5. [audius] Blinding Lights (The Weeknd Cover)
-    //
-    // Nove dos dez primeiros eram cover ou remix. A gravação oficial ESTAVA
-    // na resposta (a Deezer a devolveu) e não aparecia.
-    //
-    // O erro de raciocínio: eu tratei "fonte que toca inteiro" e "gravação
-    // certa" como se fossem a MESMA qualidade. São duas dimensões
-    // independentes. Ordenar por qualidade de reprodução primeiro produz
-    // exatamente o resultado acima.
-    //
-    // AGORA: `ranquear()` ordena por IDENTIDADE musical (nome/artista
-    // cobertos pela consulta, penalidade para cover/remix/ao vivo, bônus de
-    // ISRC) e usa a qualidade de reprodução apenas como DESEMPATE.
-    //
-    // O escopo de cada provedor vem da MESMA tabela que `/api/providers`
-    // publica, então não há duas fontes de verdade sobre o que é "full".
-    // ========================================================================
+    const allProviderItems = successful.flatMap((provider) => provider.items);
+    const rawVideos = allProviderItems.filter((item) => item.type === "videos");
+    const rawCatalog = allProviderItems.filter((item) => item.type !== "videos");
+    const rankedVideos = ranquearVideosExpandidos(query, rawVideos);
+
+    if (category === "videos") {
+      const pagedVideos = rankedVideos.slice(offset, offset + limit);
+      const value = {
+        items: pagedVideos,
+        nextOffset: offset + limit < rankedVideos.length ? offset + limit : null,
+        provider: successful.map((provider) => provider.label).join(" + "),
+        providers: providers.map(publicProviderStatus),
+        counts: { videos: rankedVideos.length },
+        artistMatch: null
+      };
+      remember(key, value);
+      return sendJson(response, 200, value);
+    }
+
     const escopos = new Map(tabelaDeProvedores(request, youtubeKey).map((p) => [p.id, p]));
-    // `category` desce para o rankeador: em "all" as FAIXAS sobem na frente
-    // de artistas/albuns/playlists. Medido no navegador real antes disso —
-    // busca "anitta envolver" mostrava 4 artistas e 1 album antes da
-    // primeira faixa, e a gravacao oficial nao aparecia na tela. Ver o
-    // comentario de PESO_DE_CATEGORIA em src/rank.mjs.
     let items = deduplicarGravacoesEquivalentes(
-      ranquear(query, successful.flatMap((provider) => provider.items), escopos, category)
+      ranquear(query, rawCatalog, escopos, category)
         .filter((item) => category === "all" || item.type === category)
     )
-      // ======================================================================
-      // UMA AMOSTRA NAO ANUNCIA A DURACAO DA GRAVACAO QUE ELA CORTA
-      // ======================================================================
-      //
-      // MEDIDO, no navegador, com "Arde Outra Vez" do Thalles Roberto:
-      //
-      //     card        "Arde Outra Vez"  ·  7:10  (430s)
-      //     audio        parava aos 30s
-      //
-      // A duracao do card vinha do RESOLVEDOR (a gravacao inteira, 430s); o
-      // audio clicavel era a AMOSTRA de 30s do Deezer. O numero era verdadeiro
-      // sobre a gravacao e falso sobre o que o botao fazia —“ e era o numero
-      // que o usuario usava para decidir se valia clicar.
-      //
-      // ESTADO ATUAL, MEDIDO (371 faixas em 7 buscas):
-      //
-      //     youtube-resolve   271 faixas   172 com previewUrl
-      //     audio             199 faixas     0 com previewUrl
-      //     (vazio)            26 faixas     0 com previewUrl
-      //
-      //     rebaixamentos por esta linha: 0
-      //
-      // Ou seja: HOJE ESTA LINHA NAO FAZ NADA. O item 2 ja deu caminho
-      // integral a toda fonte que traz amostra, entao nenhuma faixa satisfaz
-      // a condicao do rebaixamento (nao-integral E com previewUrl). Isto
-      // ficou aqui como GUARDA, e nao como conserto: `mapDeezerTrack` ainda
-      // carrega `previewUrl` de reserva, e basta um provedor novo entrar com
-      // `playbackType` fora de RESOLVE_INTEGRAL para o defeito de 30s voltar.
-      // A guarda custa um `map` sobre uma lista ja montada.
-      //
-      // A ordem importa: isto roda DEPOIS do `filter`, e nao antes. O
-      // rankeador usa `durationSeconds` para julgar proximidade (a tolerancia
-      // adaptativa do item 4) e precisa do numero verdadeiro para julgar. Quem
-      // ve o item como PROMESSA e o cliente, e e por isso que o rebaixamento
-      // acontece na saida, nao na entrada.
       .map((item) => duracaoHonesta(item));
-
-    // ======================================================================
-    // A BUSCA EXPANDIDA tem SECCAO PROPRIA — opcao C do operador
-    // ======================================================================
-    // MEDIDO, com `expandida=1`, na busca "lofi 3 horas estudo":
-    //
-    //     itens: 37 · o provedor `youtube` correu (19 sem ele)
-    //     e o video certo ESTAVA na lista — «Estude comigo [pomodoro] 📚 3 horas
-    //     de música lofi», `durationSeconds: 10804` — *mas ficava no fim, porque
-    //     `ordenarPorIdentidade` pontua por IDENTIDADE musical e o `name` de um
-    //     video nao cobre "lofi 3 horas estudo".*
-    //
-    // > ### ***"O operador recusou ordenar por DURACAO — e tem razao: pode querer
-    // > ### um lofi curto que nao e faixa de catalogo. E escolheu a opcao **C**:
-    // > ### os videos numa SECCAO propria, no fim."***
-    //
-    // *Como funciona:* *os itens do YouTube ja' nascem com `type: "videos"`
-    // (`searchYouTubeVideoCatalog`), e `videos` e' a ULTIMA chave de
-    // `CATEGORY_LABELS` em `src/search.js`.* *Logo o `sections` que o `search.js`
-    // monta (`L121`) os poe numa lista separada, no fim — *sem eu tocar na ordem
-    // do rankeador e sem filtrar nada por duracao.*
-    // *Aqui nao ha nada a fazer: *a separacao e' consequencia da chave.*
-    void expandida;
 
     // Frase de letra não precisa estar no TÍTULO. Preserve a ordem sugerida
     // pelo catálogo musical, sem confundir sugestão com confirmação textual.
@@ -3730,38 +3872,12 @@ async function searchMusic(url, request, response) {
       const promotedIds = new Set(promoted.map(item => item.id));
       items = [...promoted, ...items.filter(item => !promotedIds.has(item.id))];
     }
+    const artistMatch = promoted.length ? null : artistaDaConsulta(items, query);
+    if (category === "all" && rankedVideos.length) {
+      items = [...items, ...rankedVideos];
+    }
     const counts = items.reduce((summary, item) => ({ ...summary, [item.type]: (summary[item.type] ?? 0) + 1 }), {});
     const offsets = successful.map((provider) => provider.nextOffset).filter(Number.isFinite);
-    // ========================================================================
-    // O SINAL DE ARTISTA SOBE PARA O FRONT
-    // ========================================================================
-    //
-    // DIAGNOSTICO, medido no Chrome. Busca "bk" mostrava:
-    //
-    //     CARTAO HERO   "Amanhecer"  —  BK' · Musicas
-    //     badge         "Melhor correspondencia"
-    //     SECOES        [Musicas] primeiro, [Artistas] segundo
-    //
-    // A secao de artistas estava certa e ja existia — `BK'` era o primeiro
-    // dela. O defeito era o cartao grande mostrar uma GRAVACAO quando o
-    // usuario digitou o nome de um ARTISTA, e a secao de artista vir depois
-    // da de musicas. No Spotify, "bk" abre com o artista.
-    //
-    // POR QUE NAO RESOLVI DENTRO DO RANQUEADOR: tentei, e a medicao me
-    // desmentiu. Subi o peso de `artists` de 0 para 1000 e a posicao ficou em
-    // 136 de 174 — igual. O motivo e estrutural: 132 faixas (peso 2000) vem
-    // antes de 16 artistas (peso 1000), entao o artista e o ultimo grupo por
-    // construcao. Nenhum peso conserta isso. E tem uma razao mais forte: a
-    // tela NAO usa a lista plana — ela usa `result.sections`, agrupado por
-    // tipo em `src/search.js`. O peso certo estava no caminho errado.
-    //
-    // A correcao e de APRESENTACAO, e depende de uma pergunta so: a consulta
-    // nomeia um artista? O sinal ja existia e ja estava provado dentro de
-    // `ordenarPorIdentidade`; agora ele sai do modulo e o front decide com
-    // ele. MEDIDO: "bk" devolve `BK'` (427.011 seguidores); "adele hello"
-    // devolve null, e nesse caso o hero continua sendo a gravacao — que e o
-    // certo, porque ali o usuario pediu uma musica.
-    const artistMatch = promoted.length ? null : artistaDaConsulta(items, query);
     const value = {
       items,
       nextOffset: offsets.length ? Math.max(...offsets) : null,
@@ -3861,15 +3977,17 @@ async function spotifyCollection(type, id, controller, response) {
     const token = await spotifyAccessToken(signal);
     if (!token) return sendJson(response, 400, { error: "Spotify não está configurado." });
     if (type === "artists") {
-      const [artist, top, related] = await Promise.all([
+      const [artist, top, related, albumsPayload] = await Promise.all([
         spotifyRequest(`/v1/artists/${encodeURIComponent(id)}`, token, signal),
         spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/top-tracks?market=BR`, token, signal),
-        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/related-artists`, token, signal).catch(() => ({ artists: [] }))
+        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/related-artists`, token, signal).catch((err) => { void err; return { artists: [] }; }),
+        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/albums?include_groups=album,single&market=BR&limit=24`, token, signal).catch((err) => { void err; return { items: [] }; })
       ]);
       const value = {
         collection: mapSpotifyArtist(artist),
         tracks: (top?.tracks ?? []).map(mapSpotifyTrack).filter(Boolean),
         related: (related?.artists ?? []).map(mapSpotifyArtist).filter(Boolean).slice(0, 8),
+        albums: (albumsPayload?.items ?? []).map(mapSpotifyAlbum).filter(Boolean),
         provider: "Spotify"
       };
       return sendJson(response, 200, remember(key, value));
@@ -3913,9 +4031,23 @@ async function spotifyCollection(type, id, controller, response) {
 async function musicCollection(url, response) {
   const type = String(url.searchParams.get("type") ?? "");
   const rawId = String(url.searchParams.get("id") ?? "").trim();
-  if (!rawId.startsWith("deezer:") && !rawId.startsWith("spotify:")) return sendJson(response, 400, { error: "Coleção inválida." });
-  const provider = rawId.startsWith("deezer:") ? "deezer" : "spotify";
-  const id = (provider === "deezer" ? rawId.slice("deezer:".length) : String(rawId.split(":").pop())).replace(/[^a-zA-Z0-9_-]/g, "");
+  let provider = "";
+  let id = "";
+  if (rawId.startsWith("deezer:")) {
+    provider = "deezer";
+    id = String(rawId.split(":").pop() ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+  } else if (rawId.startsWith("spotify:")) {
+    provider = "spotify";
+    id = String(rawId.split(":").pop() ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+  } else if (rawId.startsWith("audius:")) {
+    provider = "audius";
+    id = String(rawId.split(":").pop() ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+  } else if (/^[a-zA-Z0-9_-]{1,64}$/.test(rawId)) {
+    provider = "audius";
+    id = rawId;
+  } else {
+    return sendJson(response, 400, { error: "Coleção inválida." });
+  }
   if (!id || !["artists", "albums", "playlists"].includes(type)) return sendJson(response, 400, { error: "Coleção inválida." });
   if (provider === "deezer") {
     const controller = new AbortController();
@@ -3931,22 +4063,38 @@ async function musicCollection(url, response) {
       return await spotifyCollection(type, id, controller, response);
     } finally { clearTimeout(timer); }
   }
-  const key = `collection:${type}:${id}`;
+  const key = `collection:audius:${type}:${id}`;
   const cached = cachedValue(key);
   if (cached) return sendJson(response, 200, cached);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
-  const request = async (path) => (await requestJson(`https://api.audius.co/v1/${path}?app_name=Roquetify`, controller.signal)).data;
   try {
+    const host = await audiusHost(controller.signal).catch((err) => { void err; return "https://api.audius.co"; });
+    const request = async (path) => (await requestJson(`${host}/v1/${path}?app_name=Roquetify`, controller.signal)).data;
     const isArtist = type === "artists";
-    const [entityPayload, trackPayload] = await Promise.all([
-      request(isArtist ? `users/${id}` : `playlists/${id}`),
-      request(isArtist ? `users/${id}/tracks` : `playlists/${id}/tracks`)
+    const [entityPayload, trackPayload, playlistsPayload] = await Promise.all([
+      request(isArtist ? `users/${encodeURIComponent(id)}` : `playlists/${encodeURIComponent(id)}`),
+      request(isArtist ? `users/${encodeURIComponent(id)}/tracks` : `playlists/${encodeURIComponent(id)}/tracks`),
+      isArtist
+        ? request(`users/${encodeURIComponent(id)}/playlists`).catch((err) => { void err; return []; })
+        : Promise.resolve([])
     ]);
     const entity = Array.isArray(entityPayload) ? entityPayload[0] : entityPayload;
     const collection = isArtist ? mapAudiusUser(entity) : mapAudiusPlaylist(entity);
     const tracks = (Array.isArray(trackPayload) ? trackPayload : []).map(mapAudiusTrack).filter(Boolean);
-    return sendJson(response, 200, remember(key, { collection, tracks, provider: "Audius" }));
+    const albums = isArtist
+      ? (Array.isArray(playlistsPayload) ? playlistsPayload : [])
+        .filter((item) => item?.is_album === true)
+        .map(mapAudiusPlaylist)
+        .filter(Boolean)
+        .slice(0, 24)
+      : undefined;
+    return sendJson(response, 200, remember(key, {
+      collection,
+      tracks,
+      ...(isArtist ? { albums } : {}),
+      provider: "Audius"
+    }));
   } catch (error) {
     return sendJson(response, 502, { error: error.name === "AbortError" ? "A coleção demorou demais para carregar." : "A coleção pública está temporariamente indisponível." });
   } finally { clearTimeout(timer); }
@@ -4087,7 +4235,7 @@ function normalizarTextoLrcLib(texto) {
  * Seleciona o melhor candidato de `/api/search` do LRCLIB (adaptado de lrclib@ffdfed4, MIT).
  * Respeita tolerancias +-2s / +-4s / +-12s, rejeita desvios >15s e prefere syncedLyrics.
  */
-export function escolherCandidatoLrcLib(lista, { trackName = "", artistName = "", duration = 0 } = {}) {
+export function escolherCandidatoLrcLib(lista, { trackName = "", artistName = "", duration = 0, aceitarDuracaoFlexivel = false } = {}) {
   if (!Array.isArray(lista) || !lista.length) return null;
   const alvoTitulo = normalizarTextoLrcLib(trackName);
   const alvoArtista = normalizarTextoLrcLib(artistName);
@@ -4112,10 +4260,17 @@ export function escolherCandidatoLrcLib(lista, { trackName = "", artistName = ""
     if (alvoArtista && candArtista === alvoArtista) score += 20;
 
     const candDur = Number(cand.duration) || 0;
+    let foraJanela = false;
     if (durEsperada > 0 && candDur > 0) {
       const diff = Math.abs(candDur - durEsperada);
-      if (diff > 15) continue;
-      if (diff <= 2) score += 50;
+      if (diff > 15) {
+        if (!aceitarDuracaoFlexivel || !alvoTitulo || !alvoArtista) continue;
+        // Só resgata duração divergente (ex.: clipe com intro/outro longo) quando título e artista casam bem.
+        const tituloExato = candTitulo === alvoTitulo || normalizarTextoLrcLib(limparTituloParaLetra(cand.trackName ?? cand.name, cand.artistName ?? "")) === alvoTitulo;
+        if (!tituloExato) continue;
+        foraJanela = true;
+        score -= 15;
+      } else if (diff <= 2) score += 50;
       else if (diff <= 4) score += 30;
       else if (diff <= 12) score += 10;
     }
@@ -4126,7 +4281,7 @@ export function escolherCandidatoLrcLib(lista, { trackName = "", artistName = ""
 
     if (score > melhorScore) {
       melhorScore = score;
-      melhor = cand;
+      melhor = foraJanela ? { ...cand, _duracaoDivergente: true } : cand;
     }
   }
   return melhor;
@@ -4287,16 +4442,28 @@ async function findLyrics(url, response) {
 
     // 4a tentativa: /api/search estruturado (sem `q`) SOMENTE em 404 — NUNCA apos 503
     let lyrics = null;
+    const paresBuscados4 = new Set();
+    const marcarPar4 = (t, a) => {
+      const chave = `${String(t ?? "").trim().toLocaleLowerCase("pt-BR")}|${String(a ?? "").trim().toLocaleLowerCase("pt-BR")}`;
+      if (paresBuscados4.has(chave)) return false;
+      paresBuscados4.add(chave);
+      return true;
+    };
+    const artistLimpoOnda13 = limparArtistaParaLetra(artistaLimpoCache) || artistaLimpoCache;
     if (apiResponse.ok) {
       lyrics = await apiResponse.json();
     } else if (apiResponse.status === 404 && !sobrecarregado) {
+      const buscaTrack = limpoCache ?? trackName;
+      const buscaArtist = artistLimpoOnda13;
+      marcarPar4(buscaTrack, buscaArtist);
       const busca = new URL("https://lrclib.net/api/search");
-      busca.searchParams.set("track_name", limpoCache ?? trackName);
-      busca.searchParams.set("artist_name", artistaLimpoCache);
+      busca.searchParams.set("track_name", buscaTrack);
+      busca.searchParams.set("artist_name", buscaArtist);
       const searchResp = await fetchLrcLib(busca, controller.signal);
       if (searchResp.ok) {
         const lista = await searchResp.json().catch(() => []);
-        lyrics = escolherCandidatoLrcLib(lista, { trackName: limpoCache ?? trackName, artistName: artistaLimpoCache, duration });
+        lyrics = escolherCandidatoLrcLib(lista, { trackName: buscaTrack, artistName: buscaArtist, duration })
+          ?? escolherCandidatoLrcLib(lista, { trackName: buscaTrack, artistName: buscaArtist, duration, aceitarDuracaoFlexivel: true });
       } else if (searchResp.status === 503) {
         sobrecarregado = true;
       }
@@ -4323,13 +4490,68 @@ async function findLyrics(url, response) {
       }
     }
 
-    // Fallback lyrics.ovh em qualquer falha do LRCLIB (404 ou 503)
+    // 4c tentativa (Onda 13): candidatos limpos ("- Topic"/VEVO, split "Artista - Música",
+    // artista principal em feats e versão de estúdio) + resgate de duração para videoclipes.
+    const candidatosOnda13 = gerarCandidatosDeBuscaDeLetra({ trackName, artistName });
+    if (!lyrics && !sobrecarregado && apiResponse.status === 404) {
+      let extrasTentados = 0;
+      for (const cand of candidatosOnda13) {
+        if (extrasTentados >= 3) break;
+        if (!marcarPar4(cand.track, cand.artist)) continue;
+        extrasTentados += 1;
+        const buscaExtra = new URL("https://lrclib.net/api/search");
+        buscaExtra.searchParams.set("track_name", cand.track);
+        buscaExtra.searchParams.set("artist_name", cand.artist);
+        const respExtra = await fetchLrcLib(buscaExtra, controller.signal);
+        if (respExtra.ok) {
+          const listaExtra = await respExtra.json().catch(() => []);
+          const achada = escolherCandidatoLrcLib(listaExtra, { trackName: cand.track, artistName: cand.artist, duration })
+            ?? escolherCandidatoLrcLib(listaExtra, { trackName: cand.track, artistName: cand.artist, duration, aceitarDuracaoFlexivel: true });
+          if (achada) {
+            lyrics = achada;
+            break;
+          }
+        } else if (respExtra.status === 503) {
+          sobrecarregado = true;
+          break;
+        }
+      }
+    }
+
+    // Se a letra foi resgatada com divergência de duração > 22s (ex.: clipe com intro longa),
+    // entrega texto plano limpo sem timestamps errados para não dessincronizar a tela.
+    if (lyrics && lyrics._duracaoDivergente && duration > 0 && Number(lyrics.duration) > 0 && Math.abs(Number(lyrics.duration) - duration) > 22) {
+      const planoResgatado = String(lyrics.plainLyrics ?? "").trim() || converterParaLetraSimples(lyrics.syncedLyrics);
+      if (planoResgatado) {
+        lyrics = { ...lyrics, plainLyrics: planoResgatado, syncedLyrics: null };
+      }
+    }
+
+    // Fallback lyrics.ovh em qualquer falha do LRCLIB (404 ou 503) — usando artista/título limpos
     if (!lyrics) {
-      const alternativa = await lyricsOvh(limpoCache ?? tituloSemAoVivo(trackName) ?? trackName, artistName).catch(() => null);
+      const paresOvh = [];
+      const vistosOvh = new Set();
+      const porOvh = (t, a) => {
+        const tl = String(t ?? "").trim();
+        const al = String(a ?? "").trim();
+        if (!tl || !al) return;
+        const k = `${tl.toLocaleLowerCase("pt-BR")}|${al.toLocaleLowerCase("pt-BR")}`;
+        if (vistosOvh.has(k)) return;
+        vistosOvh.add(k);
+        paresOvh.push({ track: tl, artist: al });
+      };
+      for (const c of candidatosOnda13.slice(0, 2)) porOvh(c.track, c.artist);
+      porOvh(limpoCache ?? tituloSemAoVivo(trackName) ?? trackName, artistLimpoOnda13 || artistName);
+
+      let alternativa = null;
+      for (const par of paresOvh.slice(0, 2)) {
+        alternativa = await lyricsOvh(par.track, par.artist).catch(() => null);
+        if (alternativa) break;
+      }
       if (alternativa) {
         const doOvh = {
           lyrics: {
-            id: null, trackName, artistName, instrumental: false,
+            id: null, trackName, artistName: artistLimpoOnda13 || artistName, instrumental: false,
             plainLyrics: alternativa.plainLyrics, syncedLyrics: null
           },
           provider: "lyrics.ovh"
@@ -4364,6 +4586,104 @@ async function findLyrics(url, response) {
 function redirect(response, location) {
   response.writeHead(302, { location, "cache-control": "no-store" });
   response.end();
+}
+
+function escapeCallbackHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function sendOAuthCallbackHtml(response, { ok, providerLabel = "Conta", accountLabel = "", detail = "" }) {
+  const provider = escapeCallbackHtml(providerLabel);
+  const account = escapeCallbackHtml(accountLabel);
+  const title = ok ? `${provider} conectado — Roquetify` : `Erro ao conectar ${provider} — Roquetify`;
+  const heading = ok
+    ? `${provider} conectado ao Roquetify`
+    : `Não foi possível conectar ao ${provider}`;
+  const bodyText = ok
+    ? "Conta conectada ao Roquetify! Você já pode fechar esta guia e voltar para a janela do Roquetify."
+    : escapeCallbackHtml(detail || `Não foi possível concluir a autorização do ${providerLabel}. Feche esta guia e tente novamente no Roquetify.`);
+  const accent = ok ? "#1db954" : "#f05252";
+  const badge = ok ? "✓" : "!";
+  const accountLine = ok && account ? `<p class="account">Conta: <strong>${account}</strong></p>` : "";
+  const html = `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: #0a0a0d;
+    color: #f4f4f6;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    width: 100%;
+    max-width: 440px;
+    padding: 32px 28px;
+    border-radius: 16px;
+    background: #141419;
+    border: 1px solid #262630;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  }
+  .badge {
+    width: 52px;
+    height: 52px;
+    margin: 0 auto 18px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    font-size: 24px;
+    font-weight: 700;
+    color: #0a0a0d;
+    background: ${accent};
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: 20px;
+    line-height: 1.3;
+    font-weight: 600;
+  }
+  p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: #b8b8c4;
+  }
+  .account {
+    margin-top: 14px;
+    color: #e4e4ec;
+  }
+</style>
+</head>
+<body>
+  <main>
+    <div class="badge" aria-hidden="true">${badge}</div>
+    <h1>${heading}</h1>
+    <p>${bodyText}</p>
+    ${accountLine}
+  </main>
+</body>
+</html>`;
+  response.writeHead(ok ? 200 : 400, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'"
+  });
+  response.end(html);
 }
 
 async function streamRadio(url, response) {
@@ -4423,7 +4743,8 @@ async function relatedMusic(url, response) {
   const bruto = String(url.searchParams.get("artist") ?? "").trim();
   const trackName = String(url.searchParams.get("track") ?? url.searchParams.get("title") ?? "").trim().slice(0, 160);
   const duration = Math.max(0, Math.round(Number(url.searchParams.get("duration")) || 0));
-  const limit = Math.max(5, Math.min(40, Number(url.searchParams.get("limit")) || 20));
+  const limit = Math.max(5, Math.min(50, Number(url.searchParams.get("limit")) || 20));
+  const sameArtist = /^(?:1|true|yes|sim)$/i.test(String(url.searchParams.get("sameArtist") ?? "").trim());
   // id puro continua aceito; qualquer outra coisa e tratada como nome.
   // `artistId=deezer:4633500` e `artist=4633500` produzem o mesmo id.
   const idDoParam = idBruto.replace(/^deezer:/i, "");
@@ -4432,9 +4753,10 @@ async function relatedMusic(url, response) {
   if (!id && !artistName && !trackName) {
     return sendJson(response, 400, { error: "Informe o id ou o nome de um artista do Deezer." });
   }
-  const trackKey = normalizarTextoMusical(limparTituloCanonica(trackName));
-  const artistKey = normalizarTextoMusical(artistName);
-  const key = `related:${id || "nome:" + artistKey}:track:${trackKey}:dur:${duration}:${limit}`;
+  const embutido = extrairArtistaETituloEmbutidos(trackName, artistName);
+  const trackKey = normalizarTextoMusical(embutido.tituloExtraido || limparTituloCanonica(trackName));
+  const artistKey = normalizarTextoMusical(embutido.artistaExtraido || artistName);
+  const key = `related:${id || "nome:" + artistKey}:track:${trackKey}:dur:${duration}:same:${sameArtist ? 1 : 0}:${limit}`;
   const cached = cachedValue(key, 15 * 60 * 1000);
   if (cached) return sendJson(response, 200, cached);
   const controller = new AbortController();
@@ -4448,6 +4770,7 @@ async function relatedMusic(url, response) {
         trackName,
         duration,
         limit,
+        sameArtist,
         signal: controller.signal
       });
     } catch (error) {
@@ -4462,7 +4785,7 @@ async function relatedMusic(url, response) {
         remember(key, {
           items: radio.items,
           related: radio.related,
-          provider: "Deezer · rádio do artista",
+          provider: sameArtist ? "Deezer · mesmo artista" : "Deezer · rádio do artista",
           ...(radio.resolvedArtist ? { artist: radio.resolvedArtist } : {})
         })
       );
@@ -4472,16 +4795,24 @@ async function relatedMusic(url, response) {
     // quando o artista é conhecido, evitando deriva lexical para outro gênero).
     const artistaFallback = String(
       radio?.resolvedArtist?.name
+      || embutido.artistaExtraido
       || (artistName && !ehProvavelUploaderHandle(artistName) ? artistName : "")
     ).trim();
 
     if (artistaFallback && !controller.signal.aborted) {
       try {
         const catalogo = await searchYouTubeMusicCatalog(artistaFallback, limit, 0, controller.signal);
+        const alvoArtistaNorm = normalizarTextoMusical(artistaFallback);
         const filtradas = (catalogo?.items ?? []).filter((item) => {
           if (!item?.name) return false;
-          if (!trackKey) return true;
-          return normalizarTextoMusical(limparTituloCanonica(item.name)) !== trackKey;
+          const itemEmbutido = extrairArtistaETituloEmbutidos(item.name, item.creator, item);
+          const itemTrackNorm = normalizarTextoMusical(itemEmbutido.tituloExtraido || limparTituloCanonica(item.name));
+          if (trackKey && itemTrackNorm === trackKey) return false;
+          if (sameArtist && alvoArtistaNorm) {
+            const cNorm = normalizarTextoMusical(itemEmbutido.artistaExtraido || item.creator || "");
+            return Boolean(cNorm && (cNorm === alvoArtistaNorm || cNorm.includes(alvoArtistaNorm) || alvoArtistaNorm.includes(cNorm)));
+          }
+          return true;
         });
         const fallbackItems = deduplicarGravacoesEquivalentes(filtradas, { colapsarPorTitulo: true }).slice(0, limit);
         if (fallbackItems.length) {
@@ -4491,7 +4822,7 @@ async function relatedMusic(url, response) {
             remember(key, {
               items: fallbackItems,
               related: [],
-              provider: "YouTube Music · rádio do artista",
+              provider: sameArtist ? "YouTube Music · mesmo artista" : "YouTube Music · rádio do artista",
               ...(radio?.resolvedArtist ? { artist: radio.resolvedArtist } : {})
             })
           );
@@ -4771,6 +5102,408 @@ async function findSimilarArtists(url, response) {
   }
 }
 
+function readJsonBody(request, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0, failed = false;
+    request.on("data", (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > maxBytes) { failed = true; reject(Object.assign(new Error("Corpo da requisição muito grande."), { httpStatus: 413, code: "PAYLOAD_TOO_LARGE" })); return; }
+      chunks.push(chunk);
+    });
+    request.once("end", () => {
+      if (failed) return;
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) { resolve({}); return; }
+      try {
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("not-object");
+        resolve(data);
+      } catch (erroJson) {
+        void erroJson;
+        reject(Object.assign(new Error("Envie um objeto JSON válido."), { httpStatus: 400, code: "INVALID_JSON" }));
+      }
+    });
+    request.once("error", reject);
+    request.once("aborted", () => reject(Object.assign(new Error("Requisição cancelada."), { httpStatus: 499 })));
+  });
+}
+
+/**
+ * Cofre cifrado AES-256-GCM em disco (`oauth-sessions.enc`) para persistir
+ * sessoes OAuth localmente entre reinicios. So ativa quando `dataDir` e
+ * `sessionKeyHex` sao fornecidos.
+ */
+export function criarCofreOAuth(dataDir, sessionKeyHex) {
+  const dir = typeof dataDir === "string" ? dataDir.trim() : "";
+  const rawKey = typeof sessionKeyHex === "string" ? sessionKeyHex.trim() : "";
+  if (!dir || !rawKey) return null;
+
+  const key = /^[0-9a-f]{64}$/i.test(rawKey)
+    ? Buffer.from(rawKey, "hex")
+    : createHash("sha256").update(rawKey, "utf8").digest();
+  const filePath = join(dir, "oauth-sessions.enc");
+
+  const state = { spotify: [], youtube: [] };
+
+  function loadAll() {
+    try {
+      if (!existsSync(filePath)) return;
+      const envelope = JSON.parse(readFileSync(filePath, "utf8"));
+      if (!envelope || envelope.v !== 1 || envelope.alg !== "aes-256-gcm") return;
+      const iv = Buffer.from(String(envelope.iv ?? ""), "hex");
+      const tag = Buffer.from(String(envelope.tag ?? ""), "hex");
+      const ciphertext = Buffer.from(String(envelope.data ?? ""), "hex");
+      if (iv.length !== 12 || tag.length !== 16 || !ciphertext.length) return;
+      const decipher = createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+      const parsed = JSON.parse(plain);
+      if (Array.isArray(parsed?.spotify)) state.spotify = parsed.spotify;
+      if (Array.isArray(parsed?.youtube)) state.youtube = parsed.youtube;
+    } catch (erroVaultRead) {
+      void erroVaultRead;
+    }
+  }
+
+  function saveAll() {
+    try {
+      mkdirSync(dir, { recursive: true });
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv);
+      const plain = Buffer.from(JSON.stringify({ spotify: state.spotify, youtube: state.youtube }), "utf8");
+      const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      const envelope = {
+        v: 1,
+        alg: "aes-256-gcm",
+        iv: iv.toString("hex"),
+        tag: tag.toString("hex"),
+        data: encrypted.toString("hex"),
+      };
+      const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+      writeFileSync(tmp, JSON.stringify(envelope), { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, filePath);
+    } catch (erroVaultWrite) {
+      void erroVaultWrite;
+    }
+  }
+
+  loadAll();
+
+  return {
+    spotify: {
+      load: () => state.spotify.map((e) => ({ ...e })),
+      save: (entries) => {
+        state.spotify = Array.isArray(entries) ? entries.map((e) => ({ ...e })) : [];
+        saveAll();
+      },
+    },
+    youtube: {
+      load: () => state.youtube.map((e) => ({ ...e })),
+      save: (entries) => {
+        state.youtube = Array.isArray(entries) ? entries.map((e) => ({ ...e })) : [];
+        saveAll();
+      },
+    },
+  };
+}
+
+function parseSpotifyUserInput(raw) {
+  const input = String(raw ?? "").trim();
+  if (!input || input.length > 256 || /[\r\n]/.test(input)) return "";
+  if (/^https?:\/\//i.test(input)) {
+    let parsed;
+    try { parsed = new URL(input); } catch (errUrl) { void errUrl; return ""; }
+    if (parsed.protocol !== "https:" || parsed.hostname !== "open.spotify.com" || parsed.username || parsed.password || parsed.port) {
+      return "";
+    }
+    const m = /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?user\/([^/?#]+)\/?$/i.exec(parsed.pathname);
+    if (!m) return "";
+    let decoded;
+    try { decoded = decodeURIComponent(m[1]).trim(); } catch (errDec) { void errDec; return ""; }
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(decoded) || decoded.includes("..")) return "";
+    return decoded;
+  }
+  const clean = input.startsWith("@") ? input.slice(1).trim() : input;
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(clean) || clean.includes("..")) return "";
+  return clean;
+}
+
+function mapSpotifyUserPlaylistItem(item, fallbackOwner = "") {
+  const id = typeof item?.id === "string" ? item.id.trim() : "";
+  if (!/^[A-Za-z0-9]{22}$/.test(id)) return null;
+  const images = Array.isArray(item?.images) ? item.images : [];
+  return {
+    id,
+    title: String(item?.name || "Playlist Spotify").trim(),
+    itemCount: Math.max(0, Number(item?.tracks?.total ?? item?.items?.total ?? 0) || 0),
+    thumbnailUrl: maiorCapa(images, 0),
+    privacy: item?.public === false ? "private" : (item?.collaborative ? "collaborative" : "public"),
+    owner: String(item?.owner?.display_name ?? item?.owner?.id ?? fallbackOwner).trim(),
+    url: `https://open.spotify.com/playlist/${id}`,
+  };
+}
+
+async function spotifyUserPlaylists(url, response) {
+  const rawUser = url.searchParams.get("user") ?? url.searchParams.get("q") ?? "";
+  const userId = parseSpotifyUserInput(rawUser);
+  if (!userId) {
+    return sendJson(response, 400, {
+      error: "Informe um usuário válido do Spotify (@usuario, ID ou link https://open.spotify.com/user/...).",
+    });
+  }
+
+  const cacheKey = `spotify:user-playlists:${userId.toLowerCase()}`;
+  const cached = cachedValue(cacheKey);
+  if (cached) return sendJson(response, 200, cached);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const mapApiList = (payload) => {
+      const rawItems = Array.isArray(payload?.items) ? payload.items : [];
+      const items = rawItems.map((it) => mapSpotifyUserPlaylistItem(it, userId)).filter(Boolean);
+      const displayName = items[0]?.owner || userId;
+      return { ok: true, user: userId, displayName, items };
+    };
+
+    // 1. Client credentials Web API (when configured)
+    try {
+      const ccToken = await spotifyAccessToken(controller.signal);
+      if (ccToken) {
+        const res = await fetch(`https://api.spotify.com/v1/users/${encodeURIComponent(userId)}/playlists?limit=50`, {
+          headers: { authorization: `Bearer ${ccToken}`, accept: "application/json" },
+          redirect: "error",
+          signal: controller.signal,
+        });
+        if (res.status === 404) return sendJson(response, 404, { error: "Usuário do Spotify não encontrado." });
+        if (res.ok) {
+          const payload = await res.json();
+          const result = mapApiList(payload);
+          return sendJson(response, 200, remember(cacheKey, result));
+        }
+      }
+    } catch (erroCc) {
+      void erroCc;
+    }
+
+    // 2. Anonymous web-player token -> public Web API /users/{id}/playlists
+    try {
+      const anonToken = await tokenAnonimoDoSpotify(
+        globalThis.fetch,
+        controller.signal,
+        (chave, msg) => Promise.resolve(createHmac("sha1", chave).update(msg).digest())
+      );
+      if (anonToken) {
+        const res = await fetch(`https://api.spotify.com/v1/users/${encodeURIComponent(userId)}/playlists?limit=50`, {
+          headers: { authorization: `Bearer ${anonToken}`, accept: "application/json" },
+          redirect: "error",
+          signal: controller.signal,
+        });
+        if (res.status === 404) return sendJson(response, 404, { error: "Usuário do Spotify não encontrado." });
+        if (res.ok) {
+          const payload = await res.json();
+          const result = mapApiList(payload);
+          return sendJson(response, 200, remember(cacheKey, result));
+        }
+      }
+    } catch (erroAnon) {
+      void erroAnon;
+    }
+
+    // 3. Fallback: public profile HTML (`open.spotify.com/user/{id}`)
+    const pageRes = await fetch(`https://open.spotify.com/user/${encodeURIComponent(userId)}`, {
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+        "accept-language": "pt-BR,pt;q=0.9,en;q=0.8",
+        "user-agent": USER_AGENT,
+      },
+      signal: controller.signal,
+    });
+    if (pageRes.status === 404) {
+      return sendJson(response, 404, { error: "Usuário do Spotify não encontrado." });
+    }
+    if (!pageRes.ok) {
+      return sendJson(response, 502, { error: `Não foi possível consultar o perfil público do Spotify (HTTP ${pageRes.status}).` });
+    }
+    const html = await pageRes.text();
+    if (html.length > 6 * 1024 * 1024) {
+      return sendJson(response, 502, { error: "Resposta pública do perfil do Spotify maior que o esperado." });
+    }
+
+    let displayName = userId;
+    const ogTitle = /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(html)?.[1];
+    if (ogTitle) displayName = ogTitle.replace(/\s*\|\s*Spotify.*$/i, "").trim() || userId;
+
+    const foundMap = new Map();
+
+    // Try initial-state base64 JSON if embedded
+    const initStateMatch = /<script[^>]+id=["']initial-state["'][^>]*>([^<]+)<\/script>/i.exec(html);
+    if (initStateMatch?.[1]) {
+      try {
+        const decoded = Buffer.from(initStateMatch[1].trim(), "base64").toString("utf8");
+        const parsed = JSON.parse(decoded);
+        const entities = parsed?.entities?.items ?? {};
+        for (const [uri, entity] of Object.entries(entities)) {
+          const m = /^spotify:playlist:([A-Za-z0-9]{22})$/.exec(uri);
+          if (!m) continue;
+          const id = m[1];
+          const sources = entity?.images?.items?.[0]?.sources ?? entity?.coverArt?.sources ?? [];
+          foundMap.set(id, {
+            id,
+            title: String(entity?.name ?? "Playlist Spotify").trim(),
+            itemCount: Math.max(0, Number(entity?.content?.totalCount ?? 0) || 0),
+            thumbnailUrl: maiorCapa(sources, 0),
+            privacy: "public",
+            owner: displayName,
+            url: `https://open.spotify.com/playlist/${id}`,
+          });
+        }
+      } catch (erroInitState) {
+        void erroInitState;
+      }
+    }
+
+    // Also scan /playlist/<22-char-id> links in HTML
+    const linkIds = [];
+    for (const match of html.matchAll(/\/playlist\/([A-Za-z0-9]{22})/g)) {
+      const pid = match[1];
+      if (!foundMap.has(pid) && !linkIds.includes(pid)) linkIds.push(pid);
+      if (foundMap.size + linkIds.length >= 24) break;
+    }
+
+    // Enrich up to 12 discovered links via official Spotify oEmbed
+    const toEnrich = linkIds.slice(0, 12);
+    if (toEnrich.length) {
+      const enriched = await Promise.all(toEnrich.map(async (pid) => {
+        try {
+          const r = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/playlist/${pid}`)}`, {
+            headers: { accept: "application/json" },
+            signal: controller.signal,
+          });
+          if (!r.ok) return null;
+          const meta = await r.json();
+          return {
+            id: pid,
+            title: String(meta?.title ?? "Playlist Spotify").trim(),
+            itemCount: 0,
+            thumbnailUrl: typeof meta?.thumbnail_url === "string" ? meta.thumbnail_url : "",
+            privacy: "public",
+            owner: displayName,
+            url: `https://open.spotify.com/playlist/${pid}`,
+          };
+        } catch (erroOembed) {
+          void erroOembed;
+          return null;
+        }
+      }));
+      for (const item of enriched) {
+        if (item) foundMap.set(item.id, item);
+      }
+    }
+
+    const result = { ok: true, user: userId, displayName, items: [...foundMap.values()] };
+    return sendJson(response, 200, remember(cacheKey, result));
+  } catch (error) {
+    return sendJson(response, 502, {
+      error: error?.name === "AbortError"
+        ? "A consulta do perfil público do Spotify demorou demais."
+        : "Não foi possível consultar as playlists públicas deste perfil do Spotify.",
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sendLegalPageHtml(response, kind) {
+  const isPrivacy = kind === "privacy";
+  const title = isPrivacy ? "Política de Privacidade — Roquetify" : "Termos de Uso — Roquetify";
+  const heading = isPrivacy ? "Política de Privacidade do Roquetify" : "Termos de Uso do Roquetify";
+  const bodySections = isPrivacy
+    ? `
+      <section>
+        <h2>1. Arquitetura Local-First</h2>
+        <p>O Roquetify é um reprodutor de música local-first executado integralmente no seu próprio dispositivo (<code>127.0.0.1</code>). Não existe servidor central do Roquetify recebendo, armazenando ou analisando dados pessoais.</p>
+      </section>
+      <section>
+        <h2>2. Escopo Somente Leitura (Google / YouTube &amp; Spotify)</h2>
+        <p>A conexão OAuth é opcional e solicita apenas permissões de leitura: <code>https://www.googleapis.com/auth/youtube.readonly</code> no Google/YouTube e <code>playlist-read-private playlist-read-collaborative user-library-read</code> no Spotify. O Roquetify nunca modifica, apaga ou publica nada na sua conta.</p>
+      </section>
+      <section>
+        <h2>3. Proteção de Tokens e Sessões</h2>
+        <p>Os tokens OAuth nunca são enviados a terceiros, nunca vão para <code>localStorage</code> e nunca aparecem em backups portáteis. Quando a persistência local está ativa, as sessões ficam gravadas somente no seu dispositivo em arquivo cifrado com <strong>AES-256-GCM</strong> (<code>oauth-sessions.enc</code>).</p>
+      </section>
+      <section>
+        <h2>4. Biblioteca Local e Sincronização Wi-Fi</h2>
+        <p>Pastas locais só são lidas após autorização explícita do usuário. A sincronização Wi-Fi entre PC e celular é temporária (máximo 5 minutos), exige PIN de 6 dígitos e só aceita endereços privados da rede local (RFC 1918).</p>
+      </section>
+      <section>
+        <h2>5. Revogação e Exclusão</h2>
+        <p>Você pode clicar em <strong>Desconectar</strong> no aplicativo a qualquer momento para apagar imediatamente a sessão cifrada, ou revogar o acesso em <code>myaccount.google.com/permissions</code> e <code>spotify.com/account/apps</code>.</p>
+      </section>`
+    : `
+      <section>
+        <h2>1. Natureza do Aplicativo</h2>
+        <p>O Roquetify é um software local para organização e reprodução pessoal de músicas locais e metadados públicos de serviços compatíveis.</p>
+      </section>
+      <section>
+        <h2>2. Contas e Integrações Oficiais</h2>
+        <p>O uso de integrações OAuth (Google/YouTube e Spotify) é totalmente opcional e controlado pelo usuário, com credenciais próprias ou configuradas localmente, operando exclusivamente em modo somente leitura.</p>
+      </section>
+      <section>
+        <h2>3. Responsabilidade e Direitos Autorais</h2>
+        <p>O usuário é responsável pelos arquivos locais adicionados à sua biblioteca e pelo uso em conformidade com as leis aplicáveis e os termos das plataformas de terceiros que escolher conectar.</p>
+      </section>
+      <section>
+        <h2>4. Sem Garantia</h2>
+        <p>O software é fornecido "como está", sem garantias expressas ou implícitas de disponibilidade contínua de APIs de terceiros.</p>
+      </section>`;
+
+  const html = `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 20px 64px; background: #0a0a0d; color: #f2f2f6; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; }
+  main { max-width: 760px; margin: 0 auto; background: #14141a; border: 1px solid #262632; border-radius: 16px; padding: 32px 28px; }
+  h1 { margin: 0 0 8px; font-size: 1.75rem; }
+  .subtitle { margin: 0 0 24px; color: #a1a1b5; font-size: 0.95rem; }
+  h2 { margin: 22px 0 8px; font-size: 1.1rem; color: #1ed760; }
+  p { margin: 0 0 12px; color: #dedee8; }
+  code { background: #1d1d26; padding: 2px 6px; border-radius: 6px; font-size: 0.9em; }
+  footer { margin-top: 28px; padding-top: 16px; border-top: 1px solid #262632; color: #8c8ca0; font-size: 0.85rem; }
+  a { color: #1ed760; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>${heading}</h1>
+    <p class="subtitle">Roquetify · Local-First · Última atualização: dezembro de 2026</p>
+    ${bodySections}
+    <footer>
+      <a href="/politica-de-privacidade">Política de Privacidade</a> · <a href="/termos-de-uso">Termos de Uso</a> · <a href="/">Voltar ao Roquetify</a>
+    </footer>
+  </main>
+</body>
+</html>`;
+
+  response.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  return response.end(html);
+}
+
 function readImportBody(request) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -4804,13 +5537,26 @@ async function importPlaylist(request, response, importer, spotifyAuth, youtubeA
   try {
     const input = await readImportBody(request);
     let accessToken = /^Bearer\s+(.+)$/i.exec(String(request.headers.authorization ?? ""))?.[1];
-    if (!accessToken && input.provider === 'spotify' && request.headers.host === `127.0.0.1:${request.socket.localPort}`) accessToken = await spotifyAuth.token(request.headers.cookie);
+    const hostHeader = String(request.headers.host ?? "");
+    const hostSemPorta = hostHeader.replace(/:\d+$/, "").toLowerCase();
+    const ehLoopbackLocal = hostHeader === `127.0.0.1:${request.socket.localPort}`
+      || (["127.0.0.1", "localhost", "[::1]", "::1"].includes(hostSemPorta)
+        && (!request.socket?.localPort || hostHeader.endsWith(`:${request.socket.localPort}`) || !/:\d+$/.test(hostHeader)));
+    if (!accessToken && input.provider === 'spotify' && ehLoopbackLocal) accessToken = await spotifyAuth.token(request.headers.cookie);
     if (!accessToken && input.provider === 'youtube' && youtubeAuth) {
       const hostLimpo = String(request.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
       if (["127.0.0.1", "localhost", "[::1]", "::1"].includes(hostLimpo)) {
-        accessToken = await youtubeAuth.token(request.headers.cookie);
+        accessToken = typeof youtubeAuth.tokenAsync === 'function'
+          ? await youtubeAuth.tokenAsync(request.headers.cookie)
+          : await youtubeAuth.token(request.headers.cookie);
       }
     }
+    const ytKey = youtubeKeyFor(request);
+    const autoYouTubePublic = input.provider === 'youtube'
+      && input.id !== 'LL'
+      && !ytKey
+      && !accessToken
+      && input.publicPreview !== false;
     // `url` e repassada porque o Bandcamp PRECISA dela: o catalogo dele vive
     // no subdominio do artista (`<artista>.bandcamp.com/album/<slug>`), e o
     // `id` sozinho nao diz qual host consultar. Adicionado em 2026-10-20.
@@ -4829,7 +5575,15 @@ async function importPlaylist(request, response, importer, spotifyAuth, youtubeA
     // O `node:crypto` mora AQUI, no servidor: o modulo importador roda nos dois
     // lados, e amarra-lo ao Node quebraria o lado do navegador.
     const result = await importer(
-      { provider: input.provider, id: input.id, ...(typeof input.url === 'string' ? { url: input.url } : {}), apiKey: youtubeKeyFor(request), accessToken, signal: controller.signal, ...(input.publicPreview === true ? { publicPreview: true } : {}) },
+      {
+        provider: input.provider,
+        id: input.id,
+        ...(typeof input.url === 'string' ? { url: input.url } : {}),
+        apiKey: ytKey,
+        accessToken,
+        signal: controller.signal,
+        ...((input.publicPreview === true || autoYouTubePublic) ? { publicPreview: true } : {}),
+      },
       globalThis.fetch,
       (chave, mensagem) => Promise.resolve(createHmac("sha1", chave).update(mensagem).digest()));
     if (controller.signal.aborted) return;
@@ -4845,9 +5599,19 @@ async function importPlaylist(request, response, importer, spotifyAuth, youtubeA
   } finally { response.removeListener("close", disconnected); }
 }
 
-export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, spotifyAuth = createSpotifyAuth({ clientId: spotifyClientId }), youtubeAuth = createYouTubeAuth(),
-  recordingCandidates = createRecordingCandidates({ search: searchYouTubeMusic, resolveAudio: resolveYouTubeAudio }) } = {}) {
-  return createServer(async (request, response) => {
+export function createRoquetifyServer({
+  playlistImporter = fetchPlaylistImport,
+  dataDir = String(process.env.ROQUETIFY_DATA_DIR ?? "").trim(),
+  sessionKeyHex = String(process.env.ROQUETIFY_SESSION_KEY ?? "").trim(),
+  oauthVault = criarCofreOAuth(dataDir, sessionKeyHex),
+  oauthDefaults = createOAuthDefaults({ dataDir }),
+  spotifyAuth = createSpotifyAuth({ clientId: spotifyClientId, sessionStore: oauthVault?.spotify ?? null }),
+  youtubeAuth = createYouTubeAuth({ sessionStore: oauthVault?.youtube ?? null, offline: true }),
+  localLibrary = createLocalLibrary({ dataDir }),
+  lanSync = createLanSyncManager(),
+  recordingCandidates = createRecordingCandidates({ search: searchYouTubeMusic, resolveAudio: resolveYouTubeAudio })
+} = {}) {
+  const server = createServer(async (request, response) => {
     let url;
     try { url = new URL(request.url, "http://localhost"); decodeURIComponent(url.pathname); }
     catch { return sendJson(response, 400, { error: "Endereço inválido." }); }
@@ -4923,51 +5687,183 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
         }
       }
     }
+    if (url.pathname === '/api/oauth/config') {
+      if (request.method === 'GET') {
+        return sendJson(response, 200, { ok: true, ...oauthDefaults.getPublicConfig() });
+      }
+      if (request.method !== 'POST') {
+        return sendJson(response, 405, { error: 'Use GET ou POST em /api/oauth/config.' });
+      }
+      if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+        return sendJson(response, 415, { error: 'Envie a configuração OAuth como JSON.' });
+      }
+      try {
+        const input = await readJsonBody(request, 32 * 1024);
+        const saved = oauthDefaults.saveConfig(input);
+        return sendJson(response, 200, saved);
+      } catch (error) {
+        const status = [400, 404, 413].includes(error?.httpStatus) ? error.httpStatus : 400;
+        return sendJson(response, status, { error: error?.message || 'Não foi possível salvar a configuração OAuth.' });
+      }
+    }
+    if (url.pathname === '/api/spotify/user-playlists' && request.method === 'GET') {
+      return spotifyUserPlaylists(url, response);
+    }
     if (url.pathname.startsWith('/api/spotify/')) {
       const origin = `http://127.0.0.1:${request.socket.localPort}`;
       if (request.headers.host !== `127.0.0.1:${request.socket.localPort}`) return sendJson(response, 403, { error: 'Conecte pelo endereço 127.0.0.1 do app neste PC.' });
       const path = url.pathname;
-      if (path === '/api/spotify/auth/status' && request.method === 'GET') return sendJson(response, 200, { connected: spotifyAuth.connected(request.headers.cookie), redirectUri: origin + '/api/spotify/callback' });
+      if (path === '/api/spotify/auth/status' && request.method === 'GET') {
+        const spDefaults = oauthDefaults.getProviderStatus('spotify');
+        return sendJson(response, 200, {
+          connected: spotifyAuth.connected(request.headers.cookie),
+          redirectUri: origin + '/api/spotify/callback',
+          hasDefaultClientId: spDefaults.hasDefaultClientId,
+          defaultClientId: spDefaults.defaultClientId,
+          poolSize: spDefaults.poolSize,
+          activeClientLabel: spDefaults.activeClientLabel,
+        });
+      }
       if (path === '/api/spotify/callback' && request.method === 'GET') {
         try {
-          if (url.searchParams.has('error')) throw Error();
-          const result = await spotifyAuth.finish({ origin, state: url.searchParams.get('state'), code: url.searchParams.get('code'), cookie: request.headers.cookie });
+          const result = await spotifyAuth.finish({
+            origin,
+            state: url.searchParams.get('state'),
+            code: url.searchParams.get('code'),
+            error: url.searchParams.get('error'),
+            cookie: request.headers.cookie,
+          });
+          if (result?.externalBrowser === true) {
+            return sendOAuthCallbackHtml(response, { ok: true, providerLabel: 'Spotify' });
+          }
           response.setHeader('set-cookie', result.cookie);
           return redirect(response, '/?spotify=connected#/library');
-        } catch { return redirect(response, '/?spotify=error#/library'); }
+        } catch (error) {
+          if (error?.externalBrowser === true) {
+            return sendOAuthCallbackHtml(response, {
+              ok: false,
+              providerLabel: 'Spotify',
+              detail: error?.message || 'Não foi possível concluir a autorização do Spotify.',
+            });
+          }
+          return redirect(response, '/?spotify=error#/library');
+        }
+      }
+      if (path === '/api/spotify/playlists' && request.method === 'GET') {
+        try {
+          const lista = await spotifyAuth.listPlaylists(request.headers.cookie);
+          return sendJson(response, 200, lista);
+        } catch (error) {
+          const known = [401, 403, 429, 502].includes(error?.httpStatus);
+          return sendJson(response, known ? error.httpStatus : 502, {
+            error: known && error?.message ? error.message : 'Não foi possível listar suas playlists do Spotify.',
+          });
+        }
+      }
+      if (path === '/api/spotify/liked' && request.method === 'GET') {
+        try {
+          const liked = await spotifyAuth.listSavedTracks(request.headers.cookie);
+          return sendJson(response, 200, liked);
+        } catch (error) {
+          const known = [401, 403, 429, 502].includes(error?.httpStatus);
+          return sendJson(response, known ? error.httpStatus : 502, {
+            error: known && error?.message ? error.message : 'Não foi possível listar suas músicas curtidas do Spotify.',
+          });
+        }
       }
       if (request.method !== 'POST') return sendJson(response, 405, { error: 'Use o botão de conexão do app.' });
       if (request.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) return sendJson(response, 403, { error: 'Conexão solicitada de origem não permitida.' });
       try {
         if (path === '/api/spotify/auth/start') {
           const input = await readImportBody(request);
-          const result = spotifyAuth.begin({ origin, ...(input.clientId ? { clientId: input.clientId } : {}) });
+          const explicitClientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
+          let result;
+          if (explicitClientId) {
+            result = spotifyAuth.begin({
+              origin,
+              clientId: explicitClientId,
+              externalBrowser: input.externalBrowser === true,
+            });
+          } else {
+            const candidates = oauthDefaults.pickCandidates('spotify', {
+              clientIndex: input.clientIndex,
+              rotate: true,
+            });
+            if (candidates.length) {
+              let lastErr = null;
+              for (const candidate of candidates) {
+                try {
+                  result = spotifyAuth.begin({
+                    origin,
+                    clientId: candidate.clientId,
+                    externalBrowser: input.externalBrowser === true,
+                  });
+                  break;
+                } catch (errCandidate) {
+                  lastErr = errCandidate;
+                }
+              }
+              if (!result) throw lastErr || new Error('Nenhum cliente Spotify válido disponível no pool.');
+            } else {
+              result = spotifyAuth.begin({
+                origin,
+                externalBrowser: input.externalBrowser === true,
+              });
+            }
+          }
           response.setHeader('set-cookie', result.cookie);
-          return sendJson(response, 200, { url: result.url });
+          return sendJson(response, 200, { url: result.url, authorizeUrl: result.url });
         }
         if (path === '/api/spotify/auth/disconnect') {
           response.setHeader('set-cookie', spotifyAuth.disconnect(request.headers.cookie));
           return sendJson(response, 200, { connected: false });
         }
         return sendJson(response, 404, { error: 'Operação Spotify desconhecida.' });
-      } catch { return sendJson(response, 400, { error: 'Não foi possível conectar. Confira o Client ID público e o endereço de retorno no painel Spotify.' }); }
+      } catch (error) {
+        const message = (error?.httpStatus === 401 || error?.httpStatus === 400) && error?.message
+          ? error.message
+          : 'Não foi possível conectar. Confira o Client ID público e o endereço de retorno no painel Spotify.';
+        return sendJson(response, 400, { error: message });
+      }
     }
     if (url.pathname.startsWith('/api/youtube/')) {
       const ytOrigin = `http://${String(request.headers.host ?? `127.0.0.1:${request.socket.localPort}`)}`;
       const path = url.pathname;
       if (path === '/api/youtube/auth/status' && request.method === 'GET') {
-        return sendJson(response, 200, youtubeAuth.status(request.headers.cookie, ytOrigin));
+        const ytDefaults = oauthDefaults.getProviderStatus('google');
+        return sendJson(response, 200, {
+          ...youtubeAuth.status(request.headers.cookie, ytOrigin),
+          hasDefaultClientId: ytDefaults.hasDefaultClientId,
+          defaultClientId: ytDefaults.defaultClientId,
+          poolSize: ytDefaults.poolSize,
+          activeClientLabel: ytDefaults.activeClientLabel,
+        });
       }
       if (path === '/api/youtube/callback' && request.method === 'GET') {
         try {
-          await youtubeAuth.callback({
+          const result = await youtubeAuth.callback({
             code: url.searchParams.get('code'),
             state: url.searchParams.get('state'),
             error: url.searchParams.get('error'),
             cookieHeader: request.headers.cookie,
           });
+          if (result?.externalBrowser === true) {
+            return sendOAuthCallbackHtml(response, {
+              ok: true,
+              providerLabel: 'YouTube',
+              accountLabel: result.channelTitle || '',
+            });
+          }
+          if (result?.cookie) response.setHeader('set-cookie', result.cookie);
           return redirect(response, '/?youtube=connected#/library');
-        } catch {
+        } catch (error) {
+          if (error?.externalBrowser === true) {
+            return sendOAuthCallbackHtml(response, {
+              ok: false,
+              providerLabel: 'YouTube',
+              detail: error?.message || 'Não foi possível concluir a autorização do YouTube.',
+            });
+          }
           return redirect(response, '/?youtube=error#/library');
         }
       }
@@ -4978,11 +5874,21 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
             cookieHeader: request.headers.cookie,
             apiKey: youtubeKeyFor(request),
             channelQuery,
+            includeLiked: !String(channelQuery).trim(),
           });
           return sendJson(response, 200, lista);
         } catch (error) {
           const status = [400, 401, 403, 404, 429, 502, 504].includes(error?.httpStatus) ? error.httpStatus : 400;
           return sendJson(response, status, { error: error?.message || 'Não foi possível listar as playlists do YouTube.' });
+        }
+      }
+      if (path === '/api/youtube/liked' && request.method === 'GET') {
+        try {
+          const liked = await youtubeAuth.listLikedVideos(request.headers.cookie);
+          return sendJson(response, 200, liked);
+        } catch (error) {
+          const status = [400, 401, 403, 404, 429, 502, 504].includes(error?.httpStatus) ? error.httpStatus : 400;
+          return sendJson(response, status, { error: error?.message || 'Não foi possível listar seus vídeos com Gostei do YouTube.' });
         }
       }
       if (request.method !== 'POST') return sendJson(response, 405, { error: 'Use o botão de conexão do app.' });
@@ -4992,13 +5898,54 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
       try {
         if (path === '/api/youtube/auth/start') {
           const input = await readImportBody(request);
-          const result = youtubeAuth.start({
-            clientId: input.clientId,
-            clientSecret: input.clientSecret ?? '',
-            origin: ytOrigin,
-          });
+          const explicitClientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
+          const offlineOpt = input.offline !== false;
+          let result;
+          if (explicitClientId) {
+            result = youtubeAuth.start({
+              clientId: explicitClientId,
+              clientSecret: input.clientSecret ?? '',
+              origin: ytOrigin,
+              externalBrowser: input.externalBrowser === true,
+              offline: offlineOpt,
+              cookieHeader: request.headers.cookie ?? '',
+            });
+          } else {
+            const candidates = oauthDefaults.pickCandidates('google', {
+              clientIndex: input.clientIndex,
+              rotate: true,
+            });
+            if (candidates.length) {
+              let lastErr = null;
+              for (const candidate of candidates) {
+                try {
+                  result = youtubeAuth.start({
+                    clientId: candidate.clientId,
+                    clientSecret: input.clientSecret || candidate.clientSecret || '',
+                    origin: ytOrigin,
+                    externalBrowser: input.externalBrowser === true,
+                    offline: offlineOpt,
+                    cookieHeader: request.headers.cookie ?? '',
+                  });
+                  break;
+                } catch (errCandidate) {
+                  lastErr = errCandidate;
+                }
+              }
+              if (!result) throw lastErr || new Error('Nenhum cliente Google OAuth válido disponível no pool.');
+            } else {
+              result = youtubeAuth.start({
+                clientId: '',
+                clientSecret: input.clientSecret ?? '',
+                origin: ytOrigin,
+                externalBrowser: input.externalBrowser === true,
+                offline: offlineOpt,
+                cookieHeader: request.headers.cookie ?? '',
+              });
+            }
+          }
           response.setHeader('set-cookie', result.cookie);
-          return sendJson(response, 200, { url: result.authorizeUrl });
+          return sendJson(response, 200, { url: result.authorizeUrl, authorizeUrl: result.authorizeUrl });
         }
         if (path === '/api/youtube/auth/disconnect') {
           const res = youtubeAuth.disconnect(request.headers.cookie);
@@ -5009,6 +5956,138 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
       } catch (error) {
         const status = [400, 401, 403].includes(error?.httpStatus) ? error.httpStatus : 400;
         return sendJson(response, status, { error: error?.message || 'Não foi possível conectar a conta Google. Confira o Client ID e o endereço de retorno no Google Cloud Console.' });
+      }
+    }
+    if (url.pathname.startsWith('/api/local-library/')) {
+      const path = url.pathname;
+      try {
+        if (path === '/api/local-library/folders') {
+          if (request.method === 'GET') {
+            return sendJson(response, 200, { ok: true, folders: localLibrary.getFolders() });
+          }
+          if (request.method === 'POST') {
+            if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+              return sendJson(response, 415, { error: 'Envie as pastas como JSON.' });
+            }
+            const input = await readJsonBody(request, 64 * 1024);
+            const list = Array.isArray(input.pastas)
+              ? input.pastas
+              : (Array.isArray(input.folders) ? input.folders : (typeof input.pasta === 'string' ? [input.pasta] : null));
+            const res = await localLibrary.saveFolders(list, { merge: input.merge === true });
+            return sendJson(response, 200, { ok: true, ...res });
+          }
+          if (request.method === 'DELETE') {
+            let pasta = url.searchParams.get('pasta') ?? url.searchParams.get('folder') ?? '';
+            if (!pasta && /^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+              const input = await readJsonBody(request, 16 * 1024);
+              pasta = String(input.pasta ?? input.folder ?? '');
+            }
+            const res = await localLibrary.removeFolder(pasta);
+            return sendJson(response, 200, { ok: true, ...res });
+          }
+          return sendJson(response, 405, { error: 'Método não permitido.' });
+        }
+        if (path === '/api/local-library/tracks' && request.method === 'GET') {
+          const data = await localLibrary.listTracks();
+          return sendJson(response, 200, { ok: true, ...data });
+        }
+        if (path === '/api/local-library/rescan' && request.method === 'POST') {
+          const tracks = await localLibrary.rescan();
+          return sendJson(response, 200, { ok: true, tracks, folders: localLibrary.getFolders(), total: tracks.length });
+        }
+        if (path === '/api/local-library/stream' && request.method === 'GET') {
+          const id = url.searchParams.get('id') ?? '';
+          const descriptor = await localLibrary.openStreamDescriptor(id, request.headers.range ?? '');
+          const { stream, mimeType, range, size } = descriptor;
+          const headers = {
+            'Content-Type': mimeType,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store',
+          };
+          if (range.partial) {
+            headers['Content-Range'] = `bytes ${range.start}-${range.end}/${range.total}`;
+            headers['Content-Length'] = String(range.end - range.start + 1);
+            response.writeHead(206, headers);
+          } else {
+            headers['Content-Length'] = String(size);
+            response.writeHead(200, headers);
+          }
+          const onClose = () => { stream.destroy(); };
+          response.once('close', onClose);
+          stream.once('error', (erroStream) => {
+            void erroStream;
+            response.removeListener('close', onClose);
+            if (!response.headersSent) sendJson(response, 500, { error: 'Erro ao ler o arquivo de áudio local.' });
+            else if (!response.destroyed) response.destroy();
+          });
+          stream.once('end', () => { response.removeListener('close', onClose); });
+          stream.pipe(response);
+          return;
+        }
+        if (path === '/api/local-library/cover' && request.method === 'GET') {
+          const id = url.searchParams.get('id') ?? '';
+          const cover = await localLibrary.getCover(id);
+          if (!cover) return sendJson(response, 404, { error: 'Capa embutida não encontrada.' });
+          response.writeHead(200, {
+            'content-type': cover.mimeType,
+            'content-length': String(cover.buffer.length),
+            'cache-control': 'private, max-age=3600',
+            'x-content-type-options': 'nosniff',
+          });
+          return response.end(cover.buffer);
+        }
+        if (path === '/api/local-library/lrc' && request.method === 'GET') {
+          const id = url.searchParams.get('id') ?? '';
+          const lrc = await localLibrary.getLrc(id);
+          if (!lrc) return sendJson(response, 404, { error: 'Arquivo .lrc local não encontrado.' });
+          return sendJson(response, 200, { ok: true, ...lrc });
+        }
+        return sendJson(response, 404, { error: 'Rota da biblioteca local desconhecida.' });
+      } catch (error) {
+        if (error?.httpStatus === 416) {
+          response.writeHead(416, {
+            'content-type': 'application/json; charset=utf-8',
+            ...(Number.isSafeInteger(error.totalSize) ? { 'Content-Range': `bytes */${error.totalSize}` } : {}),
+          });
+          return response.end(JSON.stringify({ error: error.message || 'Range fora da faixa.' }));
+        }
+        const status = [400, 403, 404, 413, 415].includes(error?.httpStatus) ? error.httpStatus : 500;
+        return sendJson(response, status, { error: error?.message || 'Erro na biblioteca local.' });
+      }
+    }
+    if (url.pathname.startsWith('/api/lan-sync/')) {
+      const path = url.pathname;
+      try {
+        if (path === '/api/lan-sync/status' && request.method === 'GET') {
+          return sendJson(response, 200, lanSync.status());
+        }
+        if (request.method !== 'POST') {
+          return sendJson(response, 405, { error: 'Use POST para operar a sincronização Wi-Fi.' });
+        }
+        if (path === '/api/lan-sync/stop') {
+          const stopped = await lanSync.stop();
+          return sendJson(response, 200, stopped);
+        }
+        if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+          return sendJson(response, 415, { error: 'Envie os dados de sincronização como JSON.' });
+        }
+        const input = await readJsonBody(request, 5 * 1024 * 1024);
+        if (path === '/api/lan-sync/start') {
+          const started = await lanSync.start(input);
+          return sendJson(response, 200, started);
+        }
+        if (path === '/api/lan-sync/pull') {
+          const pulled = await lanSync.pull({
+            url: input.url,
+            pin: input.pin,
+            snapshot: input.snapshot ?? {},
+          });
+          return sendJson(response, 200, pulled);
+        }
+        return sendJson(response, 404, { error: 'Operação de sincronização Wi-Fi desconhecida.' });
+      } catch (error) {
+        const status = [400, 401, 403, 410, 413, 415, 429, 502].includes(error?.httpStatus) ? error.httpStatus : 500;
+        return sendJson(response, status, { error: error?.message || 'Falha na sincronização Wi-Fi.' });
       }
     }
     // =======================================================================
@@ -5038,7 +6117,7 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
     if (url.pathname === "/api/music-search") return searchMusic(url, request, response);
     if (url.pathname === "/api/music-candidates") return recordingRequest(url, request, response, recordingCandidates);
     if (url.pathname === "/api/music-resolve") return resolveMusic(url, request, response, recordingCandidates);
-    if (url.pathname === "/api/ytmusic-audio") return youTubeMusicStream(url, request, response);
+    if (url.pathname === "/api/ytmusic-audio" || url.pathname === "/api/ytmusic-resolve") return youTubeMusicStream(url, request, response);
     // Proxy dos bytes. O <audio> usa ESTA rota; a de cima só devolve a URL.
     if (url.pathname === "/api/ytmusic-stream") return youTubeMusicProxy(url, request, response);
     // SoundCloud: costura os segmentos HLS num fluxo contínuo.
@@ -5138,6 +6217,12 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
     // > ### todas com isto *— *e nenhuma delas podia resolver, *porque o defeito
     // > ### **nao estava** onde eu procurava."***
     // =========================================================================
+    if (pathname === "/politica-de-privacidade" && request.method === "GET") {
+      return sendLegalPageHtml(response, "privacy");
+    }
+    if (pathname === "/termos-de-uso" && request.method === "GET") {
+      return sendLegalPageHtml(response, "terms");
+    }
     if (pathname === "/favicon.ico") {
       try {
         const icone = readFileSync(join(root, "icons", "roquetify.svg"));
@@ -5210,8 +6295,12 @@ export function createRoquetifyServer({ playlistImporter = fetchPlaylistImport, 
         "referrer-policy": "no-referrer"
       });
       createReadStream(file).pipe(response);
-    } catch { response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Arquivo não encontrado"); }
+    } catch (erroStatic) { void erroStatic; response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Arquivo não encontrado"); }
   });
+  server.once("close", () => {
+    void lanSync.stop();
+  });
+  return server;
 }
 
 export function startRoquetifyServer({ port = defaultPort, host = defaultHost } = {}) {

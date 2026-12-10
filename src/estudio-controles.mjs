@@ -5,6 +5,7 @@ const ANTECIPACAO_RETORNO_LOOP_SEG = 0.08;
 const PASSO_FADE_MS = 100;
 const DURACAO_MINIMA_SKIP_SEG = 30;
 const MARGEM_FIM_SKIP_SEG = 0.35;
+const DURACAO_MINIMA_SILENCIO_CONTINUO_MS = 450;
 
 /**
  * Formata segundos como `m:ss` (ex.: `1:05`). Valores inválidos retornam `--:--`.
@@ -230,6 +231,8 @@ export function devePularSilencioFinal({
   janelaFinalSeg = 6,
   limiarRms = 0.012,
   jaPulouNestaFaixa = false,
+  silencioContinuoMs,
+  minimoSilencioMs = DURACAO_MINIMA_SILENCIO_CONTINUO_MS,
 } = {}) {
   if (habilitado !== true || jaPulouNestaFaixa) return false;
   if (!Number.isFinite(duracao) || duracao < DURACAO_MINIMA_SKIP_SEG) return false;
@@ -241,5 +244,14 @@ export function devePularSilencioFinal({
   if (restante > janelaFinalSeg || restante < MARGEM_FIM_SKIP_SEG) return false;
 
   if (!Number.isFinite(rmsAtual) || rmsAtual < 0 || rmsAtual > limiarRms) return false;
+
+  if (silencioContinuoMs !== undefined) {
+    const duracaoSilencio = Number(silencioContinuoMs);
+    const pisoMs = Number.isFinite(minimoSilencioMs) && minimoSilencioMs >= 0
+      ? minimoSilencioMs
+      : DURACAO_MINIMA_SILENCIO_CONTINUO_MS;
+    if (!Number.isFinite(duracaoSilencio) || duracaoSilencio < pisoMs) return false;
+  }
+
   return true;
 }

@@ -425,7 +425,10 @@ async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirPar
         // da URL é o mesmo número por outro caminho, e fica como reserva.
         contentLength:
           Number(best.contentLength ?? 0) ||
-          Number(new URL(best.url).searchParams.get("clen") ?? 0) ||
+          (() => {
+            try { return Number(new URL(best.url).searchParams.get("clen") ?? 0); }
+            catch { return 0; }
+          })() ||
           0
       };
     } catch (error) {

@@ -723,7 +723,7 @@ export function mapDeezerArtist(artist) {
     creator: fans ? `${fans.toLocaleString("pt-BR")} seguidores` : "Deezer",
     tags: ["Deezer"],
     tone: "#a238ff",
-    artworkUrl: artist.picture_medium ?? artist.picture ?? "",
+    artworkUrl: maiorCapaDeezer(artist),
     // ------------------------------------------------------------------
     // popularidade NUMERICA — a correcao do defeito "buscar BK nao acha o BK'"
     // ------------------------------------------------------------------
@@ -788,7 +788,7 @@ export function mapDeezerPlaylist(playlist) {
     creator,
     tags: [playlist.description].filter(Boolean),
     tone: "#a238ff",
-    artworkUrl: playlist.picture_medium ?? playlist.picture ?? "",
+    artworkUrl: maiorCapaDeezer(playlist),
     externalUrl: playlist.link ?? `https://www.deezer.com/playlist/${id}`,
     source: "deezer",
     sourceLabel: "Deezer"
@@ -902,11 +902,12 @@ export function maiorCapa(images, minimo = 200) {
  * > ### ***"Nao era preciso nenhum pedido novo: o pixel ja' vinha na resposta,
  * > ### *e o app escolhia o tamanho que nao lhe servia."***
  */
-export function maiorCapaDeezer(album) {
-  if (!album || typeof album !== "object") return "";
-  // *A ordem e' do maior para o menor — e a rede apanha o que vier.*
+export function maiorCapaDeezer(recurso) {
+  if (!recurso || typeof recurso !== "object") return "";
+  // *A ordem e' do maior para o menor — cobre albuns (`cover_*`) e artistas/playlists (`picture_*`).*
   return String(
-    album.cover_xl || album.cover_big || album.cover_medium || album.cover || ""
+    recurso.cover_xl || recurso.cover_big || recurso.cover_medium || recurso.cover ||
+    recurso.picture_xl || recurso.picture_big || recurso.picture_medium || recurso.picture || ""
   );
 }
 

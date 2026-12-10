@@ -48,6 +48,13 @@ export const EFEITOS_DSP = Object.freeze({
     escopo: Object.freeze({ frequency: [200, 16000], Q: [0.5, 6.0] }),
     padrao: Object.freeze({ frequency: 900, Q: 0.9 }),
   }),
+  karaoke: Object.freeze({
+    tag: 'karaoke',
+    rotulo: 'Karaokê',
+    tipo: 'karaoke',
+    escopo: Object.freeze({ bassCutoffHz: [60, 300], vocalReduction: [0, 1] }),
+    padrao: Object.freeze({ bassCutoffHz: 160, vocalReduction: 1 }),
+  }),
 });
 
 /**

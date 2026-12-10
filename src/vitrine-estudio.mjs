@@ -16,7 +16,17 @@ export const ROTULOS_EQ_10 = Object.freeze([
 const LOG2_FREQ_MIN = Math.log2(20);
 const LOG2_FREQ_MAX = Math.log2(20000);
 const LOG2_BANDAS_EQ = Object.freeze(FREQUENCIAS_EQ_10.map((f) => Math.log2(f)));
-const SIGMA_OITAVAS_EQ = 0.72;
+const TAXA_AMOSTRAGEM_EQ = 48000;
+const FATORES_Q_EQ_10 = Object.freeze(
+  FREQUENCIAS_EQ_10.map((hz, i) => {
+    const oct = Math.log2(hz);
+    const abaixo = i > 0 ? Math.log2(FREQUENCIAS_EQ_10[i - 1]) : oct - 1.0;
+    const acima = i + 1 < FREQUENCIAS_EQ_10.length ? Math.log2(FREQUENCIAS_EQ_10[i + 1]) : oct + 1.0;
+    const bw = (oct - abaixo) / 2 + (acima - oct) / 2;
+    const doisBw = Math.pow(2, bw);
+    return Math.round((Math.sqrt(doisBw) / Math.max(1e-6, doisBw - 1)) * 1000) / 1000;
+  })
+);
 const LIMITE_DB_EQ = 14;
 const NUM_BARRAS_ESPECTRO = 48;
 
@@ -89,29 +99,120 @@ function normalizarGanhosEQ(ganhosDb) {
   return { ganhos, maxAbs };
 }
 
-function avaliarGanhoNaLogFreq(logF, ganhos, maxAbs) {
-  if (maxAbs <= 0) return 0;
+/**
+ * Calcula a magnitude analítica exata em dB de um filtro Biquad RBJ/Web Audio
+ * (`lowshelf`, `peaking`, `highshelf`) na frequência `freqHz`, utilizando a forma
+ * numericamente estável em `phi = sin^2(w / 2)`.
+ */
+export function magnitudeBiquadDb(
+  tipo,
+  freqHz,
+  freqCentroHz,
+  ganhoDb,
+  q = 1.414,
+  taxaAmostragem = TAXA_AMOSTRAGEM_EQ
+) {
+  if (!Number.isFinite(ganhoDb) || Math.abs(ganhoDb) < 1e-6) return 0;
+  if (!Number.isFinite(freqHz) || freqHz <= 0 || !Number.isFinite(freqCentroHz) || freqCentroHz <= 0) {
+    return 0;
+  }
+  const fs = Number.isFinite(taxaAmostragem) && taxaAmostragem > 0 ? taxaAmostragem : TAXA_AMOSTRAGEM_EQ;
+  const f0 = Math.min(freqCentroHz, fs * 0.495);
+  const w0 = (2 * Math.PI * f0) / fs;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const A = Math.pow(10, ganhoDb / 40);
 
-  let somaPonderada = 0;
+  let b0;
+  let b1;
+  let b2;
+  let a0;
+  let a1;
+  let a2;
+
+  if (tipo === "lowshelf") {
+    const beta = Math.sqrt(2 * A) * sinW0;
+    b0 = A * ((A + 1) - (A - 1) * cosW0 + beta);
+    b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+    b2 = A * ((A + 1) - (A - 1) * cosW0 - beta);
+    a0 = (A + 1) + (A - 1) * cosW0 + beta;
+    a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+    a2 = (A + 1) + (A - 1) * cosW0 - beta;
+  } else if (tipo === "highshelf") {
+    const beta = Math.sqrt(2 * A) * sinW0;
+    b0 = A * ((A + 1) + (A - 1) * cosW0 + beta);
+    b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
+    b2 = A * ((A + 1) + (A - 1) * cosW0 - beta);
+    a0 = (A + 1) - (A - 1) * cosW0 + beta;
+    a1 = 2 * ((A - 1) - (A + 1) * cosW0);
+    a2 = (A + 1) - (A - 1) * cosW0 - beta;
+  } else {
+    const qSeguro = Number.isFinite(q) && q > 0.05 ? q : 1.414;
+    const alpha = sinW0 / (2 * qSeguro);
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW0;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW0;
+    a2 = 1 - alpha / A;
+  }
+
+  if (!Number.isFinite(a0) || Math.abs(a0) < 1e-12) return 0;
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  const halfW = (Math.PI * Math.min(freqHz, fs * 0.499)) / fs;
+  const sinHalf = Math.sin(halfW);
+  const phi = sinHalf * sinHalf;
+
+  const sumB = nb0 + nb1 + nb2;
+  const sumA = 1 + na1 + na2;
+  const num = sumB * sumB - 4 * (nb0 * nb1 + 4 * nb0 * nb2 + nb1 * nb2) * phi + 16 * nb0 * nb2 * phi * phi;
+  const den = sumA * sumA - 4 * (na1 + 4 * na2 + na1 * na2) * phi + 16 * na2 * phi * phi;
+
+  if (!(num > 0) || !(den > 0)) return 0;
+  return 10 * Math.log10(num / den);
+}
+
+/**
+ * Avalia o ganho analítico em dB da cascata dos 10 filtros Biquad ISO
+ * (`lowshelf` 32 Hz, 8× `peaking` com Q real, `highshelf` 16 kHz) em `logFreq = log2(Hz)`,
+ * preservando monotonicidade, ausência de overshoot e limites `[-14, +14] dB`.
+ */
+export function avaliarGanhoNaLogFreq(logFreq, ganhosDb, maxAbsOpcional) {
+  let ganhos = ganhosDb;
+  let maxAbs = maxAbsOpcional;
+  if (maxAbs === undefined) {
+    const norm = normalizarGanhosEQ(ganhosDb);
+    ganhos = norm.ganhos;
+    maxAbs = norm.maxAbs;
+  }
+  if (!Number.isFinite(logFreq) || !(maxAbs > 0)) return 0;
+
+  const freqHz = Math.pow(2, logFreq);
+  let somaDb = 0;
   let pesoAtivo = 0;
-  const invSigma = 1 / SIGMA_OITAVAS_EQ;
+  const ultimaBanda = FREQUENCIAS_EQ_10.length - 1;
 
-  for (let k = 0; k < LOG2_BANDAS_EQ.length; k += 1) {
+  for (let k = 0; k <= ultimaBanda; k += 1) {
     const g = ganhos[k];
     if (g === 0) continue;
-    const dist = (logF - LOG2_BANDAS_EQ[k]) * invSigma;
-    const w = Math.exp(-0.5 * dist * dist);
-    somaPonderada += g * w;
-    pesoAtivo += w * (Math.abs(g) / maxAbs);
+    const tipo = k === 0 ? "lowshelf" : k === ultimaBanda ? "highshelf" : "peaking";
+    const dbK = magnitudeBiquadDb(tipo, freqHz, FREQUENCIAS_EQ_10[k], g, FATORES_Q_EQ_10[k], TAXA_AMOSTRAGEM_EQ);
+    somaDb += dbK;
+    pesoAtivo += Math.abs(dbK) / maxAbs;
   }
 
   const denominador = pesoAtivo > 1 ? pesoAtivo : 1;
-  return limitar(somaPonderada / denominador, -LIMITE_DB_EQ, LIMITE_DB_EQ);
+  return limitar(somaDb / denominador, -LIMITE_DB_EQ, LIMITE_DB_EQ);
 }
 
 /**
  * Calcula a curva composta de resposta do equalizador em escala logarítmica
- * de 20 Hz a 20.000 Hz usando kernel gaussiano em distância de oitavas (sigma = 0.72).
+ * de 20 Hz a 20.000 Hz a partir da cascata analítica real dos 10 filtros Biquad ISO.
  */
 export function calcularCurvaDeRespostaEQ(ganhosDb = [], numPontos = 96) {
   const n = Math.max(1, Math.floor(Number.isFinite(numPontos) ? numPontos : 96));
@@ -126,6 +227,24 @@ export function calcularCurvaDeRespostaEQ(ganhosDb = [], numPontos = 96) {
     resultado[i] = avaliarGanhoNaLogFreq(logF, ganhos, maxAbs);
   }
   return resultado;
+}
+
+/**
+ * Atualiza pontos de peak-hold (60 Hz / independente de taxa de quadros) para as 48 barras do espectro.
+ */
+export function atualizarPicosHold(bandas = [], picosAnteriores = null, dtMs = 1000 / 60, decaimentoPorSeg = 0.72) {
+  const atuais = reamostrarBandasEspectro(bandas, NUM_BARRAS_ESPECTRO) ?? new Float32Array(NUM_BARRAS_ESPECTRO);
+  const saida = new Float32Array(NUM_BARRAS_ESPECTRO);
+  const dtSeg = Number.isFinite(dtMs) && dtMs > 0 ? Math.min(0.25, dtMs / 1000) : 1 / 60;
+  const queda = Math.max(0, Number.isFinite(decaimentoPorSeg) ? decaimentoPorSeg : 0.72) * dtSeg;
+
+  for (let i = 0; i < NUM_BARRAS_ESPECTRO; i += 1) {
+    const prevBruto = picosAnteriores && i < picosAnteriores.length ? Number(picosAnteriores[i]) : 0;
+    const prev = Number.isFinite(prevBruto) ? limitar(prevBruto, 0, 1) : 0;
+    const decaido = Math.max(0, prev - queda);
+    saida[i] = Math.max(atuais[i], decaido);
+  }
+  return saida;
 }
 
 function reamostrarBandasEspectro(bandas, totalSaida = NUM_BARRAS_ESPECTRO) {
@@ -223,7 +342,8 @@ export function desenharCurvaEEspectroEQ(canvas, opcoes = {}) {
     ganhosDb = [],
     eqAtivo = true,
     corMarca = "#ff4d9d",
-    temaClaro = false
+    temaClaro = false,
+    picos = null
   } = opcoes || {};
 
   const dpr = obterDprSeguro();
@@ -274,9 +394,10 @@ export function desenharCurvaEEspectroEQ(canvas, opcoes = {}) {
     ctx.restore();
   }
 
-  // 2. 48 barras verticais de espectro ao vivo
+  // 2. 48 barras verticais de espectro ao vivo (+ pontos opcionais de peak-hold 60 Hz)
   let barrasDesenhadas = 0;
   const espectro = reamostrarBandasEspectro(bandas, NUM_BARRAS_ESPECTRO);
+  const picosReamostrados = reamostrarBandasEspectro(picos, NUM_BARRAS_ESPECTRO);
   if (espectro) {
     const gap = Math.min(2, areaW / (NUM_BARRAS_ESPECTRO * 3));
     const larguraBarra = Math.max(1, (areaW - gap * (NUM_BARRAS_ESPECTRO - 1)) / NUM_BARRAS_ESPECTRO);
@@ -300,6 +421,21 @@ export function desenharCurvaEEspectroEQ(canvas, opcoes = {}) {
 
       tracarBarraTopoArredondado(ctx, x, y, larguraBarra, alturaBarra, raioTopo);
       ctx.fill();
+
+      if (picosReamostrados) {
+        const magPico = Math.max(mag, picosReamostrados[i]);
+        if (magPico > 0.01) {
+          const alturaPico = Math.max(2, magPico * areaH);
+          const yPico = Math.max(padY, Math.min(baseY - 2, baseY - alturaPico - 1.5));
+          ctx.fillStyle = temaClaro
+            ? corComAlpha(corAtiva, 0.92)
+            : "rgba(255, 255, 255, 0.88)";
+          if (typeof ctx.fillRect === "function") {
+            ctx.fillRect(x, yPico, larguraBarra, 2);
+          }
+        }
+      }
+
       barrasDesenhadas += 1;
     }
     ctx.restore();
@@ -393,6 +529,9 @@ export function desenharCurvaEEspectroEQ(canvas, opcoes = {}) {
 
   return { barrasDesenhadas, pontosCurva };
 }
+
+/** Alias de estúdio para `desenharCurvaEEspectroEQ` com suporte a peak-hold 60 Hz. */
+export const desenharEstudioEQ = desenharCurvaEEspectroEQ;
 
 /**
  * Normaliza parâmetros de velocidade [0.5, 2.0] (2 casas decimais) e preservação de tom.
@@ -697,4 +836,71 @@ export function gerarPaletaCincoCoresDeterministica(sementeTexto = "", corBaseRg
   ];
 
   return especificacoes.map(({ h, s, l }) => hslParaRgb(h, s, l));
+}
+
+/**
+ * Formata a compensação anti-clipping (headroom) em dB no padrão pt-BR
+ * (ex.: "0,0 dB", "-3,9 dB"), evitando "-0,0 dB".
+ */
+export function formatarHeadroomDb(preampDb = 0) {
+  const bruto = Number(preampDb);
+  const limpo = !Number.isFinite(bruto) || Math.abs(bruto) < 0.05
+    ? 0
+    : Math.round(bruto * 10) / 10;
+  return (
+    limpo.toLocaleString("pt-BR", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    }) + " dB"
+  );
+}
+
+/**
+ * Reseta um slider de banda do EQ para 0 dB e dispara os eventos `input` e
+ * `change` (com `bubbles: true`) para sincronizar áudio, curva e persistência.
+ */
+export function zerarBandaSliderEQ(slider) {
+  if (!slider || typeof slider !== "object") return false;
+  slider.value = "0";
+  if (typeof slider.dispatchEvent === "function") {
+    const EventCtor = typeof globalThis.Event === "function" ? globalThis.Event : null;
+    const criarEvento = (tipo) =>
+      EventCtor ? new EventCtor(tipo, { bubbles: true }) : { type: tipo, bubbles: true };
+    slider.dispatchEvent(criarEvento("input"));
+    slider.dispatchEvent(criarEvento("change"));
+  }
+  return true;
+}
+
+/**
+ * Vincula duplo clique (`dblclick`) via delegação em um container de bandas do EQ
+ * (`#vtr-eq-bands` ou `#eq-bandas`), resetando qualquer slider para 0 dB mesmo
+ * quando os sliders forem montados dinamicamente após o boot.
+ */
+export function vincularResetDuploCliqueEQ(container, aoResetar) {
+  if (!container || typeof container.addEventListener !== "function") {
+    return () => {};
+  }
+  const aoDuploClique = (evento) => {
+    const alvo = evento?.target;
+    if (!alvo || typeof alvo !== "object") return;
+    const ehRange =
+      typeof alvo.tagName === "string" &&
+      alvo.tagName.toUpperCase() === "INPUT" &&
+      alvo.type === "range";
+    const slider = ehRange
+      ? alvo
+      : typeof alvo.closest === "function"
+        ? alvo.closest('input[type="range"]')
+        : null;
+    if (!slider) return;
+    zerarBandaSliderEQ(slider);
+    if (typeof aoResetar === "function") {
+      aoResetar(slider);
+    }
+  };
+  container.addEventListener("dblclick", aoDuploClique);
+  return () => {
+    container.removeEventListener?.("dblclick", aoDuploClique);
+  };
 }

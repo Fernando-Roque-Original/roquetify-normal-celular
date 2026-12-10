@@ -45,7 +45,7 @@ final class ServidorLocal {
     private ServerSocket servidor;
     private Thread laco;
     private volatile boolean aCorrer;
-    private volatile int porta;
+    volatile int porta;
 
     /** *O `User-Agent` do cliente que resolveu a ultima URL de audio.*
      *O googlevideo recusa (403) um pedido cujo UA nao seja o do cliente que
@@ -127,52 +127,173 @@ final class ServidorLocal {
     private static volatile String estadoDoDownload = null;
 
     // =========================================================================
-    // ONDA 5 — GOOGLE / YOUTUBE OAUTH PKCE + @CANAL PUBLICO (RAM-ONLY)
+    // ONDA 5 / ONDA 7 / ONDA 8 — OAUTH PERMANENTE, POOL MULTI-OAUTH & PERSISTENCIA
     // =========================================================================
-    private static final String YT_COOKIE_NOME = "roquetify_yt_session";
+    private static final String OAUTH_PREFS_NOME = "roquetify_oauth";
+    private static final String OAUTH_PREF_CONFIG = "oauth_config_json";
+    private static final String OAUTH_PREF_YT_SESSOES = "yt_sessions_json";
+    private static final String OAUTH_PREF_SP_SESSOES = "sp_sessions_json";
+    private static final long OAUTH_COOKIE_MAX_AGE = 2592000L; // 30 dias
+    private static final int OAUTH_MAX_POOL = 50;
+
+    static final class GoogleOAuthClient {
+        final String clientId;
+        final String clientSecret;
+        final String label;
+        GoogleOAuthClient(String clientId, String clientSecret, String label) {
+            this.clientId = clientId == null ? "" : clientId.trim();
+            this.clientSecret = clientSecret == null ? "" : clientSecret.trim();
+            this.label = label == null ? "" : label.trim();
+        }
+    }
+
+    static final class SpotifyOAuthClient {
+        final String clientId;
+        final String label;
+        SpotifyOAuthClient(String clientId, String label) {
+            this.clientId = clientId == null ? "" : clientId.trim();
+            this.label = label == null ? "" : label.trim();
+        }
+    }
+
+    static volatile String oauthGoogleClientId = "";
+    static volatile String oauthGoogleClientSecret = "";
+    static volatile String oauthSpotifyClientId = "";
+    static final java.util.List<GoogleOAuthClient> oauthGoogleClients =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    static final java.util.List<SpotifyOAuthClient> oauthSpotifyClients =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    static final java.util.concurrent.atomic.AtomicInteger oauthGoogleRr =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    static final java.util.concurrent.atomic.AtomicInteger oauthSpotifyRr =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile Context oauthContextoPersist = null;
+
+    static final String YT_COOKIE_NOME = "roquetify_yt_session";
     private static final long YT_PENDENTE_TTL_MS = 10L * 60L * 1000L;
+    private static final long YT_REFRESH_MARGEM_MS = 60L * 1000L;
     private static final int YT_MAX_ENTRADAS = 32;
     private static final int YT_MAX_PLAYLISTS = 50;
     private static final int YT_MAX_NOS = 25000;
     private static final java.security.SecureRandom YT_RAND = new java.security.SecureRandom();
+    static volatile String ytTokenUrl = "https://oauth2.googleapis.com/token";
+    static volatile String ytChannelsMeUrl = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
+    static volatile String ytApiBaseUrl = "https://www.googleapis.com";
+    static volatile String deezerApiBaseUrl = "https://api.deezer.com";
+    static volatile String spProfileBaseUrl = "https://spclient.wg.spotify.com";
 
-    private static final class YtPendente {
+    static final class YtPendente {
         final String sessionId;
         final String codeVerifier;
         final String clientId;
         final String clientSecret;
         final String redirectUri;
+        final boolean externalBrowser;
         final long expiraEm;
         YtPendente(String sessionId, String codeVerifier, String clientId,
-                   String clientSecret, String redirectUri, long expiraEm) {
+                   String clientSecret, String redirectUri, boolean externalBrowser, long expiraEm) {
             this.sessionId = sessionId;
             this.codeVerifier = codeVerifier;
             this.clientId = clientId;
             this.clientSecret = clientSecret;
             this.redirectUri = redirectUri;
+            this.externalBrowser = externalBrowser;
             this.expiraEm = expiraEm;
         }
     }
 
-    private static final class YtSessao {
-        final String accessToken;
-        final long expiraEm;
-        final String channelTitle;
+    static final class YtSessao {
+        volatile String accessToken;
+        volatile String refreshToken;
+        final String clientId;
+        final String clientSecret;
+        volatile long expiraEm;
+        volatile String channelTitle;
+        final Object refreshLock = new Object();
         YtSessao(String accessToken, long expiraEm, String channelTitle) {
-            this.accessToken = accessToken;
+            this(accessToken, "", "", "", expiraEm, channelTitle);
+        }
+        YtSessao(String accessToken, String refreshToken, String clientId,
+                 String clientSecret, long expiraEm, String channelTitle) {
+            this.accessToken = accessToken == null ? "" : accessToken;
+            this.refreshToken = refreshToken == null ? "" : refreshToken;
+            this.clientId = clientId == null ? "" : clientId;
+            this.clientSecret = clientSecret == null ? "" : clientSecret;
             this.expiraEm = expiraEm;
             this.channelTitle = channelTitle;
         }
     }
 
-    private static final java.util.Map<String, YtPendente> ytPendentes =
+    static final java.util.Map<String, YtPendente> ytPendentes =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.Map<String, YtSessao> ytSessoes =
+    static final java.util.Map<String, YtSessao> ytSessoes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    // =========================================================================
+    // ONDA 7 / ONDA 8 — SPOTIFY OAUTH PKCE (S256) + PLAYLISTS AUTENTICADAS
+    // =========================================================================
+    static final String SP_COOKIE_NOME = "roquetify_spotify";
+    private static final long SP_PENDENTE_TTL_MS = 10L * 60L * 1000L;
+    private static final long SP_IDLE_TTL_MS = 30L * 24L * 60L * 60L * 1000L;
+    private static final long SP_REFRESH_MARGEM_MS = 30L * 1000L;
+    private static final int SP_MAX_ENTRADAS = 32;
+    private static final int SP_MAX_PLAYLISTS = 50;
+    private static final java.util.regex.Pattern PAT_SP_CLIENT_ID =
+            java.util.regex.Pattern.compile("^[a-fA-F0-9]{32}$");
+    private static final java.util.regex.Pattern PAT_SP_PLAYLIST_ID =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9]{22}$");
+    private static final java.util.regex.Pattern PAT_SP_ITEM_ID =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+    static volatile String spTokenUrl = "https://accounts.spotify.com/api/token";
+    static volatile String spApiBaseUrl = "https://api.spotify.com";
+
+    static final class SpPendente {
+        final String sessionId;
+        final String codeVerifier;
+        final String clientId;
+        final String redirectUri;
+        final boolean externalBrowser;
+        final long expiraEm;
+        SpPendente(String sessionId, String codeVerifier, String clientId,
+                   String redirectUri, boolean externalBrowser, long expiraEm) {
+            this.sessionId = sessionId;
+            this.codeVerifier = codeVerifier;
+            this.clientId = clientId;
+            this.redirectUri = redirectUri;
+            this.externalBrowser = externalBrowser;
+            this.expiraEm = expiraEm;
+        }
+    }
+
+    static final class SpSessao {
+        volatile String accessToken;
+        volatile String refreshToken;
+        final String clientId;
+        volatile long expiraEm;
+        volatile long idleExpiraEm;
+        final Object refreshLock = new Object();
+        SpSessao(String accessToken, String refreshToken, String clientId,
+                 long expiraEm, long idleExpiraEm) {
+            this.accessToken = accessToken;
+            this.refreshToken = refreshToken == null ? "" : refreshToken;
+            this.clientId = clientId;
+            this.expiraEm = expiraEm;
+            this.idleExpiraEm = idleExpiraEm;
+        }
+    }
+
+    static final java.util.Map<String, SpPendente> spPendentes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.util.Map<String, SpSessao> spSessoes =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     ServidorLocal(Context contexto) {
-        this.contexto = contexto.getApplicationContext();
-        this.assets = contexto.getApplicationContext().getAssets();
+        this.contexto = contexto != null ? contexto.getApplicationContext() : null;
+        this.assets = this.contexto != null ? this.contexto.getAssets() : null;
+        if (this.contexto != null) {
+            oauthContextoPersist = this.contexto;
+            carregarOAuthPersistido(this.contexto);
+        }
     }
 
     int porta() { return porta; }
@@ -181,23 +302,22 @@ final class ServidorLocal {
         if (aCorrer) return porta;
         try {
             // =================================================================
-            // ***O BACKLOG ERA 16 â€” E ISSO DERRUBAVA PEDIDOS.***
+            // PORTA FIXA 4173 -> FALLBACK 4174 -> FALLBACK 0
             // =================================================================
-            // *MEDIDO: uma pagina do app pede **4 folhas de estilo + o
-            // `app.js` + ~88 recursos** de uma vez.*
-            //
-            // *Com `backlog = 16`, a fila de ligacoes pendentes do
-            // `accept()` enchia, e o kernel **recusava** as seguintes â€”
-            // *o WebView via `net::ERR_CONNECTION_REFUSED` ou um
-            // `socket hang up`.*
-            //
-            // *Foi o que aconteceu quando se acrescentou mais um `<link>`
-            // de CSS: o servidor "morria" (a app arrancava, a porta abria,
-            // mas as respostas nao chegavam).*
-            //
-            // *Cura: **128** â€” folga para a rajada inicial, e o `accept()`
-            // continua a ser um por vez (ver `atender()`).*
-            servidor = new ServerSocket(0, 128, InetAddress.getByName("127.0.0.1"));
+            // Impede que o Android Lite zere localStorage/IndexedDB a cada abertura
+            // e estabiliza o redirect_uri OAuth (http://127.0.0.1:4173/api/...).
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            try {
+                servidor = new ServerSocket(4173, 128, loopback);
+            } catch (java.net.BindException e4173) {
+                android.util.Log.w(TAG, "porta 4173 ocupada, tentando 4174: " + e4173.getMessage());
+                try {
+                    servidor = new ServerSocket(4174, 128, loopback);
+                } catch (java.net.BindException e4174) {
+                    android.util.Log.w(TAG, "porta 4174 ocupada, usando porta aleatoria: " + e4174.getMessage());
+                    servidor = new ServerSocket(0, 128, loopback);
+                }
+            }
             porta = servidor.getLocalPort();
             aCorrer = true;
             laco = new Thread(this::atender, "roquetify-http");
@@ -214,6 +334,7 @@ final class ServidorLocal {
 
     void parar() {
         aCorrer = false;
+        pararLanSyncHostInterno();
         try { if (servidor != null) servidor.close(); } catch (IOException ignored) { }
         servidor = null;
         porta = 0;
@@ -415,8 +536,8 @@ final class ServidorLocal {
     // -------------------------------------------------------------------------
     // As rotas /api/
     // -------------------------------------------------------------------------
-    private void responderApi(String alvo, String metodo, Map<String, String> cab,
-                              InputStream entrada, OutputStream saida) throws IOException {
+    void responderApi(String alvo, String metodo, Map<String, String> cab,
+                      InputStream entrada, OutputStream saida) throws IOException {
 
         String caminho = alvo;
         String query = "";
@@ -555,9 +676,37 @@ final class ServidorLocal {
         // =====================================================================
         if (caminho.equals("/api/playlist-import")) {
             String corpo = lerCorpo(entrada, cab.get("content-length"));
-            String provedor = paramDeJson(corpo, "provider");
-            String idPl = paramDeJson(corpo, "id");
-            String urlPl = paramDeJson(corpo, "url");
+            String provedor = paramDeJson(corpo, "provider").trim();
+            String idPl = paramDeJson(corpo, "id").trim();
+            String urlPl = paramDeJson(corpo, "url").trim();
+
+            // Detectar Spotify Musicas Curtidas (`open.spotify.com/collection/tracks` / `spotify:collection:tracks`)
+            boolean ehSpotifyCurtidas = (!urlPl.isEmpty()
+                    && (urlPl.contains("open.spotify.com/collection/tracks")
+                        || urlPl.contains("spotify:collection:tracks")))
+                    || (provedor.equalsIgnoreCase("spotify")
+                        && ("liked".equalsIgnoreCase(idPl)
+                            || "collection".equalsIgnoreCase(idPl)
+                            || "collection/tracks".equalsIgnoreCase(idPl)
+                            || "tracks".equalsIgnoreCase(idPl)));
+            if (ehSpotifyCurtidas) {
+                String tokenSp = extrairBearerToken(cab.get("authorization"));
+                if (tokenSp == null || tokenSp.isEmpty()) {
+                    tokenSp = spObterTokenValido(cab.get("cookie"));
+                }
+                if (tokenSp == null || tokenSp.isEmpty()) {
+                    jsonErroNoStore(saida, 401,
+                            "Conecte sua conta Spotify para importar suas Musicas Curtidas.", "ACCESS_TOKEN_REQUIRED");
+                    return;
+                }
+                SpImportResultado resCurt = importarSpotifyLiked(tokenSp);
+                if (resCurt.sucesso) {
+                    jsonNoStore(saida, resCurt.json);
+                } else {
+                    jsonErroNoStore(saida, resCurt.httpStatus, resCurt.erro, resCurt.codigoErro);
+                }
+                return;
+            }
 
             // *O `id` pode vir vazio se o front mandar so' o `url`.*
             if (!urlPl.isEmpty() && (urlPl.contains("youtube.com") || urlPl.contains("youtu.be"))) {
@@ -568,6 +717,14 @@ final class ServidorLocal {
                     if (myt.find()) idPl = myt.group(1);
                 }
             }
+            if (!urlPl.isEmpty()
+                    && (urlPl.contains("deezer.com") || urlPl.contains("deezer.page.link")
+                        || urlPl.contains("link.deezer.com"))) {
+                if (provedor.isEmpty()) provedor = "deezer";
+                if (idPl.isEmpty()) {
+                    idPl = extrairIdPlaylistDeezerDeUrl(urlPl);
+                }
+            }
             if (idPl.isEmpty() && !urlPl.isEmpty()) {
                 java.util.regex.Matcher m =
                         java.util.regex.Pattern.compile("playlist/([A-Za-z0-9]{22})").matcher(urlPl);
@@ -575,12 +732,49 @@ final class ServidorLocal {
             }
             if (provedor.isEmpty()) provedor = "spotify";
 
+            if (provedor.equalsIgnoreCase("deezer")) {
+                if (idPl.startsWith("deezer:playlist:")) idPl = idPl.substring("deezer:playlist:".length());
+                else if (idPl.startsWith("deezer:")) idPl = idPl.substring("deezer:".length());
+                if (idPl.isEmpty() && !urlPl.isEmpty()) {
+                    idPl = extrairIdPlaylistDeezerDeUrl(urlPl);
+                }
+                if (idPl.isEmpty() || !idPl.matches("\\d+")) {
+                    jsonErroNoStore(saida, 400, "Identificador de playlist do Deezer invalido.", "INVALID_PLAYLIST");
+                    return;
+                }
+                SpImportResultado resDz = importarPlaylistDeezer(idPl);
+                if (resDz.sucesso) {
+                    jsonNoStore(saida, resDz.json);
+                } else {
+                    jsonErroNoStore(saida, resDz.httpStatus, resDz.erro, resDz.codigoErro);
+                }
+                return;
+            }
+
             if (idPl.isEmpty()) {
                 jsonErro(saida, 400, "sem id da playlist");
                 return;
             }
             if (provedor.equalsIgnoreCase("youtube")) {
-                String tokenYt = ytObterTokenDaSessao(cab.get("cookie"));
+                String tokenYt = extrairBearerToken(cab.get("authorization"));
+                if (tokenYt == null || tokenYt.isEmpty()) {
+                    tokenYt = ytObterTokenValido(cab.get("cookie"));
+                }
+                if ("LL".equalsIgnoreCase(idPl)) {
+                    if (tokenYt == null || tokenYt.isEmpty()) {
+                        jsonErroNoStore(saida, 401,
+                                "Conecte sua conta Google/YouTube para importar seus videos marcados com Gostei (list=LL).",
+                                "ACCESS_TOKEN_REQUIRED");
+                        return;
+                    }
+                    SpImportResultado resYtLiked = importarYoutubeLiked(tokenYt);
+                    if (resYtLiked.sucesso) {
+                        jsonNoStore(saida, resYtLiked.json);
+                    } else {
+                        jsonErroNoStore(saida, resYtLiked.httpStatus, resYtLiked.erro, resYtLiked.codigoErro);
+                    }
+                    return;
+                }
                 String chaveYt = cab.get("x-roquetify-youtube-key");
                 if (chaveYt == null) chaveYt = "";
                 String respYt = importarPlaylistYoutube(idPl, tokenYt, chaveYt.trim());
@@ -596,16 +790,31 @@ final class ServidorLocal {
                 return;
             }
 
+            // Caminho autenticado Spotify (Onda 7): cookie de sessao ou Authorization: Bearer
+            // quando !publicPreview -> metadados + paginacao /v1/playlists/{id}/items + snapshot_id.
+            boolean publicPreview = paramBoolDeJson(corpo, "publicPreview");
+            if (!publicPreview) {
+                String tokenSp = extrairBearerToken(cab.get("authorization"));
+                if (tokenSp == null || tokenSp.isEmpty()) {
+                    tokenSp = spObterTokenValido(cab.get("cookie"));
+                }
+                if (tokenSp != null && !tokenSp.isEmpty()) {
+                    SpImportResultado resSp = importarPlaylistSpotifyAutenticado(idPl, tokenSp);
+                    if (resSp.sucesso) {
+                        jsonNoStore(saida, resSp.json);
+                        return;
+                    }
+                    // Se o token estiver expirado/recusado (401/403/404), tenta o caminho público
+                    // zero-login (Pathfinder/embed) antes de falhar playlists públicas.
+                    if (resSp.httpStatus != 401 && resSp.httpStatus != 403 && resSp.httpStatus != 404) {
+                        jsonErroNoStore(saida, resSp.httpStatus, resSp.erro, resSp.codigoErro);
+                        return;
+                    }
+                }
+            }
+
             // =================================================================
-            // ***O `PATHFINDER` PRIMEIRO â€” ELE TRAZ A LISTA INTEIRA.***
-            // =================================================================
-            // ***MEDIDO:*** *o `/embed/` tem um teto de **100** e nao pagina.*
-            // *O `pathfinder` traz a playlist completa â€”* *no servidor do PC,
-            // a do operador deu **146 de 146**, com `evidence:
-            // provider-pagination`.*
-            //
-            // *O embed fica como **reserva** â€” *uma melhoria que quebra quando
-            // a fonte muda nao e' uma melhoria.*
+            // ***O `PATHFINDER` PRIMEIRO — ELE TRAZ A LISTA INTEIRA (ZERO-LOGIN).***
             // =================================================================
             String resposta = null;
             try {
@@ -665,22 +874,55 @@ final class ServidorLocal {
         // A busca: o YouTube Music responde a um pedido nativo, e nao ao browser.
         if (caminho.equals("/api/music-search")) {
             String texto = param(query, "q");
-            if (texto.isEmpty()) { json(saida, "{\"items\":[],\"nextOffset\":null}"); return; }
+            if (texto.isEmpty()) { json(saida, "{\"items\":[],\"nextOffset\":null,\"providers\":[]}"); return; }
+            String categoria = param(query, "category");
+            if (categoria.isEmpty()) categoria = "all";
+            boolean expandida = "1".equals(param(query, "expandida"));
             try {
+                if ("videos".equals(categoria)) {
+                    String videos = buscarYoutubeVideos(texto);
+                    json(saida, "{\"items\":" + videos + ",\"nextOffset\":null,"
+                            + "\"provider\":\"V\u00eddeos do YouTube\","
+                            + "\"providers\":[{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"ok\":true}]}");
+                    return;
+                }
+                final String[] videosHolder = new String[] { "[]" };
+                final boolean[] videosOk = new boolean[] { false };
+                Thread threadVideos = null;
+                if (expandida && "all".equals(categoria)) {
+                    final String consultaFinal = texto;
+                    threadVideos = new Thread(() -> {
+                        try {
+                            String v = buscarYoutubeVideos(consultaFinal);
+                            if (v != null && v.startsWith("[")) {
+                                videosHolder[0] = v;
+                                videosOk[0] = true;
+                            }
+                        } catch (Exception ex) {
+                            android.util.Log.w(TAG, "busca expandida falhou: " + ex);
+                        }
+                    }, "roq-yt-videos");
+                    threadVideos.start();
+                }
+
                 String itens = buscarYoutubeMusic(texto);
-                // =============================================================
-                // PREENCHER AS DURACOES EM PARALELO
-                // =============================================================
-                // *MEDIDO: o `search` do YT Music **nao traz duracao** -- so' o
-                // `player`.* *Sem isto a lista mostrava `0:00` em toda a gente.*
-                //
-                // *Para as primeiras 8 faixas pede-se o `player` em paralelo*
-                // *(8 threads, ~1 s no total).* *As restantes ficam com 0 e sao
-                // preenchidas quando o utilizador toca.*
                 preencherDuracoes(itens, 8);
                 itens = aplicarDuracoes(itens);
+
+                if (threadVideos != null) {
+                    try { threadVideos.join(12000); } catch (InterruptedException ignored) { }
+                    if (videosOk[0]) {
+                        itens = juntarArraysJson(itens, videosHolder[0]);
+                    }
+                }
+                String provedores = videosOk[0]
+                        ? "[{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"ok\":true},"
+                          + "{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"ok\":true}]"
+                        : "[{\"id\":\"youtube-music\",\"label\":\"YouTube Music\",\"ok\":true}]";
+                String rotulo = videosOk[0] ? "YouTube Music + V\u00eddeos do YouTube" : "YouTube Music (local)";
                 json(saida, "{\"items\":" + itens + ",\"nextOffset\":null,"
-                        + "\"provider\":\"YouTube Music (local)\"}");
+                        + "\"provider\":\"" + rotulo + "\","
+                        + "\"providers\":" + provedores + "}");
             } catch (Exception e) {
                 android.util.Log.w(TAG, "busca falhou: " + e);
                 jsonErro(saida, 502, "busca falhou: " + e.getMessage());
@@ -758,20 +1000,29 @@ final class ServidorLocal {
         // =====================================================================
         // Aceita artist, artistId (ou id legado), track, duration e limit.
         if (caminho.equals("/api/music-related")) {
+            String artista = param(query, "artist").trim();
+            String artistIdParam = param(query, "artistId").trim();
+            String idParam = param(query, "id").trim();
+            String faixa = param(query, "track").trim();
+            if (faixa.isEmpty()) faixa = param(query, "title").trim();
+            if (artista.isEmpty() && artistIdParam.isEmpty() && idParam.isEmpty() && faixa.isEmpty()) {
+                json(saida, "{\"ok\":true,\"items\":[]}");
+                return;
+            }
             try {
-                String artista = param(query, "artist").trim();
-                String artistIdParam = param(query, "artistId").trim();
-                String idParam = param(query, "id").trim();
-                String faixa = param(query, "track").trim();
-                if (faixa.isEmpty()) faixa = param(query, "title").trim();
                 int duracao = parseIntSeguro(param(query, "duration"));
                 String limites = param(query, "limit").trim();
                 int limiteParsed = parseIntSeguro(limites);
                 int limite = (limites.isEmpty() || limiteParsed <= 0) ? 12 : Math.min(50, limiteParsed);
-                json(saida, resolverRelacionadasDeezer(artista, artistIdParam, idParam, faixa, duracao, limite));
+                String sameArtistParam = param(query, "sameArtist").trim();
+                boolean sameArtist = "1".equals(sameArtistParam)
+                        || "true".equalsIgnoreCase(sameArtistParam)
+                        || "yes".equalsIgnoreCase(sameArtistParam)
+                        || "sim".equalsIgnoreCase(sameArtistParam);
+                json(saida, resolverRelacionadasDeezer(artista, artistIdParam, idParam, faixa, duracao, limite, sameArtist));
             } catch (Exception e) {
                 android.util.Log.w(TAG, "related falhou: " + e);
-                jsonErro(saida, 502, "related falhou: " + e.getMessage());
+                json(saida, "{\"ok\":true,\"items\":[]}");
             }
             return;
         }
@@ -857,53 +1108,100 @@ final class ServidorLocal {
         }
 
         // =====================================================================
-        // ***AS TRES ROTAS DE AUTH DO SPOTIFY.***
+        // /api/oauth/config (Onda 8 — Config + Pool Multi-OAuth persistente)
         // =====================================================================
-        // *A auditoria achou-as em **501**, e o efeito era:*
-        //
-        //     qol-ui.mjs L1102  fetch('/api/spotify/auth/status')
-        //       -> 501, `catch` -> Â«Nao foi possivel verificar a conexao SpotifyÂ»
-        //
-        // *O dialogo de importar abria **ja' com erro**.*
-        //
-        // -------------------------------------------------------------------
-        // O QUE ESTAS ROTAS FAZEM AQUI
-        // -------------------------------------------------------------------
-        // *O OAuth do Spotify exige um **Client ID** e um **Redirect URI**
-        // registados no painel de desenvolvedores â€” *que o APK nao tem
-        // embutidos.*
-        //
-        // ***E nao precisa:*** *o `/embed/` resolve as playlists **publicas**
-        // sem nada disso (medido: 100 faixas).*
-        //
-        // *Logo estas rotas respondem com a **verdade**: `connected: false` e
-        // uma explicacao. *Nao fingem uma ligacao que nao existe, e nao deixam
-        // o dialogo em erro â€” *o utilizador segue pela caixa Â«Importar uma
-        // lista publicaÂ».*
-        // =====================================================================
-        if (caminho.equals("/api/spotify/auth/status")) {
-            json(saida, "{\"connected\":false,\"modo\":\"publico\","
-                    + "\"explicacao\":\"O APK importa playlists publicas pelo embed,"
-                    + " sem login. Nao e' preciso conectar o Spotify.\"}");
-            return;
-        }
-        if (caminho.equals("/api/spotify/auth/start")) {
-            jsonErro(saida, 501, "O login do Spotify nao esta' configurado neste APK. "
-                    + "Use Â«Importar uma lista publicaÂ» â€” funciona sem login.");
-            return;
-        }
-        if (caminho.equals("/api/spotify/auth/disconnect")) {
-            json(saida, "{\"ok\":true,\"connected\":false}");
-            return;
-        }
-        if (caminho.equals("/api/spotify/callback")) {
-            // *O Spotify redirecciona para cÃ¡ no OAuth â€” que nao existe aqui.*
-            json(saida, "{\"connected\":false,\"modo\":\"publico\"}");
+        if (caminho.equals("/api/oauth/config")) {
+            if ("POST".equalsIgnoreCase(metodo)) {
+                tratarOAuthConfigPost(lerCorpo(entrada, cab.get("content-length")), saida);
+            } else {
+                jsonNoStore(saida, oauthConfigJsonSanitizado());
+            }
             return;
         }
 
         // =====================================================================
-        // /api/youtube/auth/* & /api/youtube/playlists (Onda 5 — Google OAuth PKCE + @canal)
+        // /api/lan-sync/* (Onda 15 — Sincronizacao LAN bidirecional PC <-> Celular)
+        // =====================================================================
+        if (caminho.startsWith("/api/lan-sync/")) {
+            if (caminho.equals("/api/lan-sync/status") && "GET".equalsIgnoreCase(metodo)) {
+                tratarLanSyncStatus(saida);
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(metodo)) {
+                jsonErroNoStore(saida, 405, "Use POST para operar a sincronizacao Wi-Fi.");
+                return;
+            }
+            if (caminho.equals("/api/lan-sync/stop")) {
+                tratarLanSyncStop(saida);
+                return;
+            }
+            String corpoLan = lerCorpoLimite(entrada, cab.get("content-length"), LAN_SYNC_MAX_BODY_BYTES);
+            if (corpoLan == null) {
+                jsonErroNoStore(saida, 413, "Payload de sincronizacao grande demais (limite 5 MB).");
+                return;
+            }
+            if (caminho.equals("/api/lan-sync/start")) {
+                tratarLanSyncStart(corpoLan, saida);
+                return;
+            }
+            if (caminho.equals("/api/lan-sync/pull")) {
+                tratarLanSyncPull(corpoLan, saida);
+                return;
+            }
+            jsonErroNoStore(saida, 404, "Operacao de sincronizacao Wi-Fi desconhecida.");
+            return;
+        }
+
+        // =====================================================================
+        // /api/spotify/auth/*, /api/spotify/playlists, /liked, /user-playlists
+        // =====================================================================
+        if (caminho.equals("/api/spotify/auth/status")) {
+            spLimparExpirados();
+            SpSessao ses = spSessaoAtiva(cab.get("cookie"));
+            String redirect = "http://127.0.0.1:" + porta + "/api/spotify/callback";
+            int poolSz = spotifyPoolEfetivo().size();
+            jsonNoStore(saida, "{\"connected\":" + (ses != null)
+                    + ",\"redirectUri\":\"" + escaparJson(redirect) + "\""
+                    + ",\"hasDefaultClientId\":" + (poolSz > 0)
+                    + ",\"poolSize\":" + poolSz + "}");
+            return;
+        }
+        if (caminho.equals("/api/spotify/auth/start")) {
+            tratarSpotifyAuthStart(lerCorpo(entrada, cab.get("content-length")), saida);
+            return;
+        }
+        if (caminho.equals("/api/spotify/callback")) {
+            tratarSpotifyAuthCallback(query, cab.get("cookie"), saida);
+            return;
+        }
+        if (caminho.equals("/api/spotify/auth/disconnect")) {
+            String sid = spLerCookieSessao(cab.get("cookie"));
+            if (!sid.isEmpty()) {
+                spSessoes.remove(sid);
+                for (Map.Entry<String, SpPendente> ent : spPendentes.entrySet()) {
+                    if (sid.equals(ent.getValue().sessionId)) spPendentes.remove(ent.getKey());
+                }
+                salvarSessoesSpPersistidas(this.contexto);
+            }
+            jsonComCookie(saida, "200 OK", "{\"ok\":true,\"connected\":false}",
+                    SP_COOKIE_NOME + "=; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=0");
+            return;
+        }
+        if (caminho.equals("/api/spotify/playlists")) {
+            tratarSpotifyListarPlaylists(cab, saida);
+            return;
+        }
+        if (caminho.equals("/api/spotify/liked")) {
+            tratarSpotifyLiked(cab, saida);
+            return;
+        }
+        if (caminho.equals("/api/spotify/user-playlists")) {
+            tratarSpotifyUserPlaylists(query, cab, saida);
+            return;
+        }
+
+        // =====================================================================
+        // /api/youtube/auth/*, /api/youtube/playlists, /api/youtube/liked
         // =====================================================================
         if (caminho.equals("/api/youtube/auth/status")) {
             ytLimparExpirados();
@@ -912,9 +1210,14 @@ final class ServidorLocal {
             String canalJson = (ses != null && ses.channelTitle != null && !ses.channelTitle.isEmpty())
                     ? "\"" + escaparJson(ses.channelTitle) + "\""
                     : "null";
+            int poolSz = googlePoolEfetivo().size();
+            boolean temRefresh = ses != null && ses.refreshToken != null && !ses.refreshToken.isEmpty();
             jsonNoStore(saida, "{\"connected\":" + (ses != null)
                     + ",\"redirectUri\":\"" + escaparJson(redirect) + "\""
-                    + ",\"channelTitle\":" + canalJson + "}");
+                    + ",\"channelTitle\":" + canalJson
+                    + ",\"hasDefaultClientId\":" + (poolSz > 0)
+                    + ",\"poolSize\":" + poolSz
+                    + ",\"hasRefreshToken\":" + temRefresh + "}");
             return;
         }
         if (caminho.equals("/api/youtube/auth/start")) {
@@ -932,6 +1235,7 @@ final class ServidorLocal {
                 for (Map.Entry<String, YtPendente> ent : ytPendentes.entrySet()) {
                     if (sid.equals(ent.getValue().sessionId)) ytPendentes.remove(ent.getKey());
                 }
+                salvarSessoesYtPersistidas(this.contexto);
             }
             jsonComCookie(saida, "200 OK", "{\"ok\":true,\"connected\":false}",
                     YT_COOKIE_NOME + "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
@@ -939,6 +1243,10 @@ final class ServidorLocal {
         }
         if (caminho.equals("/api/youtube/playlists")) {
             tratarYoutubeListarPlaylists(query, cab, saida);
+            return;
+        }
+        if (caminho.equals("/api/youtube/liked")) {
+            tratarYoutubeLiked(cab, saida);
             return;
         }
 
@@ -1078,13 +1386,20 @@ final class ServidorLocal {
         // =====================================================================
         if (caminho.equals("/api/music-collection")) {
             String tipo = param(query, "type");
-            String cru = param(query, "id");
+            String cru = param(query, "id").trim();
+            if (cru.startsWith("spotify:")) {
+                tratarColecaoSpotify(tipo, cru, cab, saida);
+                return;
+            }
             if (!cru.startsWith("deezer:")) {
                 jsonErro(saida, 400,
-                        "so' colecoes do Deezer por agora: " + (cru.isEmpty() ? "sem id" : cru));
+                        "colecao suportada apenas para deezer: ou spotify: (" + (cru.isEmpty() ? "sem id" : cru) + ")");
                 return;
             }
             String idPuro = cru.substring("deezer:".length());
+            if (idPuro.contains(":")) {
+                idPuro = idPuro.substring(idPuro.lastIndexOf(':') + 1);
+            }
             String resposta = ColecaoMusical.doDeezer(tipo, idPuro);
             if (resposta == null) {
                 jsonErro(saida, 502, "o Deezer nao devolveu a colecao");
@@ -1282,9 +1597,47 @@ final class ServidorLocal {
         saida.write(sb.getBytes(StandardCharsets.UTF_8));
     }
 
+    private static void redirecionarComCookie(OutputStream saida, String destino, String cookie) throws IOException {
+        String limpo = destino.replace("\r", "").replace("\n", "").trim();
+        String sb = "HTTP/1.1 302 Found\r\n"
+                + "Location: " + limpo + "\r\n"
+                + "Content-Length: 0\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "Set-Cookie: " + cookie + "\r\n"
+                + "Connection: close\r\n\r\n";
+        saida.write(sb.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void htmlNoStore(OutputStream saida, String estado, String html) throws IOException {
+        byte[] b = html.getBytes(StandardCharsets.UTF_8);
+        String sb = "HTTP/1.1 " + estado + "\r\n"
+                + "Content-Type: text/html; charset=utf-8\r\n"
+                + "Content-Length: " + b.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "Connection: close\r\n\r\n";
+        saida.write(sb.getBytes(StandardCharsets.UTF_8));
+        saida.write(b);
+    }
+
     private static void jsonNoStore(OutputStream saida, String corpo) throws IOException {
         byte[] b = corpo.getBytes(StandardCharsets.UTF_8);
         cabecalho(saida, "200 OK", "application/json; charset=utf-8", b.length, "no-store");
+        saida.write(b);
+    }
+
+    private static void jsonErroNoStore(OutputStream saida, int codigo, String mensagem) throws IOException {
+        jsonErroNoStore(saida, codigo, mensagem, null);
+    }
+
+    private static void jsonErroNoStore(OutputStream saida, int codigo, String mensagem, String errorCode) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"error\":\"").append(escaparJson(mensagem == null ? "Erro interno." : mensagem)).append('"');
+        if (errorCode != null && !errorCode.isEmpty()) {
+            sb.append(",\"code\":\"").append(escaparJson(errorCode)).append('"');
+        }
+        sb.append('}');
+        byte[] b = sb.toString().getBytes(StandardCharsets.UTF_8);
+        cabecalho(saida, codigo + " Erro", "application/json; charset=utf-8", b.length, "no-store");
         saida.write(b);
     }
 
@@ -1300,29 +1653,117 @@ final class ServidorLocal {
         saida.write(b);
     }
 
-    private static String ytBase64UrlAleatorio(int nBytes) {
+    private static String escaparHtml(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private static String htmlOAuthConcluido(boolean ok, String titulo, String mensagem) {
+        String cor = ok ? "#1db954" : "#f05252";
+        String icone = ok ? "&#10003;" : "!";
+        String t = escaparHtml(titulo);
+        String m = escaparHtml(mensagem);
+        return "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                + "<title>" + t + " - Roquetify</title>"
+                + "<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;"
+                + "padding:24px;background:#0a0a0d;color:#f4f4f6;font-family:system-ui,-apple-system,sans-serif}"
+                + "main{width:100%;max-width:420px;padding:28px 24px;border-radius:16px;background:#141419;"
+                + "border:1px solid #262630;text-align:center}.badge{width:48px;height:48px;margin:0 auto 16px;"
+                + "border-radius:999px;display:grid;place-items:center;font-size:22px;font-weight:700;color:#0a0a0d;"
+                + "background:" + cor + "}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#c7c7d1;line-height:1.5}</style>"
+                + "</head><body><main><div class=\"badge\">" + icone + "</div><h1>" + t + "</h1><p>" + m + "</p></main></body></html>";
+    }
+
+    static boolean paramBoolDeJson(String json, String campo) {
+        if (json == null || json.isEmpty() || campo == null || campo.isEmpty()) return false;
+        Boolean b = campoBoolNivelTopo(json, campo);
+        if (b != null) return b.booleanValue();
+        return java.util.regex.Pattern
+                .compile("\"" + java.util.regex.Pattern.quote(campo) + "\"\\s*:\\s*true(?:\\s*[,}]|$)")
+                .matcher(json)
+                .find();
+    }
+
+    private static Boolean campoBoolNivelTopo(String obj, String chave) {
+        int k = localizarValorNivelTopo(obj, chave);
+        if (k < 0) return null;
+        if (k + 4 <= obj.length() && obj.regionMatches(k, "true", 0, 4)) {
+            int fim = k + 4;
+            if (fim == obj.length() || !Character.isLetterOrDigit(obj.charAt(fim))) return Boolean.TRUE;
+        }
+        if (k + 5 <= obj.length() && obj.regionMatches(k, "false", 0, 5)) {
+            int fim = k + 5;
+            if (fim == obj.length() || !Character.isLetterOrDigit(obj.charAt(fim))) return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static long parseNumeroNivelTopoLong(String obj, String chave) {
+        int k = localizarValorNivelTopo(obj, chave);
+        if (k < 0) return 0L;
+        int n = obj.length();
+        boolean entreAspas = obj.charAt(k) == '"';
+        int p = entreAspas ? k + 1 : k;
+        int ini = p;
+        if (p < n && obj.charAt(p) == '-') p++;
+        boolean temPonto = false;
+        while (p < n) {
+            char c = obj.charAt(p);
+            if (Character.isDigit(c)) {
+                p++;
+            } else if (c == '.' && !temPonto) {
+                temPonto = true;
+                p++;
+            } else {
+                break;
+            }
+        }
+        if (p == ini || (p == ini + 1 && obj.charAt(ini) == '-')) return 0L;
+        if (entreAspas && (p >= n || obj.charAt(p) != '"')) return 0L;
+        String raw = obj.substring(ini, p);
+        try {
+            if (temPonto) return (long) Double.parseDouble(raw);
+            return Long.parseLong(raw);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static String extrairBearerToken(String authHeader) {
+        if (authHeader == null || authHeader.isEmpty()) return null;
+        String t = authHeader.trim();
+        if (t.length() <= 7 || !t.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
+        String tok = t.substring(7).trim();
+        if (tok.isEmpty() || tok.contains("\r") || tok.contains("\n")) return null;
+        return tok;
+    }
+
+    static String ytBase64UrlAleatorio(int nBytes) {
         byte[] buf = new byte[nBytes];
         YT_RAND.nextBytes(buf);
-        return android.util.Base64.encodeToString(
-                buf, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
     }
 
-    private static String ytSha256Base64Url(String texto) throws Exception {
+    static String ytSha256Base64Url(String texto) throws Exception {
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
         byte[] digest = md.digest(texto.getBytes(StandardCharsets.UTF_8));
-        return android.util.Base64.encodeToString(
-                digest, android.util.Base64.URL_SAFE | android.util.Base64.NO_PADDING | android.util.Base64.NO_WRAP);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
     }
 
-    private static boolean ytIgualSeguro(String a, String b) {
+    static boolean ytIgualSeguro(String a, String b) {
         if (a == null || b == null) return false;
         return java.security.MessageDigest.isEqual(
                 a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String ytLerCookieSessao(String cookieHeader) {
-        if (cookieHeader == null || cookieHeader.isEmpty()) return "";
-        String prefix = YT_COOKIE_NOME + "=";
+    private static String lerCookiePorNome(String cookieHeader, String nome) {
+        if (cookieHeader == null || cookieHeader.isEmpty() || nome == null || nome.isEmpty()) return "";
+        String prefix = nome + "=";
         for (String parte : cookieHeader.split(";")) {
             String t = parte.trim();
             if (t.startsWith(prefix)) return t.substring(prefix.length()).trim();
@@ -1330,38 +1771,477 @@ final class ServidorLocal {
         return "";
     }
 
-    private static void ytLimparExpirados() {
+    static String ytLerCookieSessao(String cookieHeader) {
+        return lerCookiePorNome(cookieHeader, YT_COOKIE_NOME);
+    }
+
+    // =========================================================================
+    // ONDA 8 — POOL MULTI-OAUTH & PERSISTENCIA EM SharedPreferences("roquetify_oauth")
+    // =========================================================================
+    static void resetarOAuthParaTestes() {
+        oauthGoogleClientId = "";
+        oauthGoogleClientSecret = "";
+        oauthSpotifyClientId = "";
+        oauthGoogleClients.clear();
+        oauthSpotifyClients.clear();
+        oauthGoogleRr.set(0);
+        oauthSpotifyRr.set(0);
+        ytPendentes.clear();
+        ytSessoes.clear();
+        spPendentes.clear();
+        spSessoes.clear();
+        oauthContextoPersist = null;
+    }
+
+    static java.util.List<GoogleOAuthClient> googlePoolEfetivo() {
+        java.util.List<GoogleOAuthClient> lista = new java.util.ArrayList<>();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        for (GoogleOAuthClient c : oauthGoogleClients) {
+            if (c != null && c.clientId.length() >= 12 && !c.clientId.matches(".*\\s.*")
+                    && vistos.add(c.clientId)) {
+                lista.add(c);
+            }
+        }
+        String single = oauthGoogleClientId == null ? "" : oauthGoogleClientId.trim();
+        if (single.length() >= 12 && !single.matches(".*\\s.*") && vistos.add(single)) {
+            lista.add(new GoogleOAuthClient(single, oauthGoogleClientSecret, "Padrao"));
+        }
+        return lista;
+    }
+
+    static java.util.List<SpotifyOAuthClient> spotifyPoolEfetivo() {
+        java.util.List<SpotifyOAuthClient> lista = new java.util.ArrayList<>();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        for (SpotifyOAuthClient c : oauthSpotifyClients) {
+            if (c != null && spClientIdValido(c.clientId) && vistos.add(c.clientId)) {
+                lista.add(c);
+            }
+        }
+        String single = oauthSpotifyClientId == null ? "" : oauthSpotifyClientId.trim();
+        if (spClientIdValido(single) && vistos.add(single)) {
+            lista.add(new SpotifyOAuthClient(single, "Padrao"));
+        }
+        return lista;
+    }
+
+    static GoogleOAuthClient escolherGoogleClientPool() {
+        java.util.List<GoogleOAuthClient> lista = googlePoolEfetivo();
+        if (lista.isEmpty()) return null;
+        int idx = Math.floorMod(oauthGoogleRr.getAndIncrement(), lista.size());
+        return lista.get(idx);
+    }
+
+    static SpotifyOAuthClient escolherSpotifyClientPool() {
+        java.util.List<SpotifyOAuthClient> lista = spotifyPoolEfetivo();
+        if (lista.isEmpty()) return null;
+        int idx = Math.floorMod(oauthSpotifyRr.getAndIncrement(), lista.size());
+        return lista.get(idx);
+    }
+
+    private static String encontrarGoogleSecretNoPool(String clientId) {
+        if (clientId == null || clientId.isEmpty()) return "";
+        if (clientId.equals(oauthGoogleClientId) && oauthGoogleClientSecret != null) {
+            return oauthGoogleClientSecret;
+        }
+        for (GoogleOAuthClient c : oauthGoogleClients) {
+            if (c != null && clientId.equals(c.clientId) && !c.clientSecret.isEmpty()) {
+                return c.clientSecret;
+            }
+        }
+        return "";
+    }
+
+    static String oauthConfigJsonSanitizado() {
+        java.util.List<GoogleOAuthClient> gPool = googlePoolEfetivo();
+        java.util.List<SpotifyOAuthClient> sPool = spotifyPoolEfetivo();
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"ok\":true")
+          .append(",\"googleClientId\":\"").append(escaparJson(oauthGoogleClientId == null ? "" : oauthGoogleClientId)).append('"')
+          .append(",\"hasGoogleClientSecret\":").append(oauthGoogleClientSecret != null && !oauthGoogleClientSecret.isEmpty())
+          .append(",\"spotifyClientId\":\"").append(escaparJson(oauthSpotifyClientId == null ? "" : oauthSpotifyClientId)).append('"')
+          .append(",\"hasDefaultGoogleClientId\":").append(!gPool.isEmpty())
+          .append(",\"hasDefaultSpotifyClientId\":").append(!sPool.isEmpty())
+          .append(",\"googlePoolSize\":").append(gPool.size())
+          .append(",\"spotifyPoolSize\":").append(sPool.size())
+          .append(",\"googleClients\":[");
+        for (int i = 0; i < oauthGoogleClients.size(); i++) {
+            GoogleOAuthClient gc = oauthGoogleClients.get(i);
+            if (i > 0) sb.append(',');
+            sb.append("{\"clientId\":\"").append(escaparJson(gc.clientId)).append('"')
+              .append(",\"label\":\"").append(escaparJson(gc.label)).append('"')
+              .append(",\"hasSecret\":").append(!gc.clientSecret.isEmpty()).append('}');
+        }
+        sb.append("],\"spotifyClients\":[");
+        for (int i = 0; i < oauthSpotifyClients.size(); i++) {
+            SpotifyOAuthClient sc = oauthSpotifyClients.get(i);
+            if (i > 0) sb.append(',');
+            sb.append("{\"clientId\":\"").append(escaparJson(sc.clientId)).append('"')
+              .append(",\"label\":\"").append(escaparJson(sc.label)).append("\"}");
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    void tratarOAuthConfigPost(String corpo, OutputStream saida) throws IOException {
+        if (corpo == null || !corpo.trim().startsWith("{")) {
+            jsonErroNoStore(saida, 400, "Envie um JSON valido para configurar o OAuth.");
+            return;
+        }
+        String novoGoogleId = oauthGoogleClientId;
+        String novoGoogleSecret = oauthGoogleClientSecret;
+        String novoSpotifyId = oauthSpotifyClientId;
+
+        if (localizarValorNivelTopo(corpo, "googleClientId") >= 0) {
+            String v = campoTextoNivelTopo(corpo, "googleClientId").trim();
+            if (!v.isEmpty() && (v.length() < 12 || v.matches(".*\\s.*"))) {
+                jsonErroNoStore(saida, 400, "Google Client ID invalido (minimo 12 caracteres sem espacos).");
+                return;
+            }
+            novoGoogleId = v;
+        }
+        if (localizarValorNivelTopo(corpo, "googleClientSecret") >= 0) {
+            String v = campoTextoNivelTopo(corpo, "googleClientSecret").trim();
+            if (v.contains("\r") || v.contains("\n")) {
+                jsonErroNoStore(saida, 400, "Google Client Secret contem caracteres invalidos.");
+                return;
+            }
+            novoGoogleSecret = v;
+        }
+        if (localizarValorNivelTopo(corpo, "spotifyClientId") >= 0) {
+            String v = campoTextoNivelTopo(corpo, "spotifyClientId").trim();
+            if (!v.isEmpty() && !spClientIdValido(v)) {
+                jsonErroNoStore(saida, 400, "Spotify Client ID invalido (use 32 caracteres hexadecimais).");
+                return;
+            }
+            novoSpotifyId = v;
+        }
+
+        java.util.List<GoogleOAuthClient> novosGooglePool = null;
+        if (localizarValorNivelTopo(corpo, "googleClients") >= 0) {
+            String arr = blocoArrayJson(corpo, "googleClients");
+            java.util.List<String> objs = dividirObjetosJson(arr);
+            novosGooglePool = new java.util.ArrayList<>();
+            java.util.Set<String> vistos = new java.util.HashSet<>();
+            for (String o : objs) {
+                if (novosGooglePool.size() >= OAUTH_MAX_POOL) break;
+                String cid = campoTextoNivelTopo(o, "clientId").trim();
+                if (cid.length() < 12 || cid.matches(".*\\s.*")) continue;
+                if (!vistos.add(cid)) continue;
+                boolean temSecretNoJson = localizarValorNivelTopo(o, "clientSecret") >= 0;
+                String csec = temSecretNoJson
+                        ? campoTextoNivelTopo(o, "clientSecret").trim()
+                        : encontrarGoogleSecretNoPool(cid);
+                if (csec.contains("\r") || csec.contains("\n")) continue;
+                String lbl = campoTextoNivelTopo(o, "label").trim();
+                novosGooglePool.add(new GoogleOAuthClient(cid, csec, lbl));
+            }
+        }
+
+        java.util.List<SpotifyOAuthClient> novosSpotifyPool = null;
+        if (localizarValorNivelTopo(corpo, "spotifyClients") >= 0) {
+            String arr = blocoArrayJson(corpo, "spotifyClients");
+            java.util.List<String> objs = dividirObjetosJson(arr);
+            novosSpotifyPool = new java.util.ArrayList<>();
+            java.util.Set<String> vistos = new java.util.HashSet<>();
+            for (String o : objs) {
+                if (novosSpotifyPool.size() >= OAUTH_MAX_POOL) break;
+                String cid = campoTextoNivelTopo(o, "clientId").trim();
+                if (!spClientIdValido(cid)) continue;
+                if (!vistos.add(cid)) continue;
+                String lbl = campoTextoNivelTopo(o, "label").trim();
+                novosSpotifyPool.add(new SpotifyOAuthClient(cid, lbl));
+            }
+        }
+
+        oauthGoogleClientId = novoGoogleId;
+        oauthGoogleClientSecret = novoGoogleSecret;
+        oauthSpotifyClientId = novoSpotifyId;
+        if (novosGooglePool != null) {
+            oauthGoogleClients.clear();
+            oauthGoogleClients.addAll(novosGooglePool);
+        }
+        if (novosSpotifyPool != null) {
+            oauthSpotifyClients.clear();
+            oauthSpotifyClients.addAll(novosSpotifyPool);
+        }
+        salvarOAuthConfigPersistida(this.contexto);
+        jsonNoStore(saida, oauthConfigJsonSanitizado());
+    }
+
+    private static Context contextoOAuthAtivo(Context preferido) {
+        return preferido != null ? preferido : oauthContextoPersist;
+    }
+
+    static void salvarOAuthConfigPersistida(Context ctx) {
+        Context c = contextoOAuthAtivo(ctx);
+        if (c == null) return;
+        try {
+            StringBuilder sb = new StringBuilder(512);
+            sb.append("{\"googleClientId\":\"").append(escaparJson(oauthGoogleClientId == null ? "" : oauthGoogleClientId)).append('"')
+              .append(",\"googleClientSecret\":\"").append(escaparJson(oauthGoogleClientSecret == null ? "" : oauthGoogleClientSecret)).append('"')
+              .append(",\"spotifyClientId\":\"").append(escaparJson(oauthSpotifyClientId == null ? "" : oauthSpotifyClientId)).append('"')
+              .append(",\"googleClients\":[");
+            for (int i = 0; i < oauthGoogleClients.size(); i++) {
+                GoogleOAuthClient gc = oauthGoogleClients.get(i);
+                if (i > 0) sb.append(',');
+                sb.append("{\"clientId\":\"").append(escaparJson(gc.clientId)).append('"')
+                  .append(",\"clientSecret\":\"").append(escaparJson(gc.clientSecret)).append('"')
+                  .append(",\"label\":\"").append(escaparJson(gc.label)).append("\"}");
+            }
+            sb.append("],\"spotifyClients\":[");
+            for (int i = 0; i < oauthSpotifyClients.size(); i++) {
+                SpotifyOAuthClient sc = oauthSpotifyClients.get(i);
+                if (i > 0) sb.append(',');
+                sb.append("{\"clientId\":\"").append(escaparJson(sc.clientId)).append('"')
+                  .append(",\"label\":\"").append(escaparJson(sc.label)).append("\"}");
+            }
+            sb.append("]}");
+            c.getSharedPreferences(OAUTH_PREFS_NOME, Context.MODE_PRIVATE)
+             .edit().putString(OAUTH_PREF_CONFIG, sb.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    static void salvarSessoesYtPersistidas(Context ctx) {
+        Context c = contextoOAuthAtivo(ctx);
+        if (c == null) return;
+        try {
+            StringBuilder sb = new StringBuilder(512);
+            sb.append("{\"items\":[");
+            int n = 0;
+            for (Map.Entry<String, YtSessao> ent : ytSessoes.entrySet()) {
+                if (n >= YT_MAX_ENTRADAS) break;
+                YtSessao s = ent.getValue();
+                if (s == null) continue;
+                if (n++ > 0) sb.append(',');
+                sb.append("{\"sid\":\"").append(escaparJson(ent.getKey())).append('"')
+                  .append(",\"accessToken\":\"").append(escaparJson(s.accessToken)).append('"')
+                  .append(",\"refreshToken\":\"").append(escaparJson(s.refreshToken)).append('"')
+                  .append(",\"clientId\":\"").append(escaparJson(s.clientId)).append('"')
+                  .append(",\"clientSecret\":\"").append(escaparJson(s.clientSecret)).append('"')
+                  .append(",\"expiraEm\":").append(s.expiraEm)
+                  .append(",\"channelTitle\":\"").append(escaparJson(s.channelTitle == null ? "" : s.channelTitle)).append("\"}");
+            }
+            sb.append("]}");
+            c.getSharedPreferences(OAUTH_PREFS_NOME, Context.MODE_PRIVATE)
+             .edit().putString(OAUTH_PREF_YT_SESSOES, sb.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    static void salvarSessoesSpPersistidas(Context ctx) {
+        Context c = contextoOAuthAtivo(ctx);
+        if (c == null) return;
+        try {
+            StringBuilder sb = new StringBuilder(512);
+            sb.append("{\"items\":[");
+            int n = 0;
+            for (Map.Entry<String, SpSessao> ent : spSessoes.entrySet()) {
+                if (n >= SP_MAX_ENTRADAS) break;
+                SpSessao s = ent.getValue();
+                if (s == null) continue;
+                if (n++ > 0) sb.append(',');
+                sb.append("{\"sid\":\"").append(escaparJson(ent.getKey())).append('"')
+                  .append(",\"accessToken\":\"").append(escaparJson(s.accessToken)).append('"')
+                  .append(",\"refreshToken\":\"").append(escaparJson(s.refreshToken)).append('"')
+                  .append(",\"clientId\":\"").append(escaparJson(s.clientId)).append('"')
+                  .append(",\"expiraEm\":").append(s.expiraEm)
+                  .append(",\"idleExpiraEm\":").append(s.idleExpiraEm).append('}');
+            }
+            sb.append("]}");
+            c.getSharedPreferences(OAUTH_PREFS_NOME, Context.MODE_PRIVATE)
+             .edit().putString(OAUTH_PREF_SP_SESSOES, sb.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    static void carregarOAuthPersistido(Context ctx) {
+        if (ctx == null) return;
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences(OAUTH_PREFS_NOME, Context.MODE_PRIVATE);
+            if (sp == null) return;
+            String cfgJson = sp.getString(OAUTH_PREF_CONFIG, "");
+            if (cfgJson != null && cfgJson.trim().startsWith("{")) {
+                String gId = campoTextoNivelTopo(cfgJson, "googleClientId").trim();
+                String gSec = campoTextoNivelTopo(cfgJson, "googleClientSecret").trim();
+                String sId = campoTextoNivelTopo(cfgJson, "spotifyClientId").trim();
+                if (!gId.isEmpty()) oauthGoogleClientId = gId;
+                if (!gSec.isEmpty()) oauthGoogleClientSecret = gSec;
+                if (spClientIdValido(sId)) oauthSpotifyClientId = sId;
+
+                String gArr = blocoArrayJson(cfgJson, "googleClients");
+                if (!gArr.isEmpty()) {
+                    java.util.List<GoogleOAuthClient> carregadosG = new java.util.ArrayList<>();
+                    java.util.Set<String> vistosG = new java.util.HashSet<>();
+                    for (String o : dividirObjetosJson(gArr)) {
+                        String cid = campoTextoNivelTopo(o, "clientId").trim();
+                        if (cid.length() < 12 || cid.matches(".*\\s.*") || !vistosG.add(cid)) continue;
+                        carregadosG.add(new GoogleOAuthClient(cid,
+                                campoTextoNivelTopo(o, "clientSecret").trim(),
+                                campoTextoNivelTopo(o, "label").trim()));
+                    }
+                    if (!carregadosG.isEmpty()) {
+                        oauthGoogleClients.clear();
+                        oauthGoogleClients.addAll(carregadosG);
+                    }
+                }
+                String sArr = blocoArrayJson(cfgJson, "spotifyClients");
+                if (!sArr.isEmpty()) {
+                    java.util.List<SpotifyOAuthClient> carregadosS = new java.util.ArrayList<>();
+                    java.util.Set<String> vistosS = new java.util.HashSet<>();
+                    for (String o : dividirObjetosJson(sArr)) {
+                        String cid = campoTextoNivelTopo(o, "clientId").trim();
+                        if (!spClientIdValido(cid) || !vistosS.add(cid)) continue;
+                        carregadosS.add(new SpotifyOAuthClient(cid, campoTextoNivelTopo(o, "label").trim()));
+                    }
+                    if (!carregadosS.isEmpty()) {
+                        oauthSpotifyClients.clear();
+                        oauthSpotifyClients.addAll(carregadosS);
+                    }
+                }
+            }
+
+            long agora = System.currentTimeMillis();
+            String ytJson = sp.getString(OAUTH_PREF_YT_SESSOES, "");
+            if (ytJson != null && ytJson.trim().startsWith("{")) {
+                for (String o : dividirObjetosJson(blocoArrayJson(ytJson, "items"))) {
+                    String sid = campoTextoNivelTopo(o, "sid").trim();
+                    String acc = campoTextoNivelTopo(o, "accessToken").trim();
+                    String ref = campoTextoNivelTopo(o, "refreshToken").trim();
+                    String cid = campoTextoNivelTopo(o, "clientId").trim();
+                    String csec = campoTextoNivelTopo(o, "clientSecret").trim();
+                    long exp = parseNumeroNivelTopoLong(o, "expiraEm");
+                    String ch = campoTextoNivelTopo(o, "channelTitle").trim();
+                    if (sid.isEmpty() || (acc.isEmpty() && ref.isEmpty())) continue;
+                    if (exp <= agora && ref.isEmpty()) continue;
+                    ytSessoes.putIfAbsent(sid, new YtSessao(acc, ref, cid, csec, exp, ch.isEmpty() ? null : ch));
+                }
+            }
+
+            String spJson = sp.getString(OAUTH_PREF_SP_SESSOES, "");
+            if (spJson != null && spJson.trim().startsWith("{")) {
+                for (String o : dividirObjetosJson(blocoArrayJson(spJson, "items"))) {
+                    String sid = campoTextoNivelTopo(o, "sid").trim();
+                    String acc = campoTextoNivelTopo(o, "accessToken").trim();
+                    String ref = campoTextoNivelTopo(o, "refreshToken").trim();
+                    String cid = campoTextoNivelTopo(o, "clientId").trim();
+                    long exp = parseNumeroNivelTopoLong(o, "expiraEm");
+                    long idle = parseNumeroNivelTopoLong(o, "idleExpiraEm");
+                    if (sid.isEmpty() || (acc.isEmpty() && ref.isEmpty())) continue;
+                    if (idle <= agora && ref.isEmpty()) continue;
+                    long idleSeguro = idle > agora ? idle : (agora + SP_IDLE_TTL_MS);
+                    spSessoes.putIfAbsent(sid, new SpSessao(acc, ref, cid, exp, idleSeguro));
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    static void ytLimparExpirados() {
         long agora = System.currentTimeMillis();
         for (Map.Entry<String, YtPendente> ent : ytPendentes.entrySet()) {
             if (ent.getValue().expiraEm < agora) ytPendentes.remove(ent.getKey());
         }
+        boolean mudou = false;
         for (Map.Entry<String, YtSessao> ent : ytSessoes.entrySet()) {
-            if (ent.getValue().expiraEm <= agora) ytSessoes.remove(ent.getKey());
+            YtSessao s = ent.getValue();
+            boolean temRefresh = s.refreshToken != null && !s.refreshToken.isEmpty();
+            if (!temRefresh && s.expiraEm <= agora) {
+                ytSessoes.remove(ent.getKey());
+                mudou = true;
+            }
         }
+        if (mudou) salvarSessoesYtPersistidas(null);
     }
 
-    private static YtSessao ytSessaoAtiva(String cookieHeader) {
+    static YtSessao ytSessaoAtiva(String cookieHeader) {
         ytLimparExpirados();
         String sid = ytLerCookieSessao(cookieHeader);
         if (sid.isEmpty()) return null;
         YtSessao ses = ytSessoes.get(sid);
         if (ses == null) return null;
-        if (ses.expiraEm <= System.currentTimeMillis()) {
+        boolean temRefresh = ses.refreshToken != null && !ses.refreshToken.isEmpty();
+        if (!temRefresh && ses.expiraEm <= System.currentTimeMillis()) {
             ytSessoes.remove(sid);
+            salvarSessoesYtPersistidas(null);
             return null;
         }
         return ses;
     }
 
-    private static String ytObterTokenDaSessao(String cookieHeader) {
-        YtSessao ses = ytSessaoAtiva(cookieHeader);
-        return ses == null ? null : ses.accessToken;
+    static String ytObterTokenValido(String cookieHeader) {
+        ytLimparExpirados();
+        String sid = ytLerCookieSessao(cookieHeader);
+        if (sid.isEmpty()) return null;
+        YtSessao ses = ytSessoes.get(sid);
+        if (ses == null) return null;
+        long agora = System.currentTimeMillis();
+        if (ses.accessToken != null && !ses.accessToken.isEmpty()
+                && (ses.expiraEm - agora > YT_REFRESH_MARGEM_MS)) {
+            return ses.accessToken;
+        }
+        synchronized (ses.refreshLock) {
+            long agora2 = System.currentTimeMillis();
+            if (ses.accessToken != null && !ses.accessToken.isEmpty()
+                    && (ses.expiraEm - agora2 > YT_REFRESH_MARGEM_MS)) {
+                return ses.accessToken;
+            }
+            String refTok = ses.refreshToken;
+            if (refTok == null || refTok.isEmpty() || ses.clientId == null || ses.clientId.isEmpty()) {
+                if (ses.expiraEm <= agora2) {
+                    ytSessoes.remove(sid);
+                    salvarSessoesYtPersistidas(null);
+                    return null;
+                }
+                return ses.accessToken;
+            }
+            StringBuilder form = new StringBuilder();
+            form.append("grant_type=refresh_token")
+                .append("&refresh_token=").append(urlEnc(refTok))
+                .append("&client_id=").append(urlEnc(ses.clientId));
+            if (ses.clientSecret != null && !ses.clientSecret.isEmpty()) {
+                form.append("&client_secret=").append(urlEnc(ses.clientSecret));
+            }
+            SpHttpResp resp = spHttpPostForm(ytTokenUrl, form.toString());
+            if (resp.codigo == 400 || resp.codigo == 401) {
+                ytSessoes.remove(sid);
+                salvarSessoesYtPersistidas(null);
+                return null;
+            }
+            if (resp.codigo != 200) {
+                return (ses.expiraEm > agora2 && !ses.accessToken.isEmpty()) ? ses.accessToken : null;
+            }
+            String novoAccess = campoTextoNivelTopo(resp.corpo, "access_token");
+            long expiresIn = parseNumeroNivelTopoLong(resp.corpo, "expires_in");
+            if (novoAccess.isEmpty() || novoAccess.contains("\r") || novoAccess.contains("\n") || expiresIn <= 0) {
+                return (ses.expiraEm > agora2 && !ses.accessToken.isEmpty()) ? ses.accessToken : null;
+            }
+            if (ytSessoes.get(sid) != ses) return null;
+            String novoRefresh = campoTextoNivelTopo(resp.corpo, "refresh_token");
+            ses.accessToken = novoAccess;
+            ses.expiraEm = System.currentTimeMillis() + Math.max(60L, expiresIn - 60L) * 1000L;
+            if (!novoRefresh.isEmpty() && !novoRefresh.contains("\r") && !novoRefresh.contains("\n")) {
+                ses.refreshToken = novoRefresh;
+            }
+            salvarSessoesYtPersistidas(null);
+            return ses.accessToken;
+        }
     }
 
-    private void tratarYoutubeAuthStart(String corpo, OutputStream saida) throws IOException {
+    private static String ytObterTokenDaSessao(String cookieHeader) {
+        return ytObterTokenValido(cookieHeader);
+    }
+
+    void tratarYoutubeAuthStart(String corpo, OutputStream saida) throws IOException {
         ytLimparExpirados();
         String clientId = paramDeJson(corpo, "clientId").trim();
         String clientSecret = paramDeJson(corpo, "clientSecret").trim();
+        boolean ext = paramBoolDeJson(corpo, "externalBrowser");
+        if (clientId.isEmpty()) {
+            GoogleOAuthClient escolhido = escolherGoogleClientPool();
+            if (escolhido != null) {
+                clientId = escolhido.clientId;
+                if (clientSecret.isEmpty()) clientSecret = escolhido.clientSecret;
+            }
+        } else if (clientSecret.isEmpty()) {
+            clientSecret = encontrarGoogleSecretNoPool(clientId);
+        }
         if (clientId.length() < 12 || clientId.matches(".*\\s.*")) {
             jsonErro(saida, 400, "Configure um Client ID valido do Google OAuth (minimo de 12 caracteres).");
             return;
@@ -1382,7 +2262,7 @@ final class ServidorLocal {
             String redirectUri = "http://127.0.0.1:" + porta + "/api/youtube/callback";
 
             ytPendentes.put(state, new YtPendente(
-                    sessionId, codeVerifier, clientId, clientSecret, redirectUri,
+                    sessionId, codeVerifier, clientId, clientSecret, redirectUri, ext,
                     System.currentTimeMillis() + YT_PENDENTE_TTL_MS));
 
             String authUrl = "https://accounts.google.com/o/oauth2/v2/auth?"
@@ -1393,31 +2273,49 @@ final class ServidorLocal {
                     + "&code_challenge_method=S256"
                     + "&code_challenge=" + urlEnc(codeChallenge)
                     + "&state=" + urlEnc(state)
-                    + "&access_type=online&prompt=select_account";
+                    + "&access_type=offline&prompt=" + urlEnc("consent select_account");
 
-            String cookie = YT_COOKIE_NOME + "=" + sessionId + "; HttpOnly; SameSite=Lax; Path=/";
-            jsonComCookie(saida, "200 OK", "{\"authorizeUrl\":\"" + escaparJson(authUrl) + "\"}", cookie);
+            String cookie = YT_COOKIE_NOME + "=" + sessionId
+                    + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+            String urlJson = escaparJson(authUrl);
+            jsonComCookie(saida, "200 OK",
+                    "{\"url\":\"" + urlJson + "\",\"authorizeUrl\":\"" + urlJson + "\"}", cookie);
         } catch (Throwable t) {
             jsonErro(saida, 500, "Nao foi possivel iniciar a conexao Google OAuth.");
         }
     }
 
-    private void tratarYoutubeAuthCallback(String query, String cookieHeader, OutputStream saida) throws IOException {
+    void tratarYoutubeAuthCallback(String query, String cookieHeader, OutputStream saida) throws IOException {
         ytLimparExpirados();
         String err = param(query, "error");
         String state = param(query, "state");
         String code = param(query, "code");
         YtPendente pend = state.isEmpty() ? null : ytPendentes.remove(state);
+        boolean ehExterno = pend != null && pend.externalBrowser;
 
         if (!err.isEmpty()) {
-            redirecionar(saida, "/?youtube=error");
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Conexao Google cancelada",
+                        "A autorizacao do Google foi cancelada ou recusada. Volte ao aplicativo Roquetify e tente novamente."));
+            } else {
+                redirecionar(saida, "/?youtube=error");
+            }
             return;
         }
+
+        long agora = System.currentTimeMillis();
         String cookieSid = ytLerCookieSessao(cookieHeader);
-        if (pend == null || pend.expiraEm < System.currentTimeMillis()
-                || cookieSid.isEmpty() || !ytIgualSeguro(pend.sessionId, cookieSid)
+        boolean cookieOk = ehExterno || (!cookieSid.isEmpty() && pend != null && ytIgualSeguro(pend.sessionId, cookieSid));
+        if (pend == null || pend.expiraEm < agora || !cookieOk
                 || code.trim().isEmpty() || code.length() > 2048) {
-            redirecionar(saida, "/?youtube=error");
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Autorizacao Google expirada",
+                        "A autorizacao do Google e invalida ou expirou. Volte ao aplicativo Roquetify e inicie novamente."));
+            } else {
+                redirecionar(saida, "/?youtube=error");
+            }
             return;
         }
 
@@ -1433,7 +2331,7 @@ final class ServidorLocal {
 
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
+            c = (HttpURLConnection) new URL(ytTokenUrl).openConnection();
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setInstanceFollowRedirects(false);
@@ -1444,44 +2342,2670 @@ final class ServidorLocal {
             byte[] payload = form.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = c.getOutputStream()) { os.write(payload); }
             if (c.getResponseCode() != 200) {
-                redirecionar(saida, "/?youtube=error");
+                if (ehExterno) {
+                    htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                            "Falha ao conectar Google",
+                            "Nao foi possivel trocar o codigo de autorizacao Google. Volte ao aplicativo Roquetify e tente novamente."));
+                } else {
+                    redirecionar(saida, "/?youtube=error");
+                }
                 return;
             }
             String respJson;
             try (InputStream in = c.getInputStream()) {
                 respJson = new String(lerTudo(in), StandardCharsets.UTF_8);
             }
-            org.json.JSONObject tok = new org.json.JSONObject(respJson);
-            String accessToken = tok.optString("access_token", "");
-            long expiresIn = tok.optLong("expires_in", 0L);
+            String accessToken = campoTextoNivelTopo(respJson, "access_token");
+            String refreshToken = campoTextoNivelTopo(respJson, "refresh_token");
+            if (refreshToken.contains("\r") || refreshToken.contains("\n")) refreshToken = "";
+            long expiresIn = parseNumeroNivelTopoLong(respJson, "expires_in");
             if (accessToken.isEmpty() || accessToken.contains("\r") || accessToken.contains("\n") || expiresIn <= 0) {
-                redirecionar(saida, "/?youtube=error");
+                if (ehExterno) {
+                    htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                            "Resposta Google invalida",
+                            "O Google nao devolveu um token valido. Volte ao aplicativo Roquetify e tente novamente."));
+                } else {
+                    redirecionar(saida, "/?youtube=error");
+                }
                 return;
             }
             long expiraEm = System.currentTimeMillis() + Math.max(60L, expiresIn - 60L) * 1000L;
             String canalTitulo = null;
             try {
-                String chJson = ytHttpGetJson("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", accessToken);
+                String chJson = ytHttpGetJson(ytChannelsMeUrl, accessToken);
                 if (chJson != null) {
-                    org.json.JSONObject chObj = new org.json.JSONObject(chJson);
-                    org.json.JSONArray arr = chObj.optJSONArray("items");
-                    if (arr != null && arr.length() > 0) {
-                        org.json.JSONObject sn = arr.optJSONObject(0).optJSONObject("snippet");
-                        if (sn != null) {
-                            String t = sn.optString("title", "").trim();
+                    String itensCh = blocoArrayJson(chJson, "items");
+                    java.util.List<String> chObjs = dividirObjetosJson(itensCh);
+                    if (!chObjs.isEmpty()) {
+                        String sn = subObjetoJson(chObjs.get(0), "snippet");
+                        if (!sn.isEmpty()) {
+                            String t = campoTextoNivelTopo(sn, "title").trim();
                             if (!t.isEmpty()) canalTitulo = t;
                         }
                     }
                 }
             } catch (Throwable ignored) { }
 
-            ytSessoes.put(pend.sessionId, new YtSessao(accessToken, expiraEm, canalTitulo));
-            redirecionar(saida, "/?youtube=connected");
+            ytSessoes.put(pend.sessionId, new YtSessao(
+                    accessToken, refreshToken, pend.clientId, pend.clientSecret, expiraEm, canalTitulo));
+            salvarSessoesYtPersistidas(this.contexto);
+            if (ehExterno) {
+                htmlNoStore(saida, "200 OK", htmlOAuthConcluido(true,
+                        "Conta Google conectada",
+                        "Conta Google conectada ao Roquetify! Volte ao aplicativo."));
+            } else {
+                String cookie = YT_COOKIE_NOME + "=" + pend.sessionId
+                        + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+                redirecionarComCookie(saida, "/?youtube=connected", cookie);
+            }
         } catch (Throwable t) {
-            redirecionar(saida, "/?youtube=error");
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Falha ao conectar Google",
+                        "Nao foi possivel concluir a conexao Google. Volte ao aplicativo Roquetify e tente novamente."));
+            } else {
+                redirecionar(saida, "/?youtube=error");
+            }
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    // =========================================================================
+    // ONDA 7 — SPOTIFY OAUTH PKCE (S256), PLAYLISTS E IMPORTACAO AUTENTICADA
+    // =========================================================================
+    static boolean spClientIdValido(String clientId) {
+        return clientId != null && PAT_SP_CLIENT_ID.matcher(clientId.trim()).matches();
+    }
+
+    static String spGerarCodeVerifier() {
+        return ytBase64UrlAleatorio(64);
+    }
+
+    static String spCalcularCodeChallenge(String codeVerifier) throws Exception {
+        return ytSha256Base64Url(codeVerifier);
+    }
+
+    static String spLerCookieSessao(String cookieHeader) {
+        return lerCookiePorNome(cookieHeader, SP_COOKIE_NOME);
+    }
+
+    static void spLimparExpirados() {
+        long agora = System.currentTimeMillis();
+        for (Map.Entry<String, SpPendente> ent : spPendentes.entrySet()) {
+            if (ent.getValue().expiraEm < agora) spPendentes.remove(ent.getKey());
+        }
+        for (Map.Entry<String, SpSessao> ent : spSessoes.entrySet()) {
+            if (ent.getValue().idleExpiraEm <= agora) spSessoes.remove(ent.getKey());
+        }
+    }
+
+    static SpSessao spSessaoAtiva(String cookieHeader) {
+        spLimparExpirados();
+        String sid = spLerCookieSessao(cookieHeader);
+        if (sid.isEmpty()) return null;
+        SpSessao ses = spSessoes.get(sid);
+        if (ses == null) return null;
+        if (ses.idleExpiraEm <= System.currentTimeMillis()) {
+            spSessoes.remove(sid);
+            return null;
+        }
+        return ses;
+    }
+
+    private static final class SpHttpResp {
+        final int codigo;
+        final String corpo;
+        SpHttpResp(int codigo, String corpo) {
+            this.codigo = codigo;
+            this.corpo = corpo == null ? "" : corpo;
+        }
+    }
+
+    private static SpHttpResp spHttpPostForm(String urlStr, String formBody) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(urlStr).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            c.setRequestProperty("Accept", "application/json");
+            byte[] payload = formBody.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = c.getOutputStream()) { os.write(payload); }
+            int cod = c.getResponseCode();
+            InputStream in = (cod >= 200 && cod < 400) ? c.getInputStream() : c.getErrorStream();
+            String corpo = "";
+            if (in != null) {
+                try (InputStream s = in) {
+                    corpo = new String(lerTudo(s), StandardCharsets.UTF_8);
+                }
+            }
+            return new SpHttpResp(cod, corpo);
+        } catch (Throwable t) {
+            return new SpHttpResp(0, "");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static SpHttpResp spHttpGet(String urlStr, String bearerToken) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(urlStr).openConnection();
+            c.setRequestMethod("GET");
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setRequestProperty("Accept", "application/json");
+            if (bearerToken != null && !bearerToken.isEmpty()) {
+                c.setRequestProperty("Authorization", "Bearer " + bearerToken);
+            }
+            int cod = c.getResponseCode();
+            InputStream in = (cod >= 200 && cod < 400) ? c.getInputStream() : c.getErrorStream();
+            String corpo = "";
+            if (in != null) {
+                try (InputStream s = in) {
+                    corpo = new String(lerTudo(s), StandardCharsets.UTF_8);
+                }
+            }
+            return new SpHttpResp(cod, corpo);
+        } catch (Throwable t) {
+            return new SpHttpResp(0, "");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    static String spObterTokenValido(String cookieHeader) {
+        spLimparExpirados();
+        String sid = spLerCookieSessao(cookieHeader);
+        if (sid.isEmpty()) return null;
+        SpSessao ses = spSessoes.get(sid);
+        if (ses == null) return null;
+        long agora = System.currentTimeMillis();
+        if (ses.idleExpiraEm <= agora) {
+            spSessoes.remove(sid);
+            return null;
+        }
+        ses.idleExpiraEm = agora + SP_IDLE_TTL_MS;
+        if (ses.expiraEm - agora > SP_REFRESH_MARGEM_MS) {
+            return ses.accessToken;
+        }
+        synchronized (ses.refreshLock) {
+            long agora2 = System.currentTimeMillis();
+            if (ses.expiraEm - agora2 > SP_REFRESH_MARGEM_MS) {
+                return ses.accessToken;
+            }
+            String refTok = ses.refreshToken;
+            if (refTok == null || refTok.isEmpty()) {
+                spSessoes.remove(sid);
+                return null;
+            }
+            String form = "grant_type=refresh_token"
+                    + "&refresh_token=" + urlEnc(refTok)
+                    + "&client_id=" + urlEnc(ses.clientId);
+            SpHttpResp resp = spHttpPostForm(spTokenUrl, form);
+            if (resp.codigo == 400 || resp.codigo == 401) {
+                spSessoes.remove(sid);
+                salvarSessoesSpPersistidas(null);
+                return null;
+            }
+            if (resp.codigo != 200) {
+                return (ses.expiraEm > agora2 && !ses.accessToken.isEmpty()) ? ses.accessToken : null;
+            }
+            String novoAccess = campoTextoNivelTopo(resp.corpo, "access_token");
+            long expiresIn = parseNumeroNivelTopoLong(resp.corpo, "expires_in");
+            if (novoAccess.isEmpty() || novoAccess.contains("\r") || novoAccess.contains("\n") || expiresIn <= 0) {
+                spSessoes.remove(sid);
+                salvarSessoesSpPersistidas(null);
+                return null;
+            }
+            if (spSessoes.get(sid) != ses) return null;
+            String novoRefresh = campoTextoNivelTopo(resp.corpo, "refresh_token");
+            ses.accessToken = novoAccess;
+            ses.expiraEm = System.currentTimeMillis() + expiresIn * 1000L;
+            if (!novoRefresh.isEmpty() && !novoRefresh.contains("\r") && !novoRefresh.contains("\n")) {
+                ses.refreshToken = novoRefresh;
+            }
+            salvarSessoesSpPersistidas(null);
+            return ses.accessToken;
+        }
+    }
+
+    void tratarSpotifyAuthStart(String corpo, OutputStream saida) throws IOException {
+        spLimparExpirados();
+        String clientId = paramDeJson(corpo, "clientId").trim();
+        boolean ext = paramBoolDeJson(corpo, "externalBrowser");
+        if (clientId.isEmpty()) {
+            SpotifyOAuthClient escolhido = escolherSpotifyClientPool();
+            if (escolhido != null) clientId = escolhido.clientId;
+        }
+        if (!spClientIdValido(clientId)) {
+            jsonErroNoStore(saida, 400,
+                    "Informe o Client ID publico de 32 caracteres hexadecimais do aplicativo Spotify (nao use Client Secret).");
+            return;
+        }
+        if (spPendentes.size() >= SP_MAX_ENTRADAS || spSessoes.size() >= SP_MAX_ENTRADAS) {
+            jsonErroNoStore(saida, 429, "Ha conexoes demais em andamento. Desconecte uma sessao ou tente mais tarde.");
+            return;
+        }
+        try {
+            String codeVerifier = spGerarCodeVerifier();
+            String codeChallenge = spCalcularCodeChallenge(codeVerifier);
+            String state = ytBase64UrlAleatorio(24);
+            String sessionId = ytBase64UrlAleatorio(32);
+            String redirectUri = "http://127.0.0.1:" + porta + "/api/spotify/callback";
+
+            spPendentes.put(state, new SpPendente(
+                    sessionId, codeVerifier, clientId, redirectUri, ext,
+                    System.currentTimeMillis() + SP_PENDENTE_TTL_MS));
+
+            String authUrl = "https://accounts.spotify.com/authorize?"
+                    + "client_id=" + urlEnc(clientId)
+                    + "&response_type=code"
+                    + "&redirect_uri=" + urlEnc(redirectUri)
+                    + "&scope=" + urlEnc("playlist-read-private playlist-read-collaborative user-library-read")
+                    + "&state=" + urlEnc(state)
+                    + "&code_challenge_method=S256"
+                    + "&code_challenge=" + urlEnc(codeChallenge);
+
+            String cookie = SP_COOKIE_NOME + "=" + sessionId
+                    + "; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+            String urlJson = escaparJson(authUrl);
+            jsonComCookie(saida, "200 OK",
+                    "{\"url\":\"" + urlJson + "\",\"authorizeUrl\":\"" + urlJson + "\"}", cookie);
+        } catch (Throwable t) {
+            jsonErroNoStore(saida, 500, "Nao foi possivel iniciar a conexao Spotify OAuth.");
+        }
+    }
+
+    void tratarSpotifyAuthCallback(String query, String cookieHeader, OutputStream saida) throws IOException {
+        spLimparExpirados();
+        String err = param(query, "error");
+        String state = param(query, "state");
+        String code = param(query, "code");
+        SpPendente pend = state.isEmpty() ? null : spPendentes.remove(state);
+        boolean ehExterno = pend != null && pend.externalBrowser;
+
+        if (!err.isEmpty()) {
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Conexao Spotify cancelada",
+                        "A autorizacao do Spotify foi cancelada ou recusada. Volte ao aplicativo Roquetify e tente novamente."));
+            } else {
+                redirecionar(saida, "/?spotify=error#/library");
+            }
+            return;
+        }
+
+        long agora = System.currentTimeMillis();
+        String cookieSid = spLerCookieSessao(cookieHeader);
+        boolean cookieOk = ehExterno || (!cookieSid.isEmpty() && pend != null && ytIgualSeguro(pend.sessionId, cookieSid));
+        if (pend == null || pend.expiraEm < agora || !cookieOk
+                || code.trim().isEmpty() || code.length() > 2048) {
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Autorizacao Spotify expirada",
+                        "A autorizacao do Spotify e invalida ou expirou. Volte ao aplicativo Roquetify e inicie novamente."));
+            } else {
+                redirecionar(saida, "/?spotify=error#/library");
+            }
+            return;
+        }
+
+        String form = "grant_type=authorization_code"
+                + "&code=" + urlEnc(code.trim())
+                + "&redirect_uri=" + urlEnc(pend.redirectUri)
+                + "&client_id=" + urlEnc(pend.clientId)
+                + "&code_verifier=" + urlEnc(pend.codeVerifier);
+
+        SpHttpResp resp = spHttpPostForm(spTokenUrl, form);
+        if (resp.codigo != 200) {
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Falha ao conectar Spotify",
+                        "Nao foi possivel trocar o codigo de autorizacao do Spotify. Volte ao aplicativo Roquetify e tente novamente."));
+            } else {
+                redirecionar(saida, "/?spotify=error#/library");
+            }
+            return;
+        }
+
+        String accessToken = campoTextoNivelTopo(resp.corpo, "access_token");
+        String refreshToken = campoTextoNivelTopo(resp.corpo, "refresh_token");
+        long expiresIn = parseNumeroNivelTopoLong(resp.corpo, "expires_in");
+        if (accessToken.isEmpty() || accessToken.contains("\r") || accessToken.contains("\n") || expiresIn <= 0) {
+            if (ehExterno) {
+                htmlNoStore(saida, "400 Bad Request", htmlOAuthConcluido(false,
+                        "Resposta Spotify invalida",
+                        "O Spotify nao devolveu um token valido. Volte ao aplicativo Roquetify e tente novamente."));
+            } else {
+                redirecionar(saida, "/?spotify=error#/library");
+            }
+            return;
+        }
+        if (refreshToken.contains("\r") || refreshToken.contains("\n")) refreshToken = "";
+
+        long agoraSalvo = System.currentTimeMillis();
+        long expiraEm = agoraSalvo + expiresIn * 1000L;
+        long idleExpiraEm = agoraSalvo + SP_IDLE_TTL_MS;
+        spSessoes.put(pend.sessionId, new SpSessao(accessToken, refreshToken, pend.clientId, expiraEm, idleExpiraEm));
+        salvarSessoesSpPersistidas(this.contexto);
+
+        if (ehExterno) {
+            htmlNoStore(saida, "200 OK", htmlOAuthConcluido(true,
+                    "Conta Spotify conectada",
+                    "Conta Spotify conectada ao Roquetify! Volte ao aplicativo."));
+        } else {
+            String cookie = SP_COOKIE_NOME + "=" + pend.sessionId
+                    + "; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+            redirecionarComCookie(saida, "/?spotify=connected#/library", cookie);
+        }
+    }
+
+    static String spMaiorImagem(String imagensArrayConteudo) {
+        if (imagensArrayConteudo == null || imagensArrayConteudo.isEmpty()) return "";
+        java.util.List<String> imgs = dividirObjetosJson(imagensArrayConteudo);
+        String bestUrl = "";
+        int bestSize = -1;
+        for (String img : imgs) {
+            String raw = campoTextoNivelTopo(img, "url").trim();
+            if (!raw.startsWith("https://")) continue;
+            try {
+                java.net.URI u = new java.net.URI(raw);
+                if (!"https".equalsIgnoreCase(u.getScheme()) || u.getUserInfo() != null) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            int w = parseNumeroNivelTopoInt(img, "width");
+            int h = parseNumeroNivelTopoInt(img, "height");
+            int size = w > 0 ? w : Math.max(0, h);
+            if (size > bestSize) {
+                bestSize = size;
+                bestUrl = raw;
+            }
+        }
+        return bestUrl;
+    }
+
+    static String spMapearPlaylistsJson(String corpoApi) {
+        if (corpoApi == null) return null;
+        String trimmed = corpoApi.trim();
+        if (!trimmed.startsWith("{")) return null;
+        String itemsConteudo = blocoArrayJson(trimmed, "items");
+        java.util.List<String> objs = dividirObjetosJson(itemsConteudo);
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"items\":[");
+        int count = 0;
+        for (String obj : objs) {
+            if (count >= SP_MAX_PLAYLISTS) break;
+            String id = campoTextoNivelTopo(obj, "id").trim();
+            if (!PAT_SP_ITEM_ID.matcher(id).matches()) continue;
+            String title = campoTextoNivelTopo(obj, "name").trim();
+            if (title.isEmpty()) title = "Playlist Spotify";
+
+            int itemCount = 0;
+            String itemsObj = subObjetoJson(obj, "items");
+            if (!itemsObj.isEmpty() && localizarValorNivelTopo(itemsObj, "total") >= 0) {
+                itemCount = Math.max(0, parseNumeroNivelTopoInt(itemsObj, "total"));
+            } else {
+                String tracksObj = subObjetoJson(obj, "tracks");
+                if (!tracksObj.isEmpty()) {
+                    itemCount = Math.max(0, parseNumeroNivelTopoInt(tracksObj, "total"));
+                }
+            }
+
+            String thumb = spMaiorImagem(blocoArrayJson(obj, "images"));
+            Boolean pub = campoBoolNivelTopo(obj, "public");
+            Boolean col = campoBoolNivelTopo(obj, "collaborative");
+            String privacy = Boolean.FALSE.equals(pub)
+                    ? "private"
+                    : (Boolean.TRUE.equals(col) ? "collaborative" : "public");
+            String ownerObj = subObjetoJson(obj, "owner");
+            String owner = ownerObj.isEmpty() ? "" : campoTextoNivelTopo(ownerObj, "display_name").trim();
+            String url = "https://open.spotify.com/playlist/" + id;
+
+            if (count > 0) sb.append(',');
+            sb.append("{\"id\":\"").append(escaparJson(id)).append('"')
+              .append(",\"title\":\"").append(escaparJson(title)).append('"')
+              .append(",\"itemCount\":").append(itemCount)
+              .append(",\"thumbnailUrl\":\"").append(escaparJson(thumb)).append('"')
+              .append(",\"privacy\":\"").append(privacy).append('"')
+              .append(",\"owner\":\"").append(escaparJson(owner)).append('"')
+              .append(",\"url\":\"").append(escaparJson(url)).append("\"}");
+            count++;
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    void tratarSpotifyListarPlaylists(Map<String, String> cab, OutputStream saida) throws IOException {
+        String token = spObterTokenValido(cab.get("cookie"));
+        if (token == null || token.isEmpty()) {
+            jsonErroNoStore(saida, 401, "Conecte sua conta Spotify para listar suas playlists.");
+            return;
+        }
+        SpHttpResp resp = spHttpGet(spApiBaseUrl + "/v1/me/playlists?limit=" + SP_MAX_PLAYLISTS, token);
+        if (resp.codigo == 0) {
+            jsonErroNoStore(saida, 502, "Nao foi possivel consultar suas playlists do Spotify agora.");
+            return;
+        }
+        if (resp.codigo == 401) {
+            jsonErroNoStore(saida, 401, "Sessao do Spotify expirada ou recusada. Conecte novamente.");
+            return;
+        }
+        if (resp.codigo == 403) {
+            jsonErroNoStore(saida, 403, "Sem permissao para listar suas playlists do Spotify. Conecte novamente.");
+            return;
+        }
+        if (resp.codigo == 429) {
+            jsonErroNoStore(saida, 429, "Limite de requisicoes do Spotify atingido. Tente novamente depois.");
+            return;
+        }
+        if (resp.codigo != 200) {
+            jsonErroNoStore(saida, 502, "O Spotify recusou a consulta de playlists (HTTP " + resp.codigo + ").");
+            return;
+        }
+        String mapped = spMapearPlaylistsJson(resp.corpo);
+        if (mapped == null) {
+            jsonErroNoStore(saida, 502, "Resposta invalida recebida da API do Spotify.");
+            return;
+        }
+        jsonNoStore(saida, mapped);
+    }
+
+    // =========================================================================
+    // ONDA 8 — SPOTIFY LIKED SONGS, @USUARIO PUBLICO, YOUTUBE LIKED, DEEZER IMPORT,
+    // SPOTIFY MUSIC-COLLECTION & LAN SYNC PULL
+    // =========================================================================
+
+    void tratarSpotifyLiked(Map<String, String> cab, OutputStream saida) throws IOException {
+        String token = extrairBearerToken(cab.get("authorization"));
+        if (token == null || token.isEmpty()) {
+            token = spObterTokenValido(cab.get("cookie"));
+        }
+        if (token == null || token.isEmpty()) {
+            jsonErroNoStore(saida, 401, "Conecte sua conta Spotify para importar suas Musicas Curtidas.", "ACCESS_TOKEN_REQUIRED");
+            return;
+        }
+        SpImportResultado res = importarSpotifyLiked(token);
+        if (res.sucesso) {
+            jsonNoStore(saida, res.json);
+        } else {
+            jsonErroNoStore(saida, res.httpStatus, res.erro, res.codigoErro);
+        }
+    }
+
+    static SpImportResultado importarSpotifyLiked(String accessToken) {
+        if (accessToken == null || accessToken.trim().isEmpty()
+                || accessToken.contains("\r") || accessToken.contains("\n")) {
+            return SpImportResultado.falha(401, "Autorize o Spotify para acessar suas Musicas Curtidas.", "ACCESS_TOKEN_REQUIRED");
+        }
+        String tok = accessToken.trim();
+        String base = spApiBaseUrl;
+        java.util.List<String> faixasJson = new java.util.ArrayList<>();
+        java.util.List<String> avisosJson = new java.util.ArrayList<>();
+        int offset = 0;
+        int total = -1;
+        for (int pag = 0; pag < 20; pag++) {
+            SpHttpResp resp = spHttpGet(base + "/v1/me/tracks?limit=50&offset=" + offset, tok);
+            if (resp.codigo == 403) {
+                return SpImportResultado.falha(403,
+                        "Permissao user-library-read necessaria. Desconecte e conecte sua conta Spotify novamente.",
+                        "UPSTREAM_403");
+            }
+            if (resp.codigo != 200) return spMapearErroUpstream(resp.codigo);
+            String corpo = resp.corpo.trim();
+            if (!corpo.startsWith("{")) {
+                return SpImportResultado.falha(502, "Resposta invalida do Spotify.", "INVALID_RESPONSE");
+            }
+            if (total < 0 && localizarValorNivelTopo(corpo, "total") >= 0) {
+                total = Math.max(0, parseNumeroNivelTopoInt(corpo, "total"));
+            }
+            String itemsConteudo = blocoArrayJson(corpo, "items");
+            java.util.List<String> entries = dividirObjetosJson(itemsConteudo);
+            if (entries.isEmpty()) break;
+            for (String entry : entries) {
+                faixasJson.add(spMapearFaixaItem(entry, faixasJson.size(), avisosJson));
+            }
+            offset += entries.size();
+            int kNext = localizarValorNivelTopo(corpo, "next");
+            if (kNext < 0 || corpo.regionMatches(kNext, "null", 0, 4)) break;
+            if (total >= 0 && offset >= total) break;
+        }
+        if (total < 0) total = faixasJson.size();
+        StringBuilder out = new StringBuilder(1024);
+        out.append("{\"provider\":\"spotify\",\"id\":\"liked\"")
+           .append(",\"name\":\"Musicas Curtidas (Spotify)\"")
+           .append(",\"total\":").append(total)
+           .append(",\"tracks\":[").append(String.join(",", faixasJson)).append(']')
+           .append(",\"warnings\":[").append(String.join(",", avisosJson)).append(']')
+           .append(",\"importCompleteness\":{\"status\":\"complete\"")
+           .append(",\"receivedCount\":").append(faixasJson.size())
+           .append(",\"sourceCount\":").append(total)
+           .append(",\"evidence\":\"provider-pagination\"}}");
+        return SpImportResultado.ok(out.toString());
+    }
+
+    static String spExtrairUsuario(String bruto) {
+        if (bruto == null) return "";
+        String q = bruto.trim();
+        if (q.isEmpty() || q.length() > 512 || q.contains("\r") || q.contains("\n")) return "";
+        if (q.startsWith("@")) q = q.substring(1).trim();
+        if (q.startsWith("spotify:user:")) {
+            q = q.substring("spotify:user:".length()).trim();
+        } else if (q.startsWith("http://") || q.startsWith("https://")) {
+            try {
+                java.net.URI u = new java.net.URI(q);
+                String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+                if (!host.equals("open.spotify.com") && !host.equals("play.spotify.com")) return "";
+                String path = u.getPath() == null ? "" : u.getPath();
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("^/user/([^/?#]+)").matcher(path);
+                if (!m.find()) return "";
+                q = java.net.URLDecoder.decode(m.group(1), "UTF-8").trim();
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+        if (q.isEmpty() || q.equals(".") || q.equals("..") || q.contains("..")
+                || !q.matches("^[A-Za-z0-9._-]{1,128}$")) {
+            return "";
+        }
+        return q;
+    }
+
+    void tratarSpotifyUserPlaylists(String query, Map<String, String> cab, OutputStream saida) throws IOException {
+        String rawUser = param(query, "user");
+        if (rawUser.isEmpty()) rawUser = param(query, "username");
+        if (rawUser.isEmpty()) rawUser = param(query, "q");
+        String userId = spExtrairUsuario(rawUser);
+        if (userId.isEmpty()) {
+            jsonErroNoStore(saida, 400, "Informe um usuario Spotify valido (@usuario, ID ou link open.spotify.com/user/...).");
+            return;
+        }
+
+        // Caminho 1: OAuth autenticado (/v1/users/{id}/playlists)
+        String token = extrairBearerToken(cab.get("authorization"));
+        if (token == null || token.isEmpty()) {
+            token = spObterTokenValido(cab.get("cookie"));
+        }
+        if (token != null && !token.isEmpty()) {
+            SpHttpResp resp = spHttpGet(
+                    spApiBaseUrl + "/v1/users/" + urlEncPath(userId) + "/playlists?limit=" + SP_MAX_PLAYLISTS,
+                    token);
+            if (resp.codigo == 200) {
+                String mapped = spMapearPlaylistsJson(resp.corpo);
+                if (mapped != null && mapped.startsWith("{")) {
+                    jsonNoStore(saida, "{\"mode\":\"oauth\",\"user\":\"" + escaparJson(userId) + "\","
+                            + mapped.substring(1));
+                    return;
+                }
+            } else if (resp.codigo == 404) {
+                jsonErroNoStore(saida, 404, "Usuario Spotify nao encontrado.");
+                return;
+            }
+        }
+
+        // Caminho 2: Perfil publico via token anonimo do Web Player (zero-login)
+        try {
+            String anon = SpotifyAux.tokenAnonimo();
+            if (anon != null && !anon.isEmpty()) {
+                SpHttpResp profResp = spHttpGet(
+                        spProfileBaseUrl + "/user-profile-view/v3/profile/" + urlEncPath(userId)
+                                + "?playlist_limit=" + SP_MAX_PLAYLISTS + "&artist_limit=0&episode_limit=0&market=from_token",
+                        anon);
+                if (profResp.codigo == 200 && profResp.corpo.trim().startsWith("{")) {
+                    String displayName = campoTextoNivelTopo(profResp.corpo, "name").trim();
+                    String pubArr = blocoArrayJson(profResp.corpo, "public_playlists");
+                    java.util.List<String> objs = dividirObjetosJson(pubArr);
+                    StringBuilder sb = new StringBuilder(512);
+                    sb.append("{\"mode\":\"public-profile\",\"user\":\"").append(escaparJson(userId)).append('"')
+                      .append(",\"displayName\":").append(displayName.isEmpty() ? "null" : ("\"" + escaparJson(displayName) + "\""))
+                      .append(",\"items\":[");
+                    int count = 0;
+                    for (String o : objs) {
+                        if (count >= SP_MAX_PLAYLISTS) break;
+                        String uri = campoTextoNivelTopo(o, "uri").trim();
+                        if (!uri.startsWith("spotify:playlist:")) continue;
+                        String pid = uri.substring("spotify:playlist:".length());
+                        if (!PAT_SP_PLAYLIST_ID.matcher(pid).matches()) continue;
+                        String title = campoTextoNivelTopo(o, "name").trim();
+                        if (title.isEmpty()) title = "Playlist Spotify";
+                        String img = campoTextoNivelTopo(o, "image_url").trim();
+                        if (img.startsWith("spotify:image:")) {
+                            img = "https://i.scdn.co/image/" + img.substring("spotify:image:".length());
+                        } else if (!img.startsWith("https://")) {
+                            img = "";
+                        }
+                        String owner = campoTextoNivelTopo(o, "owner_name").trim();
+                        if (owner.isEmpty()) owner = displayName.isEmpty() ? userId : displayName;
+                        if (count > 0) sb.append(',');
+                        sb.append("{\"id\":\"").append(escaparJson(pid)).append('"')
+                          .append(",\"title\":\"").append(escaparJson(title)).append('"')
+                          .append(",\"itemCount\":0")
+                          .append(",\"thumbnailUrl\":\"").append(escaparJson(img)).append('"')
+                          .append(",\"privacy\":\"public\"")
+                          .append(",\"owner\":\"").append(escaparJson(owner)).append('"')
+                          .append(",\"url\":\"https://open.spotify.com/playlist/").append(escaparJson(pid)).append("\"}");
+                        count++;
+                    }
+                    sb.append("]}");
+                    jsonNoStore(saida, sb.toString());
+                    return;
+                }
+                if (profResp.codigo == 404) {
+                    jsonErroNoStore(saida, 404, "Usuario Spotify nao encontrado.");
+                    return;
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        jsonErroNoStore(saida, 502, "Nao foi possivel listar as playlists publicas deste usuario no Spotify.");
+    }
+
+    static int parseDuracaoIso8601(String iso) {
+        if (iso == null || iso.isEmpty()) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$").matcher(iso.trim());
+        if (!m.matches()) return 0;
+        int h = m.group(1) != null ? parseIntSeguro(m.group(1)) : 0;
+        int min = m.group(2) != null ? parseIntSeguro(m.group(2)) : 0;
+        int s = m.group(3) != null ? parseIntSeguro(m.group(3)) : 0;
+        return Math.max(0, h * 3600 + min * 60 + s);
+    }
+
+    void tratarYoutubeLiked(Map<String, String> cab, OutputStream saida) throws IOException {
+        String token = extrairBearerToken(cab.get("authorization"));
+        if (token == null || token.isEmpty()) {
+            token = ytObterTokenValido(cab.get("cookie"));
+        }
+        if (token == null || token.isEmpty()) {
+            jsonErroNoStore(saida, 401, "Conecte sua conta Google/YouTube para listar seus videos curtidos.", "ACCESS_TOKEN_REQUIRED");
+            return;
+        }
+        SpImportResultado res = importarYoutubeLiked(token);
+        if (res.sucesso) {
+            jsonNoStore(saida, res.json);
+        } else {
+            jsonErroNoStore(saida, res.httpStatus, res.erro, res.codigoErro);
+        }
+    }
+
+    static SpImportResultado importarYoutubeLiked(String bearerToken) {
+        if (bearerToken == null || bearerToken.trim().isEmpty()
+                || bearerToken.contains("\r") || bearerToken.contains("\n")) {
+            return SpImportResultado.falha(401, "Autorize sua conta Google/YouTube para ler curtidas.", "ACCESS_TOKEN_REQUIRED");
+        }
+        String tok = bearerToken.trim();
+        java.util.List<String> faixasJson = new java.util.ArrayList<>();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        String pageToken = "";
+        int total = -1;
+        for (int pag = 0; pag < 10; pag++) {
+            String url = ytApiBaseUrl + "/youtube/v3/videos?part=snippet,contentDetails&myRating=like&maxResults=50"
+                    + (pageToken.isEmpty() ? "" : "&pageToken=" + urlEnc(pageToken));
+            SpHttpResp resp = spHttpGet(url, tok);
+            if (resp.codigo == 401) {
+                return SpImportResultado.falha(401, "Autorizacao Google/YouTube expirada. Conecte novamente.", "UPSTREAM_401");
+            }
+            if (resp.codigo == 403 || resp.codigo == 429) {
+                return SpImportResultado.falha(resp.codigo, "Limite ou permissao da API do YouTube atingido.", "UPSTREAM_" + resp.codigo);
+            }
+            if (resp.codigo != 200 || !resp.corpo.trim().startsWith("{")) {
+                return SpImportResultado.falha(502, "Nao foi possivel consultar seus videos curtidos no YouTube.", "UPSTREAM_FAILURE");
+            }
+            String corpo = resp.corpo.trim();
+            if (total < 0) {
+                String pi = subObjetoJson(corpo, "pageInfo");
+                if (!pi.isEmpty() && localizarValorNivelTopo(pi, "totalResults") >= 0) {
+                    total = Math.max(0, parseNumeroNivelTopoInt(pi, "totalResults"));
+                }
+            }
+            String itemsConteudo = blocoArrayJson(corpo, "items");
+            java.util.List<String> objs = dividirObjetosJson(itemsConteudo);
+            for (String obj : objs) {
+                String vid = campoTextoNivelTopo(obj, "id").trim();
+                if (!vid.matches("[A-Za-z0-9_-]{11}") || !vistos.add(vid)) continue;
+                String sn = subObjetoJson(obj, "snippet");
+                String cd = subObjetoJson(obj, "contentDetails");
+                String titulo = sn.isEmpty() ? "" : campoTextoNivelTopo(sn, "title").trim();
+                if (titulo.isEmpty() || "Deleted video".equalsIgnoreCase(titulo) || "Private video".equalsIgnoreCase(titulo)) continue;
+                String autor = sn.isEmpty() ? "" : campoTextoNivelTopo(sn, "channelTitle").trim();
+                if (autor.endsWith(" - Topic")) autor = autor.substring(0, autor.length() - 8).trim();
+                int dur = cd.isEmpty() ? 0 : parseDuracaoIso8601(campoTextoNivelTopo(cd, "duration"));
+                String thumb = "";
+                if (!sn.isEmpty()) {
+                    String th = subObjetoJson(sn, "thumbnails");
+                    if (!th.isEmpty()) {
+                        for (String k : new String[] { "maxres", "standard", "high", "medium", "default" }) {
+                            String sub = subObjetoJson(th, k);
+                            if (!sub.isEmpty()) {
+                                String u = campoTextoNivelTopo(sub, "url").trim();
+                                if (u.startsWith("https://")) { thumb = u; break; }
+                            }
+                        }
+                    }
+                }
+                StringBuilder tr = new StringBuilder(256);
+                tr.append("{\"id\":\"ytmusic:").append(escaparJson(vid)).append('"')
+                  .append(",\"videoId\":\"").append(escaparJson(vid)).append('"')
+                  .append(",\"type\":\"tracks\"")
+                  .append(",\"name\":\"").append(escaparJson(titulo)).append('"')
+                  .append(",\"creator\":\"").append(escaparJson(autor)).append('"')
+                  .append(",\"durationSeconds\":").append(dur)
+                  .append(",\"artworkUrl\":\"").append(escaparJson(thumb)).append('"')
+                  .append(",\"streamUrl\":\"ytmusic:").append(escaparJson(vid)).append('"')
+                  .append(",\"playbackType\":\"audio\"")
+                  .append(",\"source\":\"youtube-music\"")
+                  .append(",\"externalUrl\":\"https://music.youtube.com/watch?v=").append(escaparJson(vid)).append("\"}");
+                faixasJson.add(tr.toString());
+            }
+            pageToken = campoTextoNivelTopo(corpo, "nextPageToken").trim();
+            if (pageToken.isEmpty()) break;
+        }
+        if (total < 0) total = faixasJson.size();
+        StringBuilder out = new StringBuilder(1024);
+        out.append("{\"provider\":\"youtube\",\"id\":\"LL\"")
+           .append(",\"name\":\"Videos Marcados com Gostei (YouTube)\"")
+           .append(",\"total\":").append(total)
+           .append(",\"tracks\":[").append(String.join(",", faixasJson)).append(']')
+           .append(",\"warnings\":[]")
+           .append(",\"importCompleteness\":{\"status\":\"complete\"")
+           .append(",\"receivedCount\":").append(faixasJson.size())
+           .append(",\"sourceCount\":").append(total)
+           .append(",\"evidence\":\"provider-pagination\"}}");
+        return SpImportResultado.ok(out.toString());
+    }
+
+    static String extrairIdPlaylistDeezerDeUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("playlist/(\\d+)").matcher(url);
+        if (m.find()) return m.group(1);
+        if (url.startsWith("https://deezer.page.link/") || url.startsWith("https://link.deezer.com/")) {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setInstanceFollowRedirects(true);
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("User-Agent", "Roquetify/5.1.0");
+                c.getResponseCode();
+                URL fin = c.getURL();
+                if (fin != null && fin.getHost() != null
+                        && fin.getHost().toLowerCase(Locale.ROOT).endsWith("deezer.com")) {
+                    java.util.regex.Matcher m2 = java.util.regex.Pattern
+                            .compile("playlist/(\\d+)").matcher(fin.toString());
+                    if (m2.find()) return m2.group(1);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        return "";
+    }
+
+    static SpImportResultado importarPlaylistDeezer(String idPl) {
+        if (idPl == null || !idPl.matches("\\d+")) {
+            return SpImportResultado.falha(400, "Identificador de playlist do Deezer invalido.", "INVALID_PLAYLIST");
+        }
+        String base = deezerApiBaseUrl;
+        SpHttpResp metaResp = spHttpGet(base + "/playlist/" + idPl, null);
+        if (metaResp.codigo == 0) {
+            return SpImportResultado.falha(502, "Falha ao consultar o Deezer.", "UPSTREAM_FAILURE");
+        }
+        if (metaResp.codigo == 404) {
+            return SpImportResultado.falha(404, "Playlist do Deezer nao encontrada.", "PLAYLIST_NOT_FOUND");
+        }
+        if (metaResp.codigo != 200 || !metaResp.corpo.trim().startsWith("{")) {
+            return SpImportResultado.falha(502, "O Deezer recusou a consulta da playlist (HTTP " + metaResp.codigo + ").", "UPSTREAM_" + metaResp.codigo);
+        }
+        String meta = metaResp.corpo.trim();
+        if (localizarValorNivelTopo(meta, "error") >= 0) {
+            String errObj = subObjetoJson(meta, "error");
+            String code = campoNumNivelTopo(errObj, "code");
+            if ("800".equals(code)) {
+                return SpImportResultado.falha(404, "Playlist do Deezer nao encontrada ou privada.", "PLAYLIST_NOT_FOUND");
+            }
+            return SpImportResultado.falha(502, "O Deezer recusou a consulta da playlist.", "UPSTREAM_ERROR");
+        }
+        String nomePl = campoTextoNivelTopo(meta, "title").trim();
+        if (nomePl.isEmpty()) nomePl = "Playlist Deezer";
+        String userObj = subObjetoJson(meta, "creator");
+        if (userObj.isEmpty()) userObj = subObjetoJson(meta, "user");
+        String dono = userObj.isEmpty() ? "" : campoTextoNivelTopo(userObj, "name").trim();
+        int totalDeclarado = parseNumeroNivelTopoInt(meta, "nb_tracks");
+
+        java.util.List<String> faixasJson = new java.util.ArrayList<>();
+        int index = 0;
+        int totalApi = totalDeclarado;
+        for (int pag = 0; pag < 20; pag++) {
+            SpHttpResp pResp = spHttpGet(base + "/playlist/" + idPl + "/tracks?limit=100&index=" + index, null);
+            if (pResp.codigo != 200 || !pResp.corpo.trim().startsWith("{")) {
+                if (pag == 0) {
+                    // Fallback para tracks.data embutido no objeto de metadados
+                    String trObj = subObjetoJson(meta, "tracks");
+                    if (!trObj.isEmpty()) {
+                        adicionarFaixasDeezerImport(blocoArrayJson(trObj, "data"), faixasJson);
+                    }
+                }
+                break;
+            }
+            String pCorpo = pResp.corpo.trim();
+            if (localizarValorNivelTopo(pCorpo, "total") >= 0) {
+                int t = parseNumeroNivelTopoInt(pCorpo, "total");
+                if (t > 0) totalApi = t;
+            }
+            String dataArr = blocoArrayJson(pCorpo, "data");
+            int antes = faixasJson.size();
+            adicionarFaixasDeezerImport(dataArr, faixasJson);
+            int adicionados = faixasJson.size() - antes;
+            if (adicionados == 0) break;
+            index += adicionados;
+            int kNext = localizarValorNivelTopo(pCorpo, "next");
+            boolean temNext = kNext >= 0 && pCorpo.charAt(kNext) == '"';
+            if (!temNext && (totalApi <= 0 || index >= totalApi)) break;
+        }
+        if (faixasJson.isEmpty()) {
+            return SpImportResultado.falha(404, "A playlist do Deezer esta vazia ou indisponivel.", "PLAYLIST_NOT_FOUND");
+        }
+        int sourceCount = totalApi > 0 ? totalApi : faixasJson.size();
+        StringBuilder out = new StringBuilder(1024);
+        out.append("{\"provider\":\"deezer\",\"id\":\"").append(escaparJson(idPl)).append('"')
+           .append(",\"name\":\"").append(escaparJson(nomePl)).append('"')
+           .append(",\"owner\":\"").append(escaparJson(dono)).append('"')
+           .append(",\"tracks\":[").append(String.join(",", faixasJson)).append(']')
+           .append(",\"warnings\":[]")
+           .append(",\"importCompleteness\":{\"status\":\"complete\"")
+           .append(",\"receivedCount\":").append(faixasJson.size())
+           .append(",\"sourceCount\":").append(sourceCount)
+           .append(",\"evidence\":\"provider-pagination\"}}");
+        return SpImportResultado.ok(out.toString());
+    }
+
+    private static void adicionarFaixasDeezerImport(String dataArr, java.util.List<String> out) {
+        if (dataArr == null || dataArr.isEmpty()) return;
+        for (String o : dividirObjetosJson(dataArr)) {
+            String tid = campoNumNivelTopo(o, "id");
+            if (tid.isEmpty()) tid = campoTextoNivelTopo(o, "id").trim();
+            String titulo = campoTextoNivelTopo(o, "title").trim();
+            String artObj = subObjetoJson(o, "artist");
+            String artista = artObj.isEmpty() ? "" : campoTextoNivelTopo(artObj, "name").trim();
+            if (tid.isEmpty() || titulo.isEmpty()) continue;
+            int dur = Math.max(0, parseNumeroNivelTopoInt(o, "duration"));
+            String isrc = campoTextoNivelTopo(o, "isrc").trim();
+            String preview = campoTextoNivelTopo(o, "preview").trim();
+            String link = campoTextoNivelTopo(o, "link").trim();
+            String albObj = subObjetoJson(o, "album");
+            String capa = "";
+            if (!albObj.isEmpty()) {
+                for (String k : new String[] { "cover_xl", "cover_big", "cover_medium", "cover" }) {
+                    String v = campoTextoNivelTopo(albObj, k).trim();
+                    if (v.startsWith("http")) { capa = v; break; }
+                }
+            }
+            int pos = out.size();
+            String chaveResolve = !isrc.isEmpty() ? isrc : tid;
+            StringBuilder sb = new StringBuilder(256);
+            sb.append("{\"id\":\"deezer:").append(escaparJson(tid)).append('"')
+              .append(",\"remoteId\":\"deezer:").append(escaparJson(tid)).append('"')
+              .append(",\"type\":\"tracks\"")
+              .append(",\"name\":\"").append(escaparJson(titulo)).append('"')
+              .append(",\"creator\":\"").append(escaparJson(artista)).append('"')
+              .append(",\"durationSeconds\":").append(dur)
+              .append(",\"artworkUrl\":\"").append(escaparJson(capa)).append('"')
+              .append(",\"streamUrl\":\"resolve:").append(escaparJson(chaveResolve)).append('"')
+              .append(",\"playbackType\":\"youtube-resolve\"")
+              .append(",\"fullOnly\":true")
+              .append(",\"source\":\"deezer\"")
+              .append(",\"sourceLabel\":\"Deezer · resolver ao tocar\"")
+              .append(",\"externalUrl\":\"").append(escaparJson(link.isEmpty() ? ("https://www.deezer.com/track/" + tid) : link)).append('"')
+              .append(",\"position\":").append(pos);
+            if (!isrc.isEmpty()) sb.append(",\"isrc\":\"").append(escaparJson(isrc)).append('"');
+            if (preview.startsWith("https://")) sb.append(",\"previewUrl\":\"").append(escaparJson(preview)).append('"');
+            sb.append('}');
+            out.add(sb.toString());
+        }
+    }
+
+    void tratarColecaoSpotify(String tipo, String cru, Map<String, String> cab, OutputStream saida) throws IOException {
+        if (!"artists".equals(tipo) && !"albums".equals(tipo) && !"playlists".equals(tipo)) {
+            jsonErro(saida, 400, "Tipo de colecao invalido: " + tipo);
+            return;
+        }
+        String idPuro = cru.contains(":") ? cru.substring(cru.lastIndexOf(':') + 1).trim() : "";
+        if (!PAT_SP_PLAYLIST_ID.matcher(idPuro).matches()) {
+            jsonErro(saida, 400, "Identificador Spotify invalido: " + cru);
+            return;
+        }
+        String token = extrairBearerToken(cab.get("authorization"));
+        if (token == null || token.isEmpty()) {
+            token = spObterTokenValido(cab.get("cookie"));
+        }
+
+        // Caminho autenticado Spotify Web API (quando conectado via OAuth)
+        if (token != null && !token.isEmpty()) {
+            String base = spApiBaseUrl;
+            if ("artists".equals(tipo)) {
+                SpHttpResp rArt = spHttpGet(base + "/v1/artists/" + idPuro, token);
+                if (rArt.codigo != 200 || !rArt.corpo.trim().startsWith("{")) {
+                    jsonErroNoStore(saida, rArt.codigo == 404 ? 404 : 502, "O Spotify nao devolveu este artista.");
+                    return;
+                }
+                SpHttpResp rTop = spHttpGet(base + "/v1/artists/" + idPuro + "/top-tracks?market=BR", token);
+                SpHttpResp rAlb = spHttpGet(base + "/v1/artists/" + idPuro + "/albums?include_groups=album,single&market=BR&limit=24", token);
+                SpHttpResp rRel = spHttpGet(base + "/v1/artists/" + idPuro + "/related-artists", token);
+
+                String colJson = spMapearArtistaColecao(rArt.corpo);
+                java.util.List<String> faixas = new java.util.ArrayList<>();
+                if (rTop.codigo == 200) {
+                    for (String t : dividirObjetosJson(blocoArrayJson(rTop.corpo, "tracks"))) {
+                        faixas.add(spMapearTrackDireto(t, "", faixas.size()));
+                    }
+                }
+                java.util.List<String> albuns = new java.util.ArrayList<>();
+                if (rAlb.codigo == 200) {
+                    for (String a : dividirObjetosJson(blocoArrayJson(rAlb.corpo, "items"))) {
+                        String mapped = spMapearAlbumColecao(a);
+                        if (mapped != null) albuns.add(mapped);
+                    }
+                }
+                java.util.List<String> rels = new java.util.ArrayList<>();
+                if (rRel.codigo == 200) {
+                    for (String r : dividirObjetosJson(blocoArrayJson(rRel.corpo, "artists"))) {
+                        if (rels.size() >= 8) break;
+                        String mapped = spMapearArtistaColecao(r);
+                        if (mapped != null) rels.add(mapped);
+                    }
+                }
+                jsonNoStore(saida, "{\"provider\":\"Spotify\",\"collection\":" + colJson
+                        + ",\"tracks\":[" + String.join(",", faixas) + "]"
+                        + ",\"albums\":[" + String.join(",", albuns) + "]"
+                        + ",\"related\":[" + String.join(",", rels) + "]}");
+                return;
+            }
+            if ("albums".equals(tipo)) {
+                SpHttpResp rAlb = spHttpGet(base + "/v1/albums/" + idPuro, token);
+                if (rAlb.codigo != 200 || !rAlb.corpo.trim().startsWith("{")) {
+                    jsonErroNoStore(saida, rAlb.codigo == 404 ? 404 : 502, "O Spotify nao devolveu este album.");
+                    return;
+                }
+                String capaAlb = spMaiorImagem(blocoArrayJson(rAlb.corpo, "images"));
+                String trObj = subObjetoJson(rAlb.corpo, "tracks");
+                java.util.List<String> faixas = new java.util.ArrayList<>();
+                for (String t : dividirObjetosJson(blocoArrayJson(trObj, "items"))) {
+                    faixas.add(spMapearTrackDireto(t, capaAlb, faixas.size()));
+                }
+                jsonNoStore(saida, "{\"provider\":\"Spotify\",\"collection\":" + spMapearAlbumColecao(rAlb.corpo)
+                        + ",\"tracks\":[" + String.join(",", faixas) + "]}");
+                return;
+            }
+            if ("playlists".equals(tipo)) {
+                SpImportResultado res = importarPlaylistSpotifyAutenticado(idPuro, token);
+                if (res.sucesso) {
+                    String nome = campoTextoNivelTopo(res.json, "name");
+                    String tracksRaw = blocoArrayJson(res.json, "tracks");
+                    String col = "{\"id\":\"spotify:playlist:" + escaparJson(idPuro)
+                            + "\",\"remoteId\":\"" + escaparJson(idPuro)
+                            + "\",\"type\":\"playlists\",\"name\":\"" + escaparJson(nome.isEmpty() ? "Playlist Spotify" : nome)
+                            + "\",\"creator\":\"Spotify\",\"tags\":[],\"tone\":\"#1ed760\",\"artworkUrl\":\"\""
+                            + ",\"externalUrl\":\"https://open.spotify.com/playlist/" + escaparJson(idPuro)
+                            + "\",\"source\":\"spotify\",\"sourceLabel\":\"Spotify\"}";
+                    jsonNoStore(saida, "{\"provider\":\"Spotify\",\"collection\":" + col
+                            + ",\"tracks\":[" + tracksRaw + "]}");
+                    return;
+                }
+            }
+        }
+
+        // Fallback zero-login para playlists do Spotify (Pathfinder -> Embed)
+        if ("playlists".equals(tipo)) {
+            String resp = null;
+            try { resp = SpotifyPlaylistInteira.ler(idPuro); } catch (Throwable ignored) { }
+            if (resp == null) resp = PlaylistImportador.doSpotify(idPuro);
+            if (resp != null && resp.trim().startsWith("{")) {
+                String nome = campoTextoNivelTopo(resp, "name");
+                String tracksRaw = blocoArrayJson(resp, "tracks");
+                java.util.List<String> enriquecidas = new java.util.ArrayList<>();
+                for (String t : dividirObjetosJson(tracksRaw)) {
+                    if (!t.contains("\"playbackType\"")) {
+                        String idT = campoTextoNivelTopo(t, "id");
+                        String chave = idT.startsWith("spotify:") ? idT.substring(8) : idT;
+                        int fim = t.lastIndexOf('}');
+                        if (fim > 0) {
+                            t = t.substring(0, fim)
+                                    + ",\"streamUrl\":\"resolve:" + escaparJson(chave)
+                                    + "\",\"playbackType\":\"youtube-resolve\",\"fullOnly\":true"
+                                    + ",\"source\":\"spotify\",\"sourceLabel\":\"Spotify\"}";
+                        }
+                    }
+                    enriquecidas.add(t);
+                }
+                String col = "{\"id\":\"spotify:playlist:" + escaparJson(idPuro)
+                        + "\",\"remoteId\":\"" + escaparJson(idPuro)
+                        + "\",\"type\":\"playlists\",\"name\":\"" + escaparJson(nome.isEmpty() ? "Playlist Spotify" : nome)
+                        + "\",\"creator\":\"Spotify\",\"tags\":[],\"tone\":\"#1ed760\",\"artworkUrl\":\"\""
+                        + ",\"externalUrl\":\"https://open.spotify.com/playlist/" + escaparJson(idPuro)
+                        + "\",\"source\":\"spotify\",\"sourceLabel\":\"Spotify\"}";
+                json(saida, "{\"provider\":\"Spotify\",\"collection\":" + col
+                        + ",\"tracks\":[" + String.join(",", enriquecidas) + "]}");
+                return;
+            }
+        }
+
+        jsonErroNoStore(saida, 401, "Conecte sua conta Spotify para abrir esta colecao.");
+    }
+
+    private static String spMapearArtistaColecao(String obj) {
+        String id = campoTextoNivelTopo(obj, "id").trim();
+        String nome = campoTextoNivelTopo(obj, "name").trim();
+        if (id.isEmpty() || nome.isEmpty()) return null;
+        String capa = spMaiorImagem(blocoArrayJson(obj, "images"));
+        String folObj = subObjetoJson(obj, "followers");
+        int fas = folObj.isEmpty() ? 0 : Math.max(0, parseNumeroNivelTopoInt(folObj, "total"));
+        int pop = Math.max(0, parseNumeroNivelTopoInt(obj, "popularity"));
+        return "{\"id\":\"spotify:artist:" + escaparJson(id) + "\",\"remoteId\":\"spotify:" + escaparJson(id)
+                + "\",\"type\":\"artists\",\"name\":\"" + escaparJson(nome)
+                + "\",\"creator\":\"" + (fas > 0 ? escaparJson(String.format("%,d", fas) + " seguidores") : "Spotify")
+                + "\",\"tags\":[\"Spotify\"],\"tone\":\"#1ed760\",\"artworkUrl\":\"" + escaparJson(capa)
+                + "\",\"externalUrl\":\"https://open.spotify.com/artist/" + escaparJson(id)
+                + "\",\"source\":\"spotify\",\"sourceLabel\":\"Spotify\",\"popularity\":" + pop + "}";
+    }
+
+    private static String spMapearAlbumColecao(String obj) {
+        String id = campoTextoNivelTopo(obj, "id").trim();
+        String nome = campoTextoNivelTopo(obj, "name").trim();
+        if (id.isEmpty() || nome.isEmpty()) return null;
+        String capa = spMaiorImagem(blocoArrayJson(obj, "images"));
+        String data = campoTextoNivelTopo(obj, "release_date").trim();
+        String art = "Spotify";
+        java.util.List<String> arts = dividirObjetosJson(blocoArrayJson(obj, "artists"));
+        if (!arts.isEmpty()) {
+            String n = campoTextoNivelTopo(arts.get(0), "name").trim();
+            if (!n.isEmpty()) art = n;
+        }
+        return "{\"id\":\"spotify:album:" + escaparJson(id) + "\",\"remoteId\":\"spotify:" + escaparJson(id)
+                + "\",\"type\":\"albums\",\"name\":\"" + escaparJson(nome)
+                + "\",\"creator\":\"" + escaparJson(art)
+                + "\",\"tags\":[" + (data.isEmpty() ? "" : ("\"" + escaparJson(data) + "\""))
+                + "],\"tone\":\"#1ed760\",\"artworkUrl\":\"" + escaparJson(capa)
+                + "\",\"externalUrl\":\"https://open.spotify.com/album/" + escaparJson(id)
+                + "\",\"durationSeconds\":0,\"source\":\"spotify\",\"sourceLabel\":\"Spotify\"}";
+    }
+
+    private static String spMapearTrackDireto(String trackObj, String capaFallback, int position) {
+        String remoteId = campoTextoNivelTopo(trackObj, "id").trim();
+        String name = campoTextoNivelTopo(trackObj, "name").trim();
+        java.util.List<String> artistas = new java.util.ArrayList<>();
+        for (String artObj : dividirObjetosJson(blocoArrayJson(trackObj, "artists"))) {
+            String nm = campoTextoNivelTopo(artObj, "name").trim();
+            if (!nm.isEmpty()) artistas.add(nm);
+        }
+        String creator = artistas.isEmpty() ? "" : artistas.get(0);
+        long durMs = parseNumeroNivelTopoLong(trackObj, "duration_ms");
+        long durSec = durMs > 0 ? (durMs / 1000L) : 0L;
+        String albumObj = subObjetoJson(trackObj, "album");
+        String image = albumObj.isEmpty() ? "" : spMaiorImagem(blocoArrayJson(albumObj, "images"));
+        if (image.isEmpty() && capaFallback != null) image = capaFallback;
+        String extIds = subObjetoJson(trackObj, "external_ids");
+        String isrc = extIds.isEmpty() ? "" : campoTextoNivelTopo(extIds, "isrc").trim();
+        String chaveResolve = !isrc.isEmpty() ? isrc : (!remoteId.isEmpty() ? remoteId : String.valueOf(position));
+
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"id\":\"spotify:").append(escaparJson(remoteId.isEmpty() ? String.valueOf(position) : remoteId)).append('"')
+          .append(",\"remoteId\":\"spotify:").append(escaparJson(remoteId)).append('"')
+          .append(",\"type\":\"tracks\"")
+          .append(",\"name\":\"").append(escaparJson(name)).append('"')
+          .append(",\"creator\":\"").append(escaparJson(creator)).append('"')
+          .append(",\"durationSeconds\":").append(durSec)
+          .append(",\"artworkUrl\":\"").append(escaparJson(image)).append('"')
+          .append(",\"streamUrl\":\"resolve:").append(escaparJson(chaveResolve)).append('"')
+          .append(",\"playbackType\":\"youtube-resolve\"")
+          .append(",\"fullOnly\":true")
+          .append(",\"source\":\"spotify\"")
+          .append(",\"sourceLabel\":\"Spotify\"")
+          .append(",\"externalUrl\":\"https://open.spotify.com/track/").append(escaparJson(remoteId)).append('"');
+        if (!isrc.isEmpty()) sb.append(",\"isrc\":\"").append(escaparJson(isrc)).append('"');
+        sb.append('}');
+        return sb.toString();
+    }
+
+    /**
+     * Valida estritamente se o host e um IP privado RFC1918 (10/8, 172.16/12, 192.168/16)
+     * ou loopback (127.0.0.0/8, localhost, ::1). Rejeita qualquer IP publico, link-local
+     * (169.254/16 metadata), multicast ou dominio arbitrario.
+     */
+    static boolean ehIpLanOuLoopbackPermitido(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        if (h.isEmpty() || h.contains("\r") || h.contains("\n") || h.contains("@")) return false;
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);
+        }
+        if ("localhost".equals(h) || "::1".equals(h)) return true;
+        String[] partes = h.split("\\.", -1);
+        if (partes.length != 4) return false;
+        int[] oct = new int[4];
+        for (int i = 0; i < 4; i++) {
+            String p = partes[i];
+            if (p.isEmpty() || p.length() > 3) return false;
+            if (p.length() > 1 && p.charAt(0) == '0') return false; // bloqueia octal
+            for (int j = 0; j < p.length(); j++) {
+                if (!Character.isDigit(p.charAt(j))) return false;
+            }
+            int v = Integer.parseInt(p);
+            if (v < 0 || v > 255) return false;
+            oct[i] = v;
+        }
+        int a = oct[0], b = oct[1];
+        if (a == 127) return true;                          // 127.0.0.0/8 loopback
+        if (a == 10) return true;                           // 10.0.0.0/8 RFC1918
+        if (a == 172 && b >= 16 && b <= 31) return true;    // 172.16.0.0/12 RFC1918
+        if (a == 192 && b == 168) return true;              // 192.168.0.0/16 RFC1918
+        return false;
+    }
+
+    // =========================================================================
+    // ONDA 15 — SINCRONIZACAO LAN BIDIRECIONAL PC <-> CELULAR (PARIDADE lan-sync.mjs)
+    // =========================================================================
+    private static final long LAN_SYNC_MAX_TTL_MS = 5L * 60L * 1000L;
+    private static final int LAN_SYNC_MAX_BODY_BYTES = 5 * 1024 * 1024;
+    private static final int LAN_SYNC_MAX_FAILED_PIN = 12;
+    private static final java.util.regex.Pattern LAN_SYNC_SENSITIVE_KEY = java.util.regex.Pattern.compile(
+            "^(?:accessToken|refreshToken|clientSecret|apiKey|authorization|cookie|sessionKey|token|password|secret)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final int[] QR_GF_EXP = new int[512];
+    private static final int[] QR_GF_LOG = new int[256];
+    static {
+        int x = 1;
+        for (int i = 0; i < 255; i++) {
+            QR_GF_EXP[i] = x;
+            QR_GF_LOG[x] = i;
+            x <<= 1;
+            if ((x & 0x100) != 0) x ^= 0x11d;
+        }
+        for (int i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+    }
+
+    private static final int[][] QR_VERSIONS_L = {
+            null,
+            { 1, 21, 19, 7, 1 },
+            { 2, 25, 34, 10, 1, 6, 18 },
+            { 3, 29, 55, 15, 1, 6, 22 },
+            { 4, 33, 80, 20, 1, 6, 26 },
+            { 5, 37, 108, 26, 1, 6, 30 },
+            { 6, 41, 136, 18, 2, 6, 34 }
+    };
+
+    private static int qrGfMul(int a, int b) {
+        if (a == 0 || b == 0) return 0;
+        return QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
+    }
+
+    private static int[] qrRsGenPoly(int ecCount) {
+        int[] poly = new int[] { 1 };
+        for (int i = 0; i < ecCount; i++) {
+            int[] next = new int[poly.length + 1];
+            int factor = QR_GF_EXP[i];
+            for (int j = 0; j < poly.length; j++) {
+                next[j] ^= poly[j];
+                next[j + 1] ^= qrGfMul(poly[j], factor);
+            }
+            poly = next;
+        }
+        return poly;
+    }
+
+    private static int[] qrRsComputeEc(int[] dataBytes, int offset, int len, int ecCount) {
+        int[] gen = qrRsGenPoly(ecCount);
+        int[] rem = new int[ecCount];
+        for (int i = 0; i < len; i++) {
+            int factor = (dataBytes[offset + i] & 0xff) ^ rem[0];
+            System.arraycopy(rem, 1, rem, 0, ecCount - 1);
+            rem[ecCount - 1] = 0;
+            if (factor != 0) {
+                for (int j = 0; j < ecCount; j++) {
+                    rem[j] ^= qrGfMul(gen[j + 1], factor);
+                }
+            }
+        }
+        return rem;
+    }
+
+    private static int qrFormatInfoBitsL(int maskIndex) {
+        int data = (1 << 3) | (maskIndex & 7);
+        int rem = data << 10;
+        for (int i = 14; i >= 10; i--) {
+            if (((rem >>> i) & 1) != 0) rem ^= (0x537 << (i - 10));
+        }
+        return ((data << 10) | rem) ^ 0x5412;
+    }
+
+    private static boolean qrMaskBit(int maskIndex, int r, int c) {
+        switch (maskIndex) {
+            case 0: return ((r + c) & 1) == 0;
+            case 1: return (r & 1) == 0;
+            case 2: return (c % 3) == 0;
+            case 3: return ((r + c) % 3) == 0;
+            case 4: return (((r / 2) + (c / 3)) & 1) == 0;
+            case 5: return (((r * c) & 1) + ((r * c) % 3)) == 0;
+            case 6: return ((((r * c) & 1) + ((r * c) % 3)) & 1) == 0;
+            default: return ((((r + c) & 1) + ((r * c) % 3)) & 1) == 0;
+        }
+    }
+
+    private static void qrWriteFormatInfo(byte[][] modules, int n, int formatBits) {
+        int[] tlCols = { 0, 1, 2, 3, 4, 5, 7, 8 };
+        for (int i = 0; i < tlCols.length; i++) modules[8][tlCols[i]] = (byte) ((formatBits >>> (14 - i)) & 1);
+        int[] tlRows = { 7, 5, 4, 3, 2, 1, 0 };
+        for (int i = 0; i < tlRows.length; i++) modules[tlRows[i]][8] = (byte) ((formatBits >>> (6 - i)) & 1);
+        for (int i = 0; i < 7; i++) modules[n - 1 - i][8] = (byte) ((formatBits >>> (14 - i)) & 1);
+        for (int i = 0; i < 8; i++) modules[8][n - 8 + i] = (byte) ((formatBits >>> (7 - i)) & 1);
+    }
+
+    private static int qrScorePenalty(byte[][] modules, int n) {
+        int penalty = 0;
+        for (int r = 0; r < n; r++) {
+            int runRow = 1;
+            int runCol = 1;
+            for (int c = 1; c < n; c++) {
+                if (modules[r][c] == modules[r][c - 1]) runRow++;
+                else {
+                    if (runRow >= 5) penalty += 3 + (runRow - 5);
+                    runRow = 1;
+                }
+                if (modules[c][r] == modules[c - 1][r]) runCol++;
+                else {
+                    if (runCol >= 5) penalty += 3 + (runCol - 5);
+                    runCol = 1;
+                }
+            }
+            if (runRow >= 5) penalty += 3 + (runRow - 5);
+            if (runCol >= 5) penalty += 3 + (runCol - 5);
+        }
+        for (int r = 0; r < n - 1; r++) {
+            for (int c = 0; c < n - 1; c++) {
+                byte v = modules[r][c];
+                if (v == modules[r][c + 1] && v == modules[r + 1][c] && v == modules[r + 1][c + 1]) {
+                    penalty += 3;
+                }
+            }
+        }
+        int dark = 0;
+        for (int r = 0; r < n; r++) {
+            for (int c = 0; c < n; c++) dark += modules[r][c];
+        }
+        int pct = (dark * 100) / (n * n);
+        penalty += (Math.abs(pct - 50) / 5) * 10;
+        return penalty;
+    }
+
+    static String gerarQrSvgLan(String texto) {
+        byte[] bytes = (texto == null ? "" : texto).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length == 0) return "";
+        int[] spec = null;
+        for (int v = 1; v < QR_VERSIONS_L.length; v++) {
+            if (bytes.length <= QR_VERSIONS_L[v][2] - 2) {
+                spec = QR_VERSIONS_L[v];
+                break;
+            }
+        }
+        if (spec == null) return "";
+        int version = spec[0];
+        int n = spec[1];
+        int dataCodewords = spec[2];
+        int ecPerBlock = spec[3];
+        int blocks = spec[4];
+
+        int capacityBits = dataCodewords * 8;
+        byte[] bits = new byte[capacityBits + 16];
+        int bitLen = 0;
+        // Mode 0100 (Byte), 8-bit length
+        int[] modeAndLen = { 0, 1, 0, 0 };
+        for (int b : modeAndLen) bits[bitLen++] = (byte) b;
+        for (int i = 7; i >= 0; i--) bits[bitLen++] = (byte) ((bytes.length >>> i) & 1);
+        for (byte raw : bytes) {
+            int val = raw & 0xff;
+            for (int i = 7; i >= 0; i--) bits[bitLen++] = (byte) ((val >>> i) & 1);
+        }
+        int termLen = Math.min(4, capacityBits - bitLen);
+        for (int i = 0; i < termLen; i++) bits[bitLen++] = 0;
+        while ((bitLen & 7) != 0) bits[bitLen++] = 0;
+
+        int[] data = new int[dataCodewords];
+        int byteIdx = 0;
+        for (int i = 0; i < bitLen; i += 8) {
+            int val = 0;
+            for (int j = 0; j < 8; j++) val = (val << 1) | (bits[i + j] & 1);
+            data[byteIdx++] = val;
+        }
+        int[] padBytes = { 0xec, 0x11 };
+        int padPos = 0;
+        while (byteIdx < dataCodewords) {
+            data[byteIdx++] = padBytes[padPos & 1];
+            padPos++;
+        }
+
+        int blockSize = dataCodewords / blocks;
+        int[][] ecBlocks = new int[blocks][];
+        for (int b = 0; b < blocks; b++) {
+            ecBlocks[b] = qrRsComputeEc(data, b * blockSize, blockSize, ecPerBlock);
+        }
+        int[] codewords = new int[dataCodewords + blocks * ecPerBlock];
+        int outIdx = 0;
+        for (int i = 0; i < blockSize; i++) {
+            for (int b = 0; b < blocks; b++) codewords[outIdx++] = data[b * blockSize + i];
+        }
+        for (int i = 0; i < ecPerBlock; i++) {
+            for (int b = 0; b < blocks; b++) codewords[outIdx++] = ecBlocks[b][i];
+        }
+
+        byte[][] baseModules = new byte[n][n];
+        byte[][] reserved = new byte[n][n];
+        int[][] finderPos = { { 0, 0 }, { 0, n - 7 }, { n - 7, 0 } };
+        for (int[] fp : finderPos) {
+            for (int dr = -1; dr <= 7; dr++) {
+                for (int dc = -1; dc <= 7; dc++) {
+                    int r = fp[0] + dr;
+                    int c = fp[1] + dc;
+                    if (r < 0 || r >= n || c < 0 || c >= n) continue;
+                    boolean inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+                    boolean dark = inOuter && (dr == 0 || dr == 6 || dc == 0 || dc == 6
+                            || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+                    baseModules[r][c] = (byte) (dark ? 1 : 0);
+                    reserved[r][c] = 1;
+                }
+            }
+        }
+        for (int i = 8; i < n - 8; i++) {
+            byte dark = (byte) (((i & 1) == 0) ? 1 : 0);
+            if (reserved[6][i] == 0) { baseModules[6][i] = dark; reserved[6][i] = 1; }
+            if (reserved[i][6] == 0) { baseModules[i][6] = dark; reserved[i][6] = 1; }
+        }
+        for (int ai = 5; ai < spec.length; ai++) {
+            for (int aj = 5; aj < spec.length; aj++) {
+                int rCenter = spec[ai];
+                int cCenter = spec[aj];
+                if (reserved[rCenter][cCenter] != 0) continue;
+                for (int dr = -2; dr <= 2; dr++) {
+                    for (int dc = -2; dc <= 2; dc++) {
+                        int dist = Math.max(Math.abs(dr), Math.abs(dc));
+                        baseModules[rCenter + dr][cCenter + dc] = (byte) (dist != 1 ? 1 : 0);
+                        reserved[rCenter + dr][cCenter + dc] = 1;
+                    }
+                }
+            }
+        }
+        baseModules[4 * version + 9][8] = 1;
+        reserved[4 * version + 9][8] = 1;
+        for (int i = 0; i <= 8; i++) {
+            if (i != 6) { reserved[8][i] = 1; reserved[i][8] = 1; }
+        }
+        for (int i = 0; i < 8; i++) {
+            reserved[8][n - 1 - i] = 1;
+            if (i < 7) reserved[n - 1 - i][8] = 1;
+        }
+
+        byte[][] dataGrid = new byte[n][n];
+        for (int r = 0; r < n; r++) System.arraycopy(baseModules[r], 0, dataGrid[r], 0, n);
+        int bitIdx = 0;
+        int totalBits = codewords.length * 8;
+        boolean upward = true;
+        for (int rightCol = n - 1; rightCol >= 1; rightCol -= 2) {
+            if (rightCol == 6) rightCol = 5;
+            for (int step = 0; step < n; step++) {
+                int r = upward ? (n - 1 - step) : step;
+                for (int dc = 0; dc < 2; dc++) {
+                    int c = rightCol - dc;
+                    if (reserved[r][c] != 0) continue;
+                    byte bitVal = 0;
+                    if (bitIdx < totalBits) {
+                        bitVal = (byte) ((codewords[bitIdx >> 3] >>> (7 - (bitIdx & 7))) & 1);
+                        bitIdx++;
+                    }
+                    dataGrid[r][c] = bitVal;
+                }
+            }
+            upward = !upward;
+        }
+
+        byte[][] bestModules = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (int m = 0; m < 8; m++) {
+            byte[][] cand = new byte[n][n];
+            for (int r = 0; r < n; r++) {
+                System.arraycopy(dataGrid[r], 0, cand[r], 0, n);
+                for (int c = 0; c < n; c++) {
+                    if (reserved[r][c] == 0 && qrMaskBit(m, r, c)) cand[r][c] ^= 1;
+                }
+            }
+            qrWriteFormatInfo(cand, n, qrFormatInfoBitsL(m));
+            int score = qrScorePenalty(cand, n);
+            if (score < bestScore) {
+                bestScore = score;
+                bestModules = cand;
+            }
+        }
+
+        int quiet = 4;
+        int viewSize = n + quiet * 2;
+        StringBuilder path = new StringBuilder(1024);
+        for (int r = 0; r < n; r++) {
+            int c = 0;
+            while (c < n) {
+                if (bestModules[r][c] == 0) { c++; continue; }
+                int start = c;
+                while (c < n && bestModules[r][c] != 0) c++;
+                int run = c - start;
+                path.append('M').append(start + quiet).append(',').append(r + quiet)
+                        .append('h').append(run).append("v1h-").append(run).append('z');
+            }
+        }
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " + viewSize + " " + viewSize
+                + "\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR Code de sincronização\">"
+                + "<rect width=\"" + viewSize + "\" height=\"" + viewSize + "\" fill=\"#ffffff\"/>"
+                + "<path fill=\"#000000\" d=\"" + path + "\"/></svg>";
+    }
+
+    private static String detectarIpLanPrivadoAndroid() {
+        String melhor = "127.0.0.1";
+        int melhorPrio = Integer.MAX_VALUE;
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifaces = java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifaces.nextElement();
+                if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                String nome = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.ROOT);
+                java.util.Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs != null && addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (!(addr instanceof java.net.Inet4Address) || addr.isLoopbackAddress()) continue;
+                    String ip = addr.getHostAddress();
+                    if (ip == null || !ehIpLanOuLoopbackPermitido(ip) || ip.startsWith("127.")) continue;
+                    int prio = 3;
+                    if (ip.startsWith("192.168.")) prio = 1;
+                    else if (ip.startsWith("10.")) prio = 2;
+                    if (nome.startsWith("wlan") || nome.startsWith("wifi") || nome.startsWith("eth")) prio -= 1;
+                    if (nome.contains("tun") || nome.contains("ppp") || nome.contains("rmnet")
+                            || nome.contains("docker") || nome.contains("veth") || nome.contains("vir")) {
+                        prio += 10;
+                    }
+                    if (prio < melhorPrio) {
+                        melhorPrio = prio;
+                        melhor = ip;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        return melhor;
+    }
+
+    private static Object stripSensitiveDeepLan(Object value, int depth) {
+        if (depth > 8 || value == null || value == org.json.JSONObject.NULL) return value;
+        if (value instanceof org.json.JSONArray) {
+            org.json.JSONArray arr = (org.json.JSONArray) value;
+            org.json.JSONArray out = new org.json.JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                out.put(stripSensitiveDeepLan(arr.opt(i), depth + 1));
+            }
+            return out;
+        }
+        if (value instanceof org.json.JSONObject) {
+            org.json.JSONObject obj = (org.json.JSONObject) value;
+            org.json.JSONObject out = new org.json.JSONObject();
+            java.util.Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (k == null || LAN_SYNC_SENSITIVE_KEY.matcher(k).matches()) continue;
+                try {
+                    out.put(k, stripSensitiveDeepLan(obj.opt(k), depth + 1));
+                } catch (Throwable ignored) { }
+            }
+            return out;
+        }
+        return value;
+    }
+
+    private static String lanTrackKey(org.json.JSONObject track) {
+        if (track == null) return "";
+        String entryId = track.optString("entryId", "").trim();
+        if (!entryId.isEmpty()) return "e:" + entryId;
+        String id = track.optString("id", "").trim();
+        if (!id.isEmpty()) return "i:" + id;
+        String name = track.optString("name", "").trim();
+        if (!name.isEmpty()) {
+            return "n:" + name.toLowerCase(Locale.ROOT) + "|"
+                    + track.optString("creator", "").trim().toLowerCase(Locale.ROOT);
+        }
+        return "";
+    }
+
+    private static org.json.JSONArray lanMergeTrackLists(org.json.JSONArray a, org.json.JSONArray b) {
+        org.json.JSONArray result = new org.json.JSONArray();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        org.json.JSONArray[] lists = { a, b };
+        for (org.json.JSONArray list : lists) {
+            if (list == null) continue;
+            for (int i = 0; i < list.length(); i++) {
+                org.json.JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                String k = lanTrackKey(item);
+                if (k.isEmpty() || !seen.add(k)) continue;
+                result.put(stripSensitiveDeepLan(item, 0));
+            }
+        }
+        return result;
+    }
+
+    private static org.json.JSONObject lanCloneObj(org.json.JSONObject src) {
+        org.json.JSONObject out = new org.json.JSONObject();
+        if (src == null) return out;
+        java.util.Iterator<String> it = src.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            try { out.put(k, src.opt(k)); } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static void lanCopyInto(org.json.JSONObject dst, org.json.JSONObject src) {
+        if (dst == null || src == null) return;
+        java.util.Iterator<String> it = src.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            try { dst.put(k, src.opt(k)); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static long lanOptTimestamp(org.json.JSONObject obj, String k1, String k2) {
+        if (obj == null) return 0L;
+        long v = obj.optLong(k1, 0L);
+        if (v > 0L) return v;
+        return obj.optLong(k2, 0L);
+    }
+
+    private static org.json.JSONArray lanMergePlaylists(org.json.JSONArray localPl, org.json.JSONArray remotePl) {
+        java.util.LinkedHashMap<String, org.json.JSONObject> byKey = new java.util.LinkedHashMap<>();
+        if (localPl != null) {
+            for (int i = 0; i < localPl.length(); i++) {
+                org.json.JSONObject pl = localPl.optJSONObject(i);
+                if (pl == null) continue;
+                String id = pl.optString("id", "").trim();
+                String nome = pl.optString("nome", pl.optString("name", "")).trim().toLowerCase(Locale.ROOT);
+                String key = !id.isEmpty() ? ("id:" + id) : (!nome.isEmpty() ? ("name:" + nome) : "");
+                if (key.isEmpty()) continue;
+                byKey.put(key, (org.json.JSONObject) stripSensitiveDeepLan(pl, 0));
+            }
+        }
+        if (remotePl != null) {
+            for (int i = 0; i < remotePl.length(); i++) {
+                org.json.JSONObject pl = remotePl.optJSONObject(i);
+                if (pl == null) continue;
+                String id = pl.optString("id", "").trim();
+                String nome = pl.optString("nome", pl.optString("name", "")).trim().toLowerCase(Locale.ROOT);
+                String key = !id.isEmpty() ? ("id:" + id) : (!nome.isEmpty() ? ("name:" + nome) : "");
+                if (key.isEmpty()) continue;
+                org.json.JSONObject clean = (org.json.JSONObject) stripSensitiveDeepLan(pl, 0);
+                org.json.JSONObject existing = byKey.get(key);
+                if (existing == null) {
+                    byKey.put(key, clean);
+                    continue;
+                }
+                boolean localHasFaixas = existing.optJSONArray("faixas") != null;
+                org.json.JSONArray localTracks = localHasFaixas ? existing.optJSONArray("faixas") : existing.optJSONArray("tracks");
+                org.json.JSONArray remoteTracks = clean.optJSONArray("faixas") != null ? clean.optJSONArray("faixas") : clean.optJSONArray("tracks");
+                org.json.JSONArray mergedTracks = lanMergeTrackLists(localTracks, remoteTracks);
+                long localUpd = lanOptTimestamp(existing, "updatedAt", "atualizadoEm");
+                long remoteUpd = lanOptTimestamp(clean, "updatedAt", "atualizadoEm");
+                org.json.JSONObject base = new org.json.JSONObject();
+                if (remoteUpd > localUpd) {
+                    lanCopyInto(base, existing);
+                    lanCopyInto(base, clean);
+                } else {
+                    lanCopyInto(base, clean);
+                    lanCopyInto(base, existing);
+                }
+                try {
+                    if (localHasFaixas || clean.optJSONArray("faixas") != null) {
+                        base.put("faixas", mergedTracks);
+                        if (base.has("tracks")) base.put("tracks", mergedTracks);
+                    } else {
+                        base.put("tracks", mergedTracks);
+                    }
+                } catch (Throwable ignored) { }
+                byKey.put(key, base);
+            }
+        }
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (org.json.JSONObject pl : byKey.values()) out.put(pl);
+        return out;
+    }
+
+    private static org.json.JSONArray lanMergeFolders(org.json.JSONArray a, org.json.JSONArray b) {
+        java.util.LinkedHashMap<String, org.json.JSONObject> byKey = new java.util.LinkedHashMap<>();
+        org.json.JSONArray[] lists = { a, b };
+        for (org.json.JSONArray list : lists) {
+            if (list == null) continue;
+            for (int i = 0; i < list.length(); i++) {
+                org.json.JSONObject f = list.optJSONObject(i);
+                if (f == null) continue;
+                String id = f.optString("id", "").trim();
+                String nome = f.optString("nome", f.optString("name", "")).trim().toLowerCase(Locale.ROOT);
+                String key = !id.isEmpty() ? ("id:" + id) : (!nome.isEmpty() ? ("name:" + nome) : "");
+                if (key.isEmpty()) continue;
+                org.json.JSONObject clean = (org.json.JSONObject) stripSensitiveDeepLan(f, 0);
+                org.json.JSONObject existing = byKey.get(key);
+                if (existing == null) {
+                    byKey.put(key, clean);
+                } else {
+                    java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+                    org.json.JSONArray[] arrs = {
+                            existing.optJSONArray("playlistIds"), existing.optJSONArray("playlists_internas"),
+                            clean.optJSONArray("playlistIds"), clean.optJSONArray("playlists_internas")
+                    };
+                    for (org.json.JSONArray arr : arrs) {
+                        if (arr == null) continue;
+                        for (int j = 0; j < arr.length(); j++) {
+                            String pid = arr.optString(j, "").trim();
+                            if (!pid.isEmpty()) ids.add(pid);
+                        }
+                    }
+                    org.json.JSONObject merged = lanCloneObj(existing);
+                    lanCopyInto(merged, clean);
+                    org.json.JSONArray mergedIds = new org.json.JSONArray();
+                    for (String pid : ids) mergedIds.put(pid);
+                    try {
+                        merged.put("playlistIds", mergedIds);
+                        if (merged.has("playlists_internas")) merged.put("playlists_internas", mergedIds);
+                    } catch (Throwable ignored) { }
+                    byKey.put(key, merged);
+                }
+            }
+        }
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (org.json.JSONObject f : byKey.values()) out.put(f);
+        return out;
+    }
+
+    private static org.json.JSONArray lanMergeHistory(org.json.JSONArray a, org.json.JSONArray b) {
+        java.util.HashMap<String, org.json.JSONObject> byId = new java.util.HashMap<>();
+        org.json.JSONArray[] lists = { a, b };
+        for (org.json.JSONArray list : lists) {
+            if (list == null) continue;
+            for (int i = 0; i < list.length(); i++) {
+                org.json.JSONObject entry = list.optJSONObject(i);
+                if (entry == null) continue;
+                String id = entry.optString("id", "").trim();
+                String key = !id.isEmpty() ? id : lanTrackKey(entry);
+                if (key.isEmpty()) continue;
+                org.json.JSONObject clean = (org.json.JSONObject) stripSensitiveDeepLan(entry, 0);
+                long ts = lanOptTimestamp(clean, "playedAt", "timestamp");
+                org.json.JSONObject prev = byId.get(key);
+                long prevTs = lanOptTimestamp(prev, "playedAt", "timestamp");
+                if (prev == null || ts >= prevTs) byId.put(key, clean);
+            }
+        }
+        java.util.ArrayList<org.json.JSONObject> sorted = new java.util.ArrayList<>(byId.values());
+        sorted.sort((x, y) -> Long.compare(
+                lanOptTimestamp(y, "playedAt", "timestamp"),
+                lanOptTimestamp(x, "playedAt", "timestamp")));
+        org.json.JSONArray out = new org.json.JSONArray();
+        int lim = Math.min(200, sorted.size());
+        for (int i = 0; i < lim; i++) out.put(sorted.get(i));
+        return out;
+    }
+
+    private static org.json.JSONArray lanMergeBlocked(org.json.JSONArray a, org.json.JSONArray b) {
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        org.json.JSONArray out = new org.json.JSONArray();
+        org.json.JSONArray[] lists = { a, b };
+        for (org.json.JSONArray list : lists) {
+            if (list == null) continue;
+            for (int i = 0; i < list.length(); i++) {
+                Object item = list.opt(i);
+                if (item instanceof String) {
+                    String s = ((String) item).trim();
+                    if (!s.isEmpty() && seen.add("s:" + s)) out.put(s);
+                } else if (item instanceof org.json.JSONObject) {
+                    org.json.JSONObject obj = (org.json.JSONObject) item;
+                    String k = lanTrackKey(obj);
+                    if (k.isEmpty()) k = "chave:" + obj.optString("chave", "").trim();
+                    if (!k.isEmpty() && !k.equals("chave:") && seen.add(k)) {
+                        out.put(stripSensitiveDeepLan(obj, 0));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static org.json.JSONObject lanMergePlainObject(org.json.JSONObject a, org.json.JSONObject b) {
+        org.json.JSONObject cleanA = a != null ? (org.json.JSONObject) stripSensitiveDeepLan(a, 0) : new org.json.JSONObject();
+        org.json.JSONObject cleanB = b != null ? (org.json.JSONObject) stripSensitiveDeepLan(b, 0) : new org.json.JSONObject();
+        org.json.JSONObject merged = lanCloneObj(cleanA);
+        java.util.Iterator<String> it = cleanB.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            Object v = cleanB.opt(k);
+            if (v == null || v == org.json.JSONObject.NULL) continue;
+            try {
+                if (!merged.has(k)) {
+                    merged.put(k, v);
+                } else if (v instanceof org.json.JSONObject && merged.optJSONObject(k) != null) {
+                    org.json.JSONObject cur = merged.optJSONObject(k);
+                    org.json.JSONObject inc = (org.json.JSONObject) v;
+                    long tsA = lanOptTimestamp(cur, "updatedAt", "chosenAt");
+                    long tsB = lanOptTimestamp(inc, "updatedAt", "chosenAt");
+                    if (tsB >= tsA) {
+                        org.json.JSONObject comb = lanCloneObj(cur);
+                        lanCopyInto(comb, inc);
+                        merged.put(k, comb);
+                    }
+                } else {
+                    merged.put(k, v);
+                }
+            } catch (Throwable ignored) { }
+        }
+        return merged;
+    }
+
+    static org.json.JSONObject normalizarSnapshotLan(org.json.JSONObject raw) {
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            org.json.JSONArray playlists = raw != null && raw.optJSONArray("playlists") != null
+                    ? (org.json.JSONArray) stripSensitiveDeepLan(raw.optJSONArray("playlists"), 0) : new org.json.JSONArray();
+            org.json.JSONArray favorites = raw != null && raw.optJSONArray("favorites") != null
+                    ? (org.json.JSONArray) stripSensitiveDeepLan(raw.optJSONArray("favorites"), 0) : new org.json.JSONArray();
+            org.json.JSONArray folders = raw != null && raw.optJSONArray("folders") != null
+                    ? (org.json.JSONArray) stripSensitiveDeepLan(raw.optJSONArray("folders"), 0) : new org.json.JSONArray();
+            org.json.JSONArray history = raw != null && raw.optJSONArray("history") != null
+                    ? (org.json.JSONArray) stripSensitiveDeepLan(raw.optJSONArray("history"), 0) : new org.json.JSONArray();
+            org.json.JSONArray blocked = raw != null && raw.optJSONArray("blocked") != null
+                    ? (org.json.JSONArray) stripSensitiveDeepLan(raw.optJSONArray("blocked"), 0) : new org.json.JSONArray();
+            org.json.JSONObject appearance = raw != null && raw.optJSONObject("appearance") != null
+                    ? (org.json.JSONObject) stripSensitiveDeepLan(raw.optJSONObject("appearance"), 0) : new org.json.JSONObject();
+            org.json.JSONObject recordingChoices = raw != null && raw.optJSONObject("recordingChoices") != null
+                    ? (org.json.JSONObject) stripSensitiveDeepLan(raw.optJSONObject("recordingChoices"), 0) : new org.json.JSONObject();
+            out.put("playlists", playlists);
+            out.put("favorites", favorites);
+            out.put("folders", folders);
+            out.put("history", history);
+            out.put("blocked", blocked);
+            out.put("appearance", appearance);
+            out.put("recordingChoices", recordingChoices);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    static org.json.JSONObject mesclarBibliotecasLan(org.json.JSONObject local, org.json.JSONObject remoto) {
+        org.json.JSONObject a = normalizarSnapshotLan(local);
+        org.json.JSONObject b = normalizarSnapshotLan(remoto);
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            out.put("playlists", lanMergePlaylists(a.optJSONArray("playlists"), b.optJSONArray("playlists")));
+            out.put("favorites", lanMergeTrackLists(a.optJSONArray("favorites"), b.optJSONArray("favorites")));
+            out.put("folders", lanMergeFolders(a.optJSONArray("folders"), b.optJSONArray("folders")));
+            out.put("history", lanMergeHistory(a.optJSONArray("history"), b.optJSONArray("history")));
+            out.put("blocked", lanMergeBlocked(a.optJSONArray("blocked"), b.optJSONArray("blocked")));
+            out.put("appearance", lanMergePlainObject(a.optJSONObject("appearance"), b.optJSONObject("appearance")));
+            out.put("recordingChoices", lanMergePlainObject(a.optJSONObject("recordingChoices"), b.optJSONObject("recordingChoices")));
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private static final class LanSyncSession {
+        ServerSocket server;
+        volatile boolean active = true;
+        String ip;
+        int port;
+        String url;
+        String syncUrl;
+        String pin;
+        String token;
+        String qrSvg;
+        long expiresAt;
+        volatile int syncCount = 0;
+        volatile long lastSyncAt = 0L;
+        volatile int failedAttempts = 0;
+        volatile org.json.JSONObject snapshot;
+        final Object lock = new Object();
+    }
+
+    private static final Object lanSyncLock = new Object();
+    private static volatile LanSyncSession lanSyncSession = null;
+
+    static void pararLanSyncHostInterno() {
+        LanSyncSession ses;
+        synchronized (lanSyncLock) {
+            ses = lanSyncSession;
+            lanSyncSession = null;
+        }
+        if (ses != null) {
+            ses.active = false;
+            try { if (ses.server != null) ses.server.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static boolean lanSafeEqual(String a, String b) {
+        if (a == null || b == null) return false;
+        return java.security.MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String lanEscapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private static String lanRenderHtmlPareamento(LanSyncSession ses, long remainingSec) {
+        String safeUrl = lanEscapeHtml(ses.url);
+        String safeSyncUrl = lanEscapeHtml(ses.syncUrl);
+        String safePin = lanEscapeHtml(ses.pin);
+        long mins = Math.max(1L, (remainingSec + 59L) / 60L);
+        String jsSyncUrl = org.json.JSONObject.quote(ses.syncUrl == null ? "" : ses.syncUrl).replace("<", "\\u003c");
+        return "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"/>"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>"
+                + "<title>Roquetify — Pareamento Wi-Fi</title>"
+                + "<style>:root{color-scheme:dark}*{box-sizing:border-box}"
+                + "body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at top,#182235 0%,#0b0c16 60%);color:#f3f5fa}"
+                + ".card{width:min(460px,100%);background:#141628;border:1px solid #2b3050;border-radius:18px;padding:24px}"
+                + "h1{margin:0 0 8px;font-size:1.3rem}p{margin:0 0 14px;color:#b5bdd6;font-size:.94rem;line-height:1.5}"
+                + ".pin{font-size:2rem;font-weight:800;letter-spacing:.22em;text-align:center;padding:14px;margin:12px 0;border-radius:12px;background:#0d1020;border:1px solid #30375e;color:#38bdf8}"
+                + ".addr{word-break:break-all;font-family:ui-monospace,Consolas,monospace;font-size:.85rem;padding:10px 12px;border-radius:10px;background:#0d1020;border:1px solid #282d4a;color:#dbeafe;margin-bottom:14px}"
+                + "button{width:100%;border:0;border-radius:999px;padding:13px 18px;font-weight:700;font-size:.96rem;cursor:pointer;background:linear-gradient(135deg,#8b5cf6,#22d3ee);color:#090b16}"
+                + ".status{margin-top:10px;text-align:center;font-size:.86rem;color:#67e8f9;min-height:1.2em}"
+                + "</style></head><body><main class=\"card\">"
+                + "<h1>Roquetify — Pareamento Wi-Fi</h1>"
+                + "<p>Sessao ativa por ~" + mins + " min na rede local. Copie o codigo abaixo e cole no app Roquetify para mesclar PC e Celular.</p>"
+                + "<div class=\"pin\">" + safePin + "</div>"
+                + "<div class=\"addr\"><strong>Endereco:</strong> " + safeUrl + "<br/><strong>Link:</strong> " + safeSyncUrl + "</div>"
+                + "<button id=\"copy-btn\" type=\"button\">Copiar codigo para colar no Roquetify</button>"
+                + "<div id=\"status\" class=\"status\"></div></main>"
+                + "<script>(function(){var t=" + jsSyncUrl + ";var b=document.getElementById('copy-btn');var s=document.getElementById('status');"
+                + "b.addEventListener('click',function(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){s.textContent='Codigo copiado! Cole dentro do app Roquetify.';}).catch(fb);}else fb();});"
+                + "function fb(){var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');s.textContent='Codigo copiado! Cole dentro do app Roquetify.';}catch(e){s.textContent='Copie o link acima manualmente.';}document.body.removeChild(ta);}})();</script>"
+                + "</body></html>";
+    }
+
+    private static void lanSendHttp(OutputStream out, int code, String reason, String contentType, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                + "Content-Type: " + contentType + "\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.UTF_8));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static Map<String, String> lanParseQuery(String rawQuery) {
+        Map<String, String> out = new HashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) return out;
+        String[] parts = rawQuery.split("&");
+        for (String p : parts) {
+            if (p.isEmpty()) continue;
+            int eq = p.indexOf('=');
+            String k = eq >= 0 ? p.substring(0, eq) : p;
+            String v = eq >= 0 ? p.substring(eq + 1) : "";
+            try {
+                k = java.net.URLDecoder.decode(k, "UTF-8");
+                v = java.net.URLDecoder.decode(v, "UTF-8");
+            } catch (Throwable ignored) { }
+            out.put(k, v);
+        }
+        return out;
+    }
+
+    private static String lerCorpoLimite(InputStream entrada, String comprimento, int maxBytes) {
+        if (entrada == null) return "";
+        long faltam = -1;
+        try {
+            if (comprimento != null) faltam = Long.parseLong(comprimento.trim());
+        } catch (Throwable ignored) { }
+        if (faltam == 0) return "";
+        if (faltam > maxBytes) return null;
+        long limite = faltam > 0 ? faltam : maxBytes;
+        try {
+            ByteArrayOutputStream b = new ByteArrayOutputStream(8192);
+            byte[] buf = new byte[8192];
+            long lidos = 0;
+            while (lidos < limite) {
+                int pedir = (int) Math.min(buf.length, limite - lidos);
+                int n = entrada.read(buf, 0, pedir);
+                if (n <= 0) break;
+                b.write(buf, 0, n);
+                lidos += n;
+            }
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void tratarRequisicaoLanSyncHost(LanSyncSession ses, Socket cli) {
+        try {
+            cli.setSoTimeout(10000);
+            InputStream in = new BufferedInputStream(cli.getInputStream());
+            OutputStream out = cli.getOutputStream();
+            String reqLine = lerLinha(in);
+            if (reqLine == null || reqLine.isEmpty()) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) {
+                lanSendHttp(out, 400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Requisicao invalida.\"}");
+                return;
+            }
+            String method = parts[0].trim();
+            String rawTarget = parts[1].trim();
+            Map<String, String> headers = new HashMap<>();
+            String hLine;
+            while ((hLine = lerLinha(in)) != null && !hLine.isEmpty()) {
+                int colon = hLine.indexOf(':');
+                if (colon > 0) {
+                    headers.put(hLine.substring(0, colon).trim().toLowerCase(Locale.ROOT), hLine.substring(colon + 1).trim());
+                }
+            }
+            if (!ses.active || lanSyncSession != ses) {
+                lanSendHttp(out, 410, "Gone", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Sessao de sincronizacao encerrada.\"}");
+                return;
+            }
+            if (System.currentTimeMillis() >= ses.expiresAt) {
+                pararLanSyncHostInterno();
+                lanSendHttp(out, 410, "Gone", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Sessao de sincronizacao expirada.\"}");
+                return;
+            }
+            String path = rawTarget;
+            String rawQuery = "";
+            int qIdx = rawTarget.indexOf('?');
+            if (qIdx >= 0) {
+                path = rawTarget.substring(0, qIdx);
+                rawQuery = rawTarget.substring(qIdx + 1);
+            }
+            if (!"/sync".equals(path)) {
+                lanSendHttp(out, 404, "Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Endpoint de sincronizacao nao encontrado.\"}");
+                return;
+            }
+            Map<String, String> q = lanParseQuery(rawQuery);
+            String providedPin = q.containsKey("pin") ? q.get("pin").trim() : "";
+            String providedToken = q.containsKey("token") ? q.get("token").trim()
+                    : (q.containsKey("t") ? q.get("t").trim()
+                    : (headers.containsKey("x-roquetify-sync-token") ? headers.get("x-roquetify-sync-token").trim() : ""));
+            boolean pinOk = lanSafeEqual(providedPin, ses.pin);
+            boolean tokenOk = providedToken.isEmpty() || lanSafeEqual(providedToken, ses.token);
+            if (!pinOk || !tokenOk) {
+                int fails;
+                synchronized (ses.lock) {
+                    ses.failedAttempts++;
+                    fails = ses.failedAttempts;
+                }
+                if (fails >= LAN_SYNC_MAX_FAILED_PIN) {
+                    pararLanSyncHostInterno();
+                    lanSendHttp(out, 429, "Too Many Requests", "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"Muitas tentativas invalidas. Sincronizacao encerrada por seguranca.\"}");
+                    return;
+                }
+                lanSendHttp(out, 401, "Unauthorized", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"PIN ou token de sincronizacao invalido.\"}");
+                return;
+            }
+            if ("GET".equalsIgnoreCase(method)) {
+                String accept = headers.containsKey("accept") ? headers.get("accept").toLowerCase(Locale.ROOT) : "";
+                if (accept.contains("text/html") && !accept.contains("application/json")) {
+                    long remSec = Math.max(0L, (ses.expiresAt - System.currentTimeMillis() + 999L) / 1000L);
+                    lanSendHttp(out, 200, "OK", "text/html; charset=utf-8", lanRenderHtmlPareamento(ses, remSec));
+                    return;
+                }
+                org.json.JSONObject resp = new org.json.JSONObject();
+                try {
+                    resp.put("ok", true);
+                    resp.put("snapshot", ses.snapshot);
+                    resp.put("updatedAt", ses.lastSyncAt > 0L ? ses.lastSyncAt : System.currentTimeMillis());
+                } catch (Throwable ignored) { }
+                lanSendHttp(out, 200, "OK", "application/json; charset=utf-8", resp.toString());
+                return;
+            }
+            if ("POST".equalsIgnoreCase(method)) {
+                String body = lerCorpoLimite(in, headers.get("content-length"), LAN_SYNC_MAX_BODY_BYTES);
+                if (body == null) {
+                    lanSendHttp(out, 413, "Payload Too Large", "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"Payload de sincronizacao grande demais.\"}");
+                    return;
+                }
+                org.json.JSONObject parsed;
+                try {
+                    parsed = new org.json.JSONObject(body);
+                } catch (Throwable badJson) {
+                    lanSendHttp(out, 400, "Bad Request", "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"Envie um JSON valido para sincronizacao.\"}");
+                    return;
+                }
+                org.json.JSONObject remoteSnap = parsed.optJSONObject("snapshot") != null ? parsed.optJSONObject("snapshot") : parsed;
+                org.json.JSONObject merged;
+                int count;
+                synchronized (ses.lock) {
+                    merged = mesclarBibliotecasLan(ses.snapshot, remoteSnap);
+                    ses.snapshot = merged;
+                    ses.syncCount++;
+                    ses.lastSyncAt = System.currentTimeMillis();
+                    count = ses.syncCount;
+                }
+                org.json.JSONObject resp = new org.json.JSONObject();
+                try {
+                    resp.put("ok", true);
+                    resp.put("merged", merged);
+                    resp.put("syncCount", count);
+                } catch (Throwable ignored) { }
+                lanSendHttp(out, 200, "OK", "application/json; charset=utf-8", resp.toString());
+                return;
+            }
+            lanSendHttp(out, 405, "Method Not Allowed", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"Metodo nao permitido.\"}");
+        } catch (Throwable ignored) {
+        } finally {
+            try { cli.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    static org.json.JSONObject lanSyncStatusObj() {
+        LanSyncSession ses = lanSyncSession;
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            if (ses == null || !ses.active) {
+                out.put("ok", true);
+                out.put("active", false);
+                return out;
+            }
+            long remMs = ses.expiresAt - System.currentTimeMillis();
+            if (remMs <= 0L) {
+                pararLanSyncHostInterno();
+                out.put("ok", true);
+                out.put("active", false);
+                return out;
+            }
+            out.put("ok", true);
+            out.put("active", true);
+            out.put("url", ses.url);
+            out.put("syncUrl", ses.syncUrl);
+            out.put("ip", ses.ip);
+            out.put("port", ses.port);
+            out.put("pin", ses.pin);
+            out.put("expiresAt", ses.expiresAt);
+            out.put("remainingSeconds", (remMs + 999L) / 1000L);
+            out.put("syncCount", ses.syncCount);
+            out.put("lastSyncAt", ses.lastSyncAt > 0L ? ses.lastSyncAt : org.json.JSONObject.NULL);
+            out.put("qrSvg", ses.qrSvg);
+            out.put("merged", ses.snapshot);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    void tratarLanSyncStatus(OutputStream saida) throws IOException {
+        jsonNoStore(saida, lanSyncStatusObj().toString());
+    }
+
+    void tratarLanSyncStop(OutputStream saida) throws IOException {
+        pararLanSyncHostInterno();
+        jsonNoStore(saida, "{\"ok\":true,\"active\":false}");
+    }
+
+    static org.json.JSONObject iniciarLanSyncHostObj(String corpo) throws IOException {
+        pararLanSyncHostInterno();
+        org.json.JSONObject rawSnap = new org.json.JSONObject();
+        if (corpo != null && corpo.trim().startsWith("{")) {
+            try {
+                org.json.JSONObject parsed = new org.json.JSONObject(corpo);
+                rawSnap = parsed.optJSONObject("snapshot") != null ? parsed.optJSONObject("snapshot") : parsed;
+            } catch (Throwable ignored) { }
+        }
+        LanSyncSession ses = new LanSyncSession();
+        ses.pin = String.valueOf(100000 + YT_RAND.nextInt(900000));
+        byte[] tokBytes = new byte[12];
+        YT_RAND.nextBytes(tokBytes);
+        StringBuilder tokHex = new StringBuilder(24);
+        for (byte b : tokBytes) tokHex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        ses.token = tokHex.toString();
+        ses.ip = detectarIpLanPrivadoAndroid();
+        ses.snapshot = normalizarSnapshotLan(rawSnap);
+        ses.expiresAt = System.currentTimeMillis() + LAN_SYNC_MAX_TTL_MS;
+
+        ServerSocket srv = new ServerSocket(0, 32, InetAddress.getByName("0.0.0.0"));
+        ses.server = srv;
+        ses.port = srv.getLocalPort();
+        ses.url = "http://" + ses.ip + ":" + ses.port;
+        ses.syncUrl = ses.url + "/sync?pin=" + ses.pin + "&t=" + ses.token;
+        ses.qrSvg = gerarQrSvgLan(ses.syncUrl);
+
+        synchronized (lanSyncLock) {
+            lanSyncSession = ses;
+        }
+        Thread acceptThread = new Thread(() -> {
+            while (ses.active && lanSyncSession == ses) {
+                try {
+                    Socket cli = srv.accept();
+                    Thread worker = new Thread(() -> tratarRequisicaoLanSyncHost(ses, cli), "roquetify-lan-req");
+                    worker.setDaemon(true);
+                    worker.start();
+                } catch (IOException ignored) {
+                    if (!ses.active) break;
+                }
+            }
+        }, "roquetify-lan-host");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+
+        Thread ttlThread = new Thread(() -> {
+            try { Thread.sleep(LAN_SYNC_MAX_TTL_MS); } catch (InterruptedException ignored) { }
+            if (lanSyncSession == ses) pararLanSyncHostInterno();
+        }, "roquetify-lan-ttl");
+        ttlThread.setDaemon(true);
+        ttlThread.start();
+
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            out.put("ok", true);
+            out.put("active", true);
+            out.put("url", ses.url);
+            out.put("syncUrl", ses.syncUrl);
+            out.put("ip", ses.ip);
+            out.put("port", ses.port);
+            out.put("pin", ses.pin);
+            out.put("token", ses.token);
+            out.put("expiresAt", ses.expiresAt);
+            out.put("remainingSeconds", LAN_SYNC_MAX_TTL_MS / 1000L);
+            out.put("qrSvg", ses.qrSvg);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    void tratarLanSyncStart(String corpo, OutputStream saida) throws IOException {
+        try {
+            jsonNoStore(saida, iniciarLanSyncHostObj(corpo).toString());
+        } catch (Throwable t) {
+            jsonErroNoStore(saida, 500, "Nao foi possivel iniciar a sessao Wi-Fi neste aparelho.");
+        }
+    }
+
+    static final class LanPullResultado {
+        final int httpStatus;
+        final String jsonBody;
+        LanPullResultado(int httpStatus, String jsonBody) {
+            this.httpStatus = httpStatus;
+            this.jsonBody = jsonBody;
+        }
+    }
+
+    static LanPullResultado executarLanSyncPullObj(String corpo) {
+        if (corpo == null || !corpo.trim().startsWith("{")) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Informe o endereco do outro dispositivo na rede Wi-Fi.\"}");
+        }
+        org.json.JSONObject input;
+        try {
+            input = new org.json.JSONObject(corpo);
+        } catch (Throwable t) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Envie um JSON valido para sincronizacao.\"}");
+        }
+        String rawAlvo = input.optString("url", "").trim();
+        if (rawAlvo.isEmpty()) rawAlvo = input.optString("pcUrl", "").trim();
+        if (rawAlvo.isEmpty()) rawAlvo = input.optString("host", "").trim();
+        if (rawAlvo.isEmpty()) rawAlvo = input.optString("address", "").trim();
+        if (rawAlvo.isEmpty() || rawAlvo.contains("\r") || rawAlvo.contains("\n")) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Informe o endereco LAN do outro dispositivo (ex.: 192.168.1.10:54321).\"}");
+        }
+        String pinInput = input.optString("pin", "").trim();
+        if (pinInput.isEmpty()) pinInput = input.optString("code", "").trim();
+        String tokenInput = input.optString("token", "").trim();
+        if (pinInput.contains("\r") || pinInput.contains("\n") || tokenInput.contains("\r") || tokenInput.contains("\n")) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Codigo de sincronizacao invalido.\"}");
+        }
+
+        String urlNorm = rawAlvo.matches("^[A-Za-z][A-Za-z0-9+.-]*://.*$") ? rawAlvo : ("http://" + rawAlvo);
+        java.net.URI uri;
+        try {
+            uri = new java.net.URI(urlNorm);
+        } catch (Throwable t) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Endereco LAN invalido.\"}");
+        }
+        if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
+            return new LanPullResultado(403, "{\"ok\":false,\"error\":\"Use apenas HTTP na rede privada local (sem credenciais na URL).\"}");
+        }
+        String host = uri.getHost();
+        if (!ehIpLanOuLoopbackPermitido(host)) {
+            return new LanPullResultado(403,
+                    "{\"ok\":false,\"error\":\"Endereco fora da rede privada local (permitido apenas 192.168.*, 10.*, 172.16-31.* ou 127.0.0.1).\"}");
+        }
+        int port = uri.getPort();
+        if (port < 1 || port > 65535) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Informe uma porta valida (1-65535) no endereco LAN.\"}");
+        }
+
+        Map<String, String> urlQuery = lanParseQuery(uri.getRawQuery());
+        String effectivePin = !pinInput.isEmpty() ? pinInput : (urlQuery.containsKey("pin") ? urlQuery.get("pin").trim() : "");
+        if (!effectivePin.matches("^\\d{6}$")) {
+            return new LanPullResultado(400, "{\"ok\":false,\"error\":\"Informe o PIN numerico de 6 digitos exibido no outro dispositivo.\"}");
+        }
+        String effectiveToken = !tokenInput.isEmpty() ? tokenInput
+                : (urlQuery.containsKey("t") ? urlQuery.get("t").trim()
+                : (urlQuery.containsKey("token") ? urlQuery.get("token").trim() : ""));
+
+        org.json.JSONObject localSnapshot = normalizarSnapshotLan(input.optJSONObject("snapshot"));
+        org.json.JSONObject payload = new org.json.JSONObject();
+        try { payload.put("snapshot", localSnapshot); } catch (Throwable ignored) { }
+
+        String hostFmt = (host.contains(":") && !host.startsWith("[")) ? ("[" + host + "]") : host;
+        StringBuilder destino = new StringBuilder();
+        destino.append("http://").append(hostFmt).append(':').append(port).append("/sync?pin=").append(effectivePin);
+        if (!effectiveToken.isEmpty()) {
+            try {
+                destino.append("&t=").append(java.net.URLEncoder.encode(effectiveToken, "UTF-8"));
+            } catch (Throwable ignored) { }
+        }
+
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(destino.toString()).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(10000);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "RoquetifyAndroid/5.1.0");
+            if (!effectiveToken.isEmpty()) {
+                c.setRequestProperty("X-Roquetify-Sync-Token", effectiveToken);
+            }
+            byte[] reqBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(reqBytes.length);
+            try (OutputStream reqOut = c.getOutputStream()) {
+                reqOut.write(reqBytes);
+                reqOut.flush();
+            }
+
+            int cod = c.getResponseCode();
+            InputStream respIn = (cod >= 200 && cod < 400) ? c.getInputStream() : c.getErrorStream();
+            ByteArrayOutputStream bufOut = new ByteArrayOutputStream(16384);
+            if (respIn != null) {
+                byte[] buf = new byte[16384];
+                int totalBytes = 0;
+                final int maxBytes = 16 * 1024 * 1024;
+                try (InputStream in = respIn) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        totalBytes += n;
+                        if (totalBytes > maxBytes) {
+                            return new LanPullResultado(413, "{\"ok\":false,\"error\":\"Snapshot LAN excedeu o limite de 16 MB.\"}");
+                        }
+                        bufOut.write(buf, 0, n);
+                    }
+                }
+            }
+            String respText = new String(bufOut.toByteArray(), StandardCharsets.UTF_8).trim();
+            org.json.JSONObject respJson = null;
+            if (respText.startsWith("{")) {
+                try { respJson = new org.json.JSONObject(respText); } catch (Throwable ignored) { }
+            }
+            if (cod != 200 || respJson == null || !respJson.optBoolean("ok", false)) {
+                int outStatus = (cod == 400 || cod == 401 || cod == 410 || cod == 413 || cod == 429) ? cod : 502;
+                String errMsg = respJson != null && !respJson.optString("error", "").trim().isEmpty()
+                        ? respJson.optString("error").trim()
+                        : ("Falha na sincronizacao (HTTP " + cod + ").");
+                org.json.JSONObject errObj = new org.json.JSONObject();
+                try { errObj.put("ok", false); errObj.put("error", errMsg); } catch (Throwable ignored) { }
+                return new LanPullResultado(outStatus, errObj.toString());
+            }
+            org.json.JSONObject remoteObj = respJson.optJSONObject("merged") != null
+                    ? respJson.optJSONObject("merged")
+                    : respJson.optJSONObject("snapshot");
+            org.json.JSONObject merged = mesclarBibliotecasLan(localSnapshot, remoteObj);
+            org.json.JSONObject okObj = new org.json.JSONObject();
+            try { okObj.put("ok", true); okObj.put("merged", merged); } catch (Throwable ignored) { }
+            return new LanPullResultado(200, okObj.toString());
+        } catch (Throwable t) {
+            return new LanPullResultado(502, "{\"ok\":false,\"error\":\"Nao foi possivel conectar ao outro dispositivo na rede Wi-Fi local.\"}");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    void tratarLanSyncPull(String corpo, OutputStream saida) throws IOException {
+        LanPullResultado res = executarLanSyncPullObj(corpo);
+        if (res.httpStatus == 200) {
+            jsonNoStore(saida, res.jsonBody);
+        } else {
+            String msg = "Falha na sincronizacao Wi-Fi.";
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(res.jsonBody);
+                if (!o.optString("error", "").isEmpty()) msg = o.optString("error");
+            } catch (Throwable ignored) { }
+            jsonErroNoStore(saida, res.httpStatus, msg);
+        }
+    }
+
+    static final class SpImportResultado {
+        final boolean sucesso;
+        final int httpStatus;
+        final String json;
+        final String erro;
+        final String codigoErro;
+        private SpImportResultado(boolean sucesso, int httpStatus, String json, String erro, String codigoErro) {
+            this.sucesso = sucesso;
+            this.httpStatus = httpStatus;
+            this.json = json;
+            this.erro = erro;
+            this.codigoErro = codigoErro;
+        }
+        static SpImportResultado ok(String json) {
+            return new SpImportResultado(true, 200, json, null, null);
+        }
+        static SpImportResultado falha(int status, String erro, String codigo) {
+            return new SpImportResultado(false, status, null, erro, codigo);
+        }
+    }
+
+    private static final class SpNextUrl {
+        final String url;
+        final int offset;
+        SpNextUrl(String url, int offset) {
+            this.url = url;
+            this.offset = offset;
+        }
+    }
+
+    static String spValidarNextUrl(String rawNext, String expectedPlaylistId) {
+        SpNextUrl res = spValidarNextUrlInterno(rawNext, expectedPlaylistId, "https://api.spotify.com");
+        return res == null ? null : res.url;
+    }
+
+    private static SpNextUrl spValidarNextUrlInterno(String rawNext, String expectedPlaylistId, String apiBase) {
+        if (rawNext == null || rawNext.isEmpty() || expectedPlaylistId == null) return null;
+        try {
+            java.net.URI u = new java.net.URI(rawNext);
+            java.net.URI base = new java.net.URI(apiBase);
+            if (u.getScheme() == null || !u.getScheme().equalsIgnoreCase(base.getScheme())) return null;
+            if (u.getHost() == null || !u.getHost().equalsIgnoreCase(base.getHost())) return null;
+            if (u.getPort() != base.getPort()) return null;
+            if (u.getUserInfo() != null || u.getFragment() != null) return null;
+            String expectedPath = "/v1/playlists/" + expectedPlaylistId + "/items";
+            if (!expectedPath.equals(u.getPath())) return null;
+            String rawQuery = u.getRawQuery();
+            if (rawQuery == null || rawQuery.isEmpty()) return null;
+            java.util.Set<String> permitidos = new java.util.HashSet<>(
+                    java.util.Arrays.asList("offset", "limit", "market", "additional_types", "fields"));
+            java.util.Set<String> vistos = new java.util.HashSet<>();
+            StringBuilder cleanQuery = new StringBuilder();
+            int offsetVal = -1;
+            for (String par : rawQuery.split("&")) {
+                if (par.isEmpty()) continue;
+                int eq = par.indexOf('=');
+                if (eq <= 0) return null;
+                String k = java.net.URLDecoder.decode(par.substring(0, eq), "UTF-8");
+                String v = java.net.URLDecoder.decode(par.substring(eq + 1), "UTF-8");
+                if (!permitidos.contains(k) || !vistos.add(k)) return null;
+                if ("offset".equals(k) || "limit".equals(k)) {
+                    if (!v.matches("^\\d{1,12}$")) return null;
+                    if ("offset".equals(k)) {
+                        long offL = Long.parseLong(v);
+                        if (offL > Integer.MAX_VALUE) return null;
+                        offsetVal = (int) offL;
+                    }
+                }
+                if (cleanQuery.length() > 0) cleanQuery.append('&');
+                cleanQuery.append(urlEnc(k)).append('=').append(urlEnc(v));
+            }
+            if (offsetVal < 0) return null;
+            String limpa = apiBase + expectedPath + "?" + cleanQuery;
+            return new SpNextUrl(limpa, offsetVal);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static String spMapearFaixaItem(String entry, int position, java.util.List<String> warningsOut) {
+        String trackObj;
+        int kItem = localizarValorNivelTopo(entry, "item");
+        if (kItem >= 0) {
+            trackObj = (entry.charAt(kItem) == '{') ? subObjetoJson(entry, "item") : "";
+        } else {
+            trackObj = subObjetoJson(entry, "track");
+        }
+
+        String remoteId = trackObj.isEmpty() ? "" : campoTextoNivelTopo(trackObj, "id").trim();
+        String name = trackObj.isEmpty() ? "" : campoTextoNivelTopo(trackObj, "name").trim();
+        String type = trackObj.isEmpty() ? "" : campoTextoNivelTopo(trackObj, "type").trim();
+
+        java.util.List<String> artistas = new java.util.ArrayList<>();
+        if (!trackObj.isEmpty()) {
+            String artConteudo = blocoArrayJson(trackObj, "artists");
+            for (String artObj : dividirObjetosJson(artConteudo)) {
+                String nm = campoTextoNivelTopo(artObj, "name").trim();
+                if (!nm.isEmpty()) artistas.add(nm);
+            }
+        }
+        String creator = artistas.isEmpty() ? "" : artistas.get(0);
+        long durMs = trackObj.isEmpty() ? 0L : parseNumeroNivelTopoLong(trackObj, "duration_ms");
+        long durSec = durMs > 0 ? (durMs / 1000L) : 0L;
+
+        String albumObj = trackObj.isEmpty() ? "" : subObjetoJson(trackObj, "album");
+        String image = albumObj.isEmpty() ? "" : spMaiorImagem(blocoArrayJson(albumObj, "images"));
+        String extIds = trackObj.isEmpty() ? "" : subObjetoJson(trackObj, "external_ids");
+        String isrc = extIds.isEmpty() ? "" : campoTextoNivelTopo(extIds, "isrc").trim();
+
+        boolean entryLocal = Boolean.TRUE.equals(campoBoolNivelTopo(entry, "is_local"));
+        boolean trackLocal = !trackObj.isEmpty() && Boolean.TRUE.equals(campoBoolNivelTopo(trackObj, "is_local"));
+        boolean notPlayable = !trackObj.isEmpty() && Boolean.FALSE.equals(campoBoolNivelTopo(trackObj, "is_playable"));
+        boolean unavailable = remoteId.isEmpty() || name.isEmpty()
+                || "episode".equals(type) || entryLocal || trackLocal || notPlayable;
+
+        if (unavailable && warningsOut != null) {
+            warningsOut.add("{\"code\":\"UNAVAILABLE_TRACK\","
+                    + "\"message\":\"Item indisponivel preservado na posicao original.\","
+                    + "\"position\":" + position + "}");
+        }
+
+        String idCampo = "spotify:" + (remoteId.isEmpty() ? ("unavailable:" + position) : remoteId);
+        String extUrl = remoteId.isEmpty() ? "" : ("https://open.spotify.com/track/" + urlEnc(remoteId));
+
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"id\":\"").append(escaparJson(idCampo)).append('"')
+          .append(",\"name\":\"").append(escaparJson(name.isEmpty() ? "Faixa indisponivel" : name)).append('"')
+          .append(",\"creator\":\"").append(escaparJson(creator)).append('"');
+        if (artistas.size() > 1) {
+            sb.append(",\"artistNames\":[");
+            for (int i = 0; i < artistas.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append('"').append(escaparJson(artistas.get(i))).append('"');
+            }
+            sb.append(']');
+        }
+        sb.append(",\"source\":\"spotify\"")
+          .append(",\"remoteId\":\"").append(escaparJson(remoteId)).append('"')
+          .append(",\"externalUrl\":\"").append(escaparJson(extUrl)).append('"');
+        if (!remoteId.isEmpty()) {
+            sb.append(",\"spotifyUri\":\"spotify:track:").append(escaparJson(remoteId)).append('"');
+        }
+        sb.append(",\"durationSeconds\":").append(durSec)
+          .append(",\"artworkUrl\":\"").append(escaparJson(image)).append('"')
+          .append(",\"unavailable\":").append(unavailable)
+          .append(",\"position\":").append(position);
+        if (!isrc.isEmpty()) {
+            sb.append(",\"isrc\":\"").append(escaparJson(isrc)).append('"');
+        }
+        if (unavailable) {
+            sb.append(",\"streamUrl\":\"\",\"playbackType\":\"metadata\"");
+        } else {
+            String chaveResolve = !isrc.isEmpty() ? isrc : (!remoteId.isEmpty() ? remoteId : String.valueOf(position));
+            sb.append(",\"streamUrl\":\"resolve:").append(escaparJson(chaveResolve)).append('"')
+              .append(",\"playbackType\":\"youtube-resolve\"")
+              .append(",\"fullOnly\":true");
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static SpImportResultado spMapearErroUpstream(int status) {
+        if (status == 401) {
+            return SpImportResultado.falha(401, "Autorizacao do Spotify recusada.", "UPSTREAM_401");
+        }
+        if (status == 403) {
+            return SpImportResultado.falha(403,
+                    "O Spotify permite importar apenas playlists das quais voce e proprietario ou colaborador, com autorizacao valida.",
+                    "UPSTREAM_403");
+        }
+        if (status == 404) {
+            return SpImportResultado.falha(404, "Playlist do Spotify nao encontrada.", "UPSTREAM_404");
+        }
+        if (status == 429) {
+            return SpImportResultado.falha(429, "Limite de requisicoes do Spotify atingido. Tente novamente depois.", "UPSTREAM_429");
+        }
+        return SpImportResultado.falha(502,
+                status == 0 ? "Falha ao consultar o Spotify." : ("Nao foi possivel importar a playlist do Spotify (HTTP " + status + ")."),
+                status == 0 ? "UPSTREAM_FAILURE" : ("UPSTREAM_" + status));
+    }
+
+    static SpImportResultado importarPlaylistSpotifyAutenticado(String idPl, String accessToken) {
+        if (idPl == null || !PAT_SP_PLAYLIST_ID.matcher(idPl).matches()) {
+            return SpImportResultado.falha(400, "Identificador de playlist do Spotify invalido.", "INVALID_PLAYLIST");
+        }
+        if (accessToken == null || accessToken.trim().isEmpty()
+                || accessToken.contains("\r") || accessToken.contains("\n")) {
+            return SpImportResultado.falha(401, "Autorize o Spotify para importar esta playlist.", "ACCESS_TOKEN_REQUIRED");
+        }
+        String tok = accessToken.trim();
+        String base = spApiBaseUrl;
+
+        SpHttpResp metaResp = spHttpGet(base + "/v1/playlists/" + idPl + "?fields=name,snapshot_id", tok);
+        if (metaResp.codigo != 200) return spMapearErroUpstream(metaResp.codigo);
+        if (!metaResp.corpo.trim().startsWith("{")) {
+            return SpImportResultado.falha(502, "Resposta invalida do Spotify.", "INVALID_RESPONSE");
+        }
+        String nomePl = campoTextoNivelTopo(metaResp.corpo, "name").trim();
+        if (nomePl.isEmpty()) nomePl = "Playlist Spotify";
+        String snapshotInicial = campoTextoNivelTopo(metaResp.corpo, "snapshot_id").trim();
+        if (snapshotInicial.isEmpty()) {
+            return SpImportResultado.falha(409,
+                    "O Spotify nao informou a versao da playlist. Nao foi possivel validar a leitura completa.",
+                    "INCOMPLETE_PLAYLIST");
+        }
+
+        java.util.List<String> faixasJson = new java.util.ArrayList<>();
+        java.util.List<String> avisosJson = new java.util.ArrayList<>();
+        java.util.Set<String> visitados = new java.util.HashSet<>();
+        String nextUrl = base + "/v1/playlists/" + idPl + "/items?limit=50&offset=0";
+        int expectedOffset = 0;
+        Integer totalEsperado = null;
+
+        for (int pag = 0; pag < 200 && nextUrl != null; pag++) {
+            if (!visitados.add(nextUrl)) {
+                return SpImportResultado.falha(502, "O Spotify repetiu uma pagina da playlist.", "PAGINATION_LOOP");
+            }
+            SpHttpResp pageResp = spHttpGet(nextUrl, tok);
+            if (pageResp.codigo != 200) return spMapearErroUpstream(pageResp.codigo);
+            String pageCorpo = pageResp.corpo.trim();
+            if (!pageCorpo.startsWith("{")) {
+                return SpImportResultado.falha(502, "Resposta invalida do Spotify.", "INVALID_RESPONSE");
+            }
+            if (localizarValorNivelTopo(pageCorpo, "offset") >= 0) {
+                int respOffset = parseNumeroNivelTopoInt(pageCorpo, "offset");
+                if (respOffset != expectedOffset) {
+                    return SpImportResultado.falha(409,
+                            "A posicao da pagina recebida nao corresponde a solicitada. Consulte novamente.",
+                            "INCOMPLETE_PLAYLIST");
+                }
+            }
+            if (localizarValorNivelTopo(pageCorpo, "total") >= 0) {
+                String totalStr = campoNumNivelTopo(pageCorpo, "total");
+                if (totalStr.isEmpty()) {
+                    return SpImportResultado.falha(409,
+                            "O Spotify informou uma quantidade invalida. Nao foi possivel validar a lista completa.",
+                            "INCOMPLETE_PLAYLIST");
+                }
+                int pageTotal;
+                try { pageTotal = Integer.parseInt(totalStr); }
+                catch (NumberFormatException nfe) {
+                    return SpImportResultado.falha(409,
+                            "O Spotify informou uma quantidade invalida. Nao foi possivel validar a lista completa.",
+                            "INCOMPLETE_PLAYLIST");
+                }
+                if (pageTotal < 0) {
+                    return SpImportResultado.falha(409,
+                            "O Spotify informou uma quantidade invalida. Nao foi possivel validar a lista completa.",
+                            "INCOMPLETE_PLAYLIST");
+                }
+                if (totalEsperado != null && totalEsperado.intValue() != pageTotal) {
+                    return SpImportResultado.falha(409,
+                            "A quantidade da playlist mudou durante a leitura. Consulte novamente.",
+                            "PLAYLIST_CHANGED");
+                }
+                totalEsperado = pageTotal;
+            }
+            int kItems = localizarValorNivelTopo(pageCorpo, "items");
+            if (kItems < 0 || pageCorpo.charAt(kItems) != '[') {
+                return SpImportResultado.falha(502, "Lista de faixas invalida do Spotify.", "INVALID_RESPONSE");
+            }
+            String itemsConteudo = blocoArrayJson(pageCorpo, "items");
+            java.util.List<String> entries = dividirObjetosJson(itemsConteudo);
+            for (String entry : entries) {
+                faixasJson.add(spMapearFaixaItem(entry, faixasJson.size(), avisosJson));
+            }
+
+            int kNext = localizarValorNivelTopo(pageCorpo, "next");
+            if (kNext < 0 || pageCorpo.regionMatches(kNext, "null", 0, 4)) {
+                nextUrl = null;
+            } else if (pageCorpo.charAt(kNext) == '"') {
+                String rawNext = campoTextoNivelTopo(pageCorpo, "next").trim();
+                if (rawNext.isEmpty()) {
+                    nextUrl = null;
+                } else {
+                    SpNextUrl prox = spValidarNextUrlInterno(rawNext, idPl, base);
+                    if (prox == null) {
+                        return SpImportResultado.falha(502, "Paginacao invalida do Spotify.", "UNSAFE_PAGINATION");
+                    }
+                    if (prox.offset != faixasJson.size()) {
+                        return SpImportResultado.falha(409,
+                                "A paginacao pulou ou repetiu posicoes da playlist. Consulte novamente.",
+                                "INCOMPLETE_PLAYLIST");
+                    }
+                    expectedOffset = prox.offset;
+                    nextUrl = prox.url;
+                }
+            } else {
+                return SpImportResultado.falha(502, "Paginacao invalida do Spotify.", "UNSAFE_PAGINATION");
+            }
+        }
+
+        SpHttpResp verResp = spHttpGet(base + "/v1/playlists/" + idPl + "?fields=snapshot_id", tok);
+        if (verResp.codigo != 200) return spMapearErroUpstream(verResp.codigo);
+        String snapshotFinal = campoTextoNivelTopo(verResp.corpo, "snapshot_id").trim();
+        if (!snapshotInicial.equals(snapshotFinal)) {
+            return SpImportResultado.falha(409,
+                    "A playlist mudou durante a leitura. Consulte novamente; nenhuma lista foi substituida.",
+                    "PLAYLIST_CHANGED");
+        }
+        if (totalEsperado == null || totalEsperado.intValue() < 0 || totalEsperado.intValue() != faixasJson.size()) {
+            return SpImportResultado.falha(409,
+                    "A quantidade de faixas recebida nao corresponde a playlist. Consulte novamente antes de importar ou sincronizar.",
+                    "INCOMPLETE_PLAYLIST");
+        }
+
+        StringBuilder out = new StringBuilder(1024);
+        out.append("{\"provider\":\"spotify\",\"id\":\"").append(escaparJson(idPl)).append('"')
+           .append(",\"name\":\"").append(escaparJson(nomePl)).append('"')
+           .append(",\"tracks\":[").append(String.join(",", faixasJson)).append(']')
+           .append(",\"warnings\":[").append(String.join(",", avisosJson)).append(']')
+           .append(",\"importCompleteness\":{\"status\":\"complete\"")
+           .append(",\"receivedCount\":").append(faixasJson.size())
+           .append(",\"sourceCount\":").append(totalEsperado.intValue())
+           .append(",\"evidence\":\"spotify-snapshot\"}}");
+        return SpImportResultado.ok(out.toString());
     }
 
     private static String ytHttpGetJson(String urlStr, String bearerToken) {
@@ -1728,13 +5252,14 @@ final class ServidorLocal {
 
         if (canal.isEmpty()) {
             YtSessao ses = ytSessaoAtiva(cab.get("cookie"));
-            if (ses == null) {
+            String tokenYt = ytObterTokenValido(cab.get("cookie"));
+            if (ses == null || tokenYt == null || tokenYt.isEmpty()) {
                 jsonErro(saida, 401, "Conecte sua conta do YouTube ou informe um canal publico (@canal) para listar playlists.");
                 return;
             }
             String corpoApi = ytHttpGetJson(
-                    "https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails,status&mine=true&maxResults=" + YT_MAX_PLAYLISTS,
-                    ses.accessToken);
+                    ytApiBaseUrl + "/youtube/v3/playlists?part=snippet,contentDetails,status&mine=true&maxResults=" + YT_MAX_PLAYLISTS,
+                    tokenYt);
             if (corpoApi == null) {
                 jsonErro(saida, 502, "Nao foi possivel consultar suas playlists do YouTube agora.");
                 return;
@@ -2414,28 +5939,16 @@ final class ServidorLocal {
             // â€” *e vem em `yt3.googleusercontent.com`, nao em `ytimg`.*
             // =============================================================
             String capa = "";
+            java.util.regex.Matcher blocoThumbs = java.util.regex.Pattern
+                    .compile("\"thumbnails\"\\s*:\\s*\\[([\\s\\S]{0,1200}?)\\]").matcher(janela);
+            String fonteCapa = blocoThumbs.find() ? blocoThumbs.group(1) : janela;
             java.util.regex.Matcher mc = java.util.regex.Pattern
-                    .compile("\"url\"\\s*:\\s*\"(https://[^\"]+)\"").matcher(janela);
-            if (mc.find()) capa = mc.group(1).replace("\\/", "/");
+                    .compile("\"url\"\\s*:\\s*\"(https://[^\"]+)\"").matcher(fonteCapa);
+            while (mc.find()) {
+                capa = mc.group(1).replace("\\/", "/");
+            }
 
             if (itens.length() > 0) itens.append(',');
-            // =============================================================
-            // OS CAMPOS QUE O APP PRECISA -- e que faltavam
-            // =============================================================
-            // ***MEDIDO no `app.js` L7955:*** *o `<audio>` so' toca se o
-            // `streamUrl` comecar por `ytmusic:` -- *e o meu JSON nao tinha
-            // `streamUrl` nenhum.* *Resultado: a lista aparecia e **nada
-            // tocava**.*
-            //
-            // *E o `playbackType` tem de ser **`audio`**, nao `youtube`:*
-            // *com `youtube` o front cria um **iframe**, que e' o miniplayer
-            // bloqueado que se quer eliminar* (L1425 do `server.mjs`).
-            //
-            // *Copia exacta do que o `searchYouTubeMusicCatalog` devolve
-            // (L1431-1464), campo por campo:*
-            //     id Â· videoId Â· type Â· name Â· creator Â· durationSeconds Â·
-            //     streamUrl Â· playbackType Â· source Â· sourceLabel Â· externalUrl
-            // =============================================================
             itens.append("{\"id\":\"ytmusic:").append(vid).append("\",")
                     .append("\"videoId\":\"").append(vid).append("\",")
                     .append("\"type\":\"tracks\",")
@@ -2452,6 +5965,158 @@ final class ServidorLocal {
             itens.append("\"externalUrl\":\"https://music.youtube.com/watch?v=").append(vid).append("\"}");
             achados++;
             m.region(pos, json.length());
+        }
+        return "[" + itens + "]";
+    }
+
+    private static String juntarArraysJson(String a, String b) {
+        String ca = a == null ? "" : a.trim();
+        String cb = b == null ? "" : b.trim();
+        String corpoA = (ca.startsWith("[") && ca.endsWith("]")) ? ca.substring(1, ca.length() - 1).trim() : "";
+        String corpoB = (cb.startsWith("[") && cb.endsWith("]")) ? cb.substring(1, cb.length() - 1).trim() : "";
+        if (corpoA.isEmpty()) return "[" + corpoB + "]";
+        if (corpoB.isEmpty()) return "[" + corpoA + "]";
+        return "[" + corpoA + "," + corpoB + "]";
+    }
+
+    // -------------------------------------------------------------------------
+    // A BUSCA EXPANDIDA NO ANDROID -- YouTube WEB (videoRenderer, duracao, capa)
+    // -------------------------------------------------------------------------
+    private String buscarYoutubeVideos(String texto) throws IOException {
+        String limpo = texto == null ? "" : texto.replaceAll("\\s+", " ").trim();
+        if (limpo.length() < 2) return "[]";
+        if (limpo.length() > 180) limpo = limpo.substring(0, 180);
+        String corpo = "{\"context\":{\"client\":{\"clientName\":\"WEB\","
+                + "\"clientVersion\":\"2.20240101.00.00\",\"hl\":\"pt\",\"gl\":\"BR\"}},"
+                + "\"query\":\"" + limpo.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+
+        URL url = new URL("https://www.youtube.com/youtubei/v1/search?key=" + CHAVE_YOUTUBE + "&prettyPrint=false&alt=json");
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(12000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setRequestProperty("X-Goog-Api-Format-Version", "2");
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(corpo.getBytes(StandardCharsets.UTF_8));
+        }
+
+        int codigo = c.getResponseCode();
+        if (codigo != 200) throw new IOException("www.youtube.com respondeu " + codigo);
+
+        String resposta;
+        try (InputStream in = c.getInputStream()) {
+            resposta = new String(lerTudo(in), StandardCharsets.UTF_8);
+        }
+        return extrairVideosYoutube(resposta);
+    }
+
+    private static int parseDuracaoVideoSegundos(String texto) {
+        if (texto == null) return 0;
+        String limpo = texto.trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(\\d{1,3}):(\\d{2})(?::(\\d{2}))?$").matcher(limpo);
+        if (!m.find()) return 0;
+        if (m.group(3) != null) {
+            return Integer.parseInt(m.group(1)) * 3600
+                    + Integer.parseInt(m.group(2)) * 60
+                    + Integer.parseInt(m.group(3));
+        }
+        return Integer.parseInt(m.group(1)) * 60 + Integer.parseInt(m.group(2));
+    }
+
+    private static String extrairVideosYoutube(String json) {
+        if (json == null || json.isEmpty()) return "[]";
+        java.util.regex.Pattern marca = java.util.regex.Pattern.compile("\"videoRenderer\"\\s*:\\s*\\{");
+        java.util.regex.Pattern pVid = java.util.regex.Pattern.compile("\"videoId\"\\s*:\\s*\"([\\w-]{11})\"");
+        java.util.regex.Pattern pTitRuns = java.util.regex.Pattern.compile(
+                "\"title\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\]){1,180})\"");
+        java.util.regex.Pattern pTitSimple = java.util.regex.Pattern.compile(
+                "\"title\"\\s*:\\s*\\{\\s*\"simpleText\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\]){1,180})\"");
+        java.util.regex.Pattern pCanal = java.util.regex.Pattern.compile(
+                "\"(?:ownerText|longBylineText|shortBylineText)\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\]){1,120})\"");
+        java.util.regex.Pattern pLenSimple = java.util.regex.Pattern.compile(
+                "\"lengthText\"\\s*:\\s*\\{[\\s\\S]{0,240}?\"simpleText\"\\s*:\\s*\"([^\"]{1,24})\"");
+        java.util.regex.Pattern pViews = java.util.regex.Pattern.compile(
+                "\"shortViewCountText\"\\s*:\\s*\\{[\\s\\S]{0,180}?\"simpleText\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\]){1,48})\"");
+        java.util.regex.Pattern pLive = java.util.regex.Pattern.compile(
+                "\"style\"\\s*:\\s*\"LIVE\"|\"label\"\\s*:\\s*\"(?:AO VIVO|LIVE)\"",
+                java.util.regex.Pattern.CASE_INSENSITIVE);
+
+        java.util.regex.Matcher m = marca.matcher(json);
+        java.util.HashSet<String> vistos = new java.util.HashSet<>();
+        StringBuilder itens = new StringBuilder();
+        int achados = 0;
+
+        while (m.find() && achados < 25) {
+            int de = m.end();
+            int ate = Math.min(json.length(), de + 6000);
+            String janela = json.substring(de, ate);
+
+            java.util.regex.Matcher mv = pVid.matcher(janela);
+            if (!mv.find()) continue;
+            String vid = mv.group(1);
+            if (!vistos.add(vid)) continue;
+
+            String nome = "";
+            java.util.regex.Matcher mt = pTitRuns.matcher(janela);
+            if (mt.find()) nome = mt.group(1);
+            else {
+                java.util.regex.Matcher mts = pTitSimple.matcher(janela);
+                if (mts.find()) nome = mts.group(1);
+            }
+            nome = nome.replace("\\\"", "\"").replace("\\/", "/").trim();
+            if (nome.isEmpty()) continue;
+
+            String canal = "YouTube";
+            java.util.regex.Matcher mc = pCanal.matcher(janela);
+            if (mc.find()) {
+                String c = mc.group(1).replace("\\\"", "\"").replace("\\/", "/").trim();
+                if (!c.isEmpty()) canal = c;
+            }
+
+            boolean aoVivo = pLive.matcher(janela).find();
+            int segundos = 0;
+            if (!aoVivo) {
+                java.util.regex.Matcher ml = pLenSimple.matcher(janela);
+                if (ml.find()) {
+                    String txtLen = ml.group(1).trim();
+                    if ("AO VIVO".equalsIgnoreCase(txtLen) || "LIVE".equalsIgnoreCase(txtLen)) {
+                        aoVivo = true;
+                    } else {
+                        segundos = parseDuracaoVideoSegundos(txtLen);
+                    }
+                }
+            }
+
+            String views = "";
+            java.util.regex.Matcher mvw = pViews.matcher(janela);
+            if (mvw.find()) {
+                views = mvw.group(1).replace("\\\"", "\"").replace("\\/", "/").trim();
+            }
+
+            String capa = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+
+            if (itens.length() > 0) itens.append(',');
+            itens.append("{\"id\":\"ytvideo:").append(vid).append("\",")
+                    .append("\"videoId\":\"").append(vid).append("\",")
+                    .append("\"type\":\"videos\",")
+                    .append("\"name\":\"").append(escapar(nome)).append("\",")
+                    .append("\"creator\":\"").append(escapar(canal)).append("\",")
+                    .append("\"durationSeconds\":").append(segundos).append(",")
+                    .append("\"isLive\":").append(aoVivo ? "true" : "false").append(",")
+                    .append("\"artworkUrl\":\"").append(escapar(capa)).append("\",")
+                    .append("\"viewCountText\":\"").append(escapar(views)).append("\",")
+                    .append("\"streamUrl\":\"ytmusic:").append(vid).append("\",")
+                    .append("\"playbackType\":\"audio\",")
+                    .append("\"source\":\"youtube-video\",")
+                    .append("\"sourceLabel\":\"YouTube \u00b7 v\u00eddeo\",")
+                    .append("\"externalUrl\":\"https://www.youtube.com/watch?v=").append(vid).append("\"}");
+            achados++;
+            m.region(Math.min(json.length(), de + 400), json.length());
         }
         return "[" + itens + "]";
     }
@@ -3126,21 +6791,53 @@ final class ServidorLocal {
         return t;
     }
 
+    private static String limparArtistaParaLetra(String artista) {
+        if (artista == null) return "";
+        String t = artista.replaceAll("\\s+", " ").trim();
+        if (t.isEmpty()) return "";
+        if (t.matches("(?i)^@[a-z0-9._-]{2,}$")) {
+            t = t.substring(1).replaceAll("[._-]+", " ").trim();
+        }
+        String ant = "";
+        while (!t.equals(ant)) {
+            ant = t;
+            t = t.replaceAll("(?i)\\s*(?:[-\\u2013\\u2014|]\\s*topic|official\\s+artist\\s+channel|official\\s+channel|canal\\s+oficial|oficial|official)$", "").trim();
+        }
+        if (t.length() > 6 && t.matches("(?i)^[a-z0-9\\s]{3,}VEVO$")) {
+            String semVevo = t.substring(0, t.length() - 4).trim();
+            if (semVevo.length() >= 3) t = semVevo;
+        }
+        return t.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String artistaPrincipalParaLetra(String artista) {
+        String limpo = limparArtistaParaLetra(artista);
+        if (limpo.isEmpty()) return "";
+        String[] semFeat = limpo.split("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|part\\.?|participa[c\\u00e7][a\\u00e3]o|with|vs\\.?)\\s+");
+        String base = semFeat.length > 0 ? semFeat[0].trim() : limpo;
+        String[] partes = base.split("\\s*[,;&/]\\s*");
+        String principal = partes.length > 0 ? partes[0].trim() : base;
+        return principal.length() >= 2 ? principal : limpo;
+    }
+
     private String letra(String artista, String titulo, String album, int duracao) {
+        String artistaLimpo = limparArtistaParaLetra(artista);
+        String artistaUso = artistaLimpo.isEmpty() ? (artista == null ? "" : artista.trim()) : artistaLimpo;
+        String artistaLead = artistaPrincipalParaLetra(artistaUso);
         String bruto = titulo == null ? "" : titulo.trim();
-        String semArtista = removerPrefixoArtista(bruto, artista);
+        String semArtista = removerPrefixoArtista(bruto, artistaUso);
         String limpo = limparTituloCanonica(semArtista);
         boolean temFallbackLimpo = !limpo.isEmpty() && !limpo.equalsIgnoreCase(bruto);
 
         // 1. lrclib /api/get com titulo bruto (com duracao/album -> sem album -> sem duracao)
-        RespostaHttp r1 = pedirLrcLibGet(artista, bruto, album, duracao);
+        RespostaHttp r1 = pedirLrcLibGet(artistaUso, bruto, album, duracao);
         if (r1.codigo == 200 && r1.corpo != null) {
             String l = letraDoJsonDoLrcLib(r1.corpo);
             if (l != null) return l;
         }
         boolean sobrecarregado = (r1.codigo == 503);
         if (r1.codigo == 404 && album != null && !album.isEmpty()) {
-            RespostaHttp r1b = pedirLrcLibGet(artista, bruto, "", duracao);
+            RespostaHttp r1b = pedirLrcLibGet(artistaUso, bruto, "", duracao);
             if (r1b.codigo == 200 && r1b.corpo != null) {
                 String l = letraDoJsonDoLrcLib(r1b.corpo);
                 if (l != null) return l;
@@ -3149,7 +6846,7 @@ final class ServidorLocal {
             r1 = r1b;
         }
         if (r1.codigo == 404 && duracao > 0 && !sobrecarregado) {
-            RespostaHttp r1c = pedirLrcLibGet(artista, bruto, "", 0);
+            RespostaHttp r1c = pedirLrcLibGet(artistaUso, bruto, "", 0);
             if (r1c.codigo == 200 && r1c.corpo != null) {
                 String l = letraDoJsonDoLrcLib(r1c.corpo);
                 if (l != null) return l;
@@ -3160,14 +6857,14 @@ final class ServidorLocal {
 
         // 1b. Fallback em /api/get com titulo limpo se o bruto falhou
         if (!sobrecarregado && temFallbackLimpo) {
-            RespostaHttp r2 = pedirLrcLibGet(artista, limpo, "", duracao);
+            RespostaHttp r2 = pedirLrcLibGet(artistaUso, limpo, "", duracao);
             if (r2.codigo == 200 && r2.corpo != null) {
                 String l = letraDoJsonDoLrcLib(r2.corpo);
                 if (l != null) return l;
             }
             if (r2.codigo == 503) sobrecarregado = true;
             if (r2.codigo == 404 && duracao > 0 && !sobrecarregado) {
-                RespostaHttp r2b = pedirLrcLibGet(artista, limpo, "", 0);
+                RespostaHttp r2b = pedirLrcLibGet(artistaUso, limpo, "", 0);
                 if (r2b.codigo == 200 && r2b.corpo != null) {
                     String l = letraDoJsonDoLrcLib(r2b.corpo);
                     if (l != null) return l;
@@ -3179,17 +6876,38 @@ final class ServidorLocal {
         // 2. lrclib /api/search estruturado (sem `q`) SOMENTE em 404, NUNCA apos 503
         String encontrada = null;
         if (!sobrecarregado) {
-            encontrada = letraDoLrcLibPorBusca(artista, bruto, duracao);
+            encontrada = letraDoLrcLibPorBusca(artistaUso, bruto, duracao);
             if (encontrada != null) return encontrada;
             if (temFallbackLimpo) {
-                encontrada = letraDoLrcLibPorBusca(artista, limpo, duracao);
+                encontrada = letraDoLrcLibPorBusca(artistaUso, limpo, duracao);
+                if (encontrada != null) return encontrada;
+            }
+            if (!artistaLead.isEmpty() && !artistaLead.equalsIgnoreCase(artistaUso)) {
+                encontrada = letraDoLrcLibPorBusca(artistaLead, temFallbackLimpo ? limpo : bruto, duracao);
                 if (encontrada != null) return encontrada;
             }
         }
 
+        // 2a. Split "Artista Real - Titulo Real" no titulo (uploaders/canais YT)
+        String splitArtista = "";
+        String splitTitulo = "";
+        String baseLimpo = !limpo.isEmpty() ? limpo : bruto;
+        if (baseLimpo != null && !baseLimpo.isEmpty()) {
+            String normDash = baseLimpo.replace('\u2013', '-').replace('\u2014', '-');
+            int sep = normDash.indexOf(" - ");
+            if (sep >= 2 && sep + 3 < baseLimpo.length()) {
+                splitArtista = limparArtistaParaLetra(baseLimpo.substring(0, sep).trim());
+                splitTitulo = limparTituloCanonica(baseLimpo.substring(sep + 3).trim());
+            }
+        }
+        if (encontrada == null && !sobrecarregado && !splitArtista.isEmpty() && !splitTitulo.isEmpty()
+                && !splitArtista.equalsIgnoreCase(splitTitulo)) {
+            encontrada = letraDoLrcLibPorBusca(splitArtista, splitTitulo, duracao);
+            if (encontrada != null) return encontrada;
+        }
+
         // 2b. Fallback LRCLIB apenas por titulo limpo + duracao (para uploaders/handles YT)
         if (encontrada == null && !sobrecarregado) {
-            String baseLimpo = !limpo.isEmpty() ? limpo : bruto;
             String normBase = normalizarTextoMusical(baseLimpo);
             int numPalavras = normBase.isEmpty() ? 0 : normBase.split(" ").length;
             if (numPalavras >= 2 || baseLimpo.length() >= 10) {
@@ -3197,26 +6915,30 @@ final class ServidorLocal {
                 if (encontrada != null) return encontrada;
             }
             if ((artista == null || artista.trim().isEmpty() || ehProvavelUploaderHandle(artista))
-                    && baseLimpo != null) {
-                String normDash = baseLimpo.replace('\u2013', '-').replace('\u2014', '-');
-                int sep = normDash.indexOf(" - ");
-                if (sep > 0 && sep + 3 < baseLimpo.length()) {
-                    String subTitulo = limparTituloCanonica(baseLimpo.substring(sep + 3).trim());
-                    String subNorm = normalizarTextoMusical(subTitulo);
-                    int subPalavras = subNorm.isEmpty() ? 0 : subNorm.split(" ").length;
-                    if (!subTitulo.equalsIgnoreCase(baseLimpo)
-                            && !contemVariantePreservada(subNorm)
-                            && (subPalavras >= 2 || subTitulo.length() >= 10)) {
-                        encontrada = lrclibSearchPorTituloEDuracao(subTitulo, duracao);
-                        if (encontrada != null) return encontrada;
-                    }
+                    && !splitTitulo.isEmpty()) {
+                String subNorm = normalizarTextoMusical(splitTitulo);
+                int subPalavras = subNorm.isEmpty() ? 0 : subNorm.split(" ").length;
+                if (!splitTitulo.equalsIgnoreCase(baseLimpo)
+                        && !contemVariantePreservada(subNorm)
+                        && (subPalavras >= 2 || splitTitulo.length() >= 10)) {
+                    encontrada = lrclibSearchPorTituloEDuracao(splitTitulo, duracao);
+                    if (encontrada != null) return encontrada;
                 }
             }
         }
 
-        // 3. lyrics.ovh em qualquer falha do LRCLIB
-        String l3 = letraDoLyricsOvh(artista, temFallbackLimpo ? limpo : bruto);
+        // 3. lyrics.ovh em qualquer falha do LRCLIB — com artista/titulo limpos + split/lead
+        String tituloOvh = temFallbackLimpo ? limpo : bruto;
+        String l3 = letraDoLyricsOvh(artistaUso, tituloOvh);
         if (l3 != null) return l3;
+        if (!splitArtista.isEmpty() && !splitTitulo.isEmpty()) {
+            l3 = letraDoLyricsOvh(splitArtista, splitTitulo);
+            if (l3 != null) return l3;
+        }
+        if (!artistaLead.isEmpty() && !artistaLead.equalsIgnoreCase(artistaUso)) {
+            l3 = letraDoLyricsOvh(artistaLead, tituloOvh);
+            if (l3 != null) return l3;
+        }
 
         return "{\"lyrics\":null}";
     }
@@ -3425,6 +7147,8 @@ final class ServidorLocal {
         String alvoArt = normalizarTexto(artista);
         String melhorJson = null;
         int melhorScore = -99999;
+        String resgatePlainJson = null;
+        int resgateScore = -99999;
 
         for (String obj : objs) {
             String sincronizada = campoDeTextoLongo(obj, "syncedLyrics");
@@ -3446,7 +7170,24 @@ final class ServidorLocal {
             int candDur = parseIntSeguro(campoNum(obj, "duration"));
             if (duracao > 0 && candDur > 0) {
                 int diff = Math.abs(candDur - duracao);
-                if (diff > 15) continue;
+                if (diff > 15) {
+                    // Resgate de videoclipe com intro/outro longo quando titulo e artista casam exatamente
+                    if (!alvoTit.isEmpty() && !alvoArt.isEmpty() && candTit.equals(alvoTit) && score > resgateScore) {
+                        String plainTexto = !simples.isEmpty()
+                                ? simples
+                                : sincronizada.replaceAll("(?m)^(?:\\[\\d{1,3}:\\d{2}(?:[.,]\\d+|:\\d{2})?\\])+\\s*", "")
+                                              .replaceAll("<\\d{1,3}:[0-5]\\d(?:[.,]\\d+|:\\d{2})?>", "")
+                                              .trim();
+                        if (!plainTexto.isEmpty()) {
+                            resgateScore = score;
+                            resgatePlainJson = "{\"lyrics\":{\"id\":null,\"trackName\":\"" + escapar(candTitBruto.isEmpty() ? titulo : candTitBruto)
+                                    + "\",\"artistName\":\"" + escapar(campoStr(obj, "artistName").isEmpty() ? artista : campoStr(obj, "artistName"))
+                                    + "\",\"instrumental\":false,\"plainLyrics\":\"" + escapar(plainTexto)
+                                    + "\",\"syncedLyrics\":null},\"provider\":\"LRCLIB\"}";
+                        }
+                    }
+                    continue;
+                }
                 if (diff <= 2) score += 50;
                 else if (diff <= 4) score += 30;
                 else if (diff <= 12) score += 10;
@@ -3463,7 +7204,7 @@ final class ServidorLocal {
                 }
             }
         }
-        return melhorJson;
+        return melhorJson != null ? melhorJson : resgatePlainJson;
     }
 
     private static String campoDeTextoLongo(String obj, String campo) {
@@ -3581,8 +7322,8 @@ final class ServidorLocal {
         return melhorJson;
     }
 
-    /** Extrai plainLyrics, syncedLyrics, instrumental e duration preservando sincronia LRC. */
-    private static String letraDoJsonDoLrcLib(String obj) {
+    /** Extrai plainLyrics, syncedLyrics, instrumental, hasWordSync e duration preservando Enhanced LRC `<mm:ss.xx>`. */
+    static String letraDoJsonDoLrcLib(String obj) {
         String synced = campoDeTextoLongo(obj, "syncedLyrics");
         if (!synced.isEmpty()) {
             synced = normalizarLrcComOffset(synced);
@@ -3595,13 +7336,19 @@ final class ServidorLocal {
         }
         if (plain.isEmpty() && synced.isEmpty() && !instrumental) return null;
         if (!instrumental && plain.length() < 10 && synced.length() < 10) return null;
+        boolean hasWordSync = temSincroniaPorPalavra(synced);
         String plainJson = plain.isEmpty() ? "null" : ("\"" + escaparLetra(plain) + "\"");
         String syncedJson = synced.isEmpty() ? "null" : ("\"" + escaparLetra(synced) + "\"");
         return "{\"lyrics\":{\"plainLyrics\":" + plainJson
                 + ",\"syncedLyrics\":" + syncedJson
                 + ",\"instrumental\":" + instrumental
+                + ",\"hasWordSync\":" + hasWordSync
                 + ",\"duration\":" + dur
                 + "},\"provider\":\"LRCLIB\"}";
+    }
+
+    static boolean temSincroniaPorPalavra(String synced) {
+        return synced != null && !synced.isEmpty() && PAT_LRC_ENHANCED.matcher(synced).find();
     }
 
     private static String campoSemSincronia(String obj, String campo) {
@@ -3613,9 +7360,10 @@ final class ServidorLocal {
         StringBuilder sb = new StringBuilder(bruto.length());
         for (String linha : bruto.split("\n")) {
             String limpa = linha.replaceAll("^(?:\\[[0-9:.,]{1,12}\\]\\s*)+", "");
+            limpa = PAT_LRC_ENHANCED.matcher(limpa).replaceAll("");
             if (!limpa.trim().isEmpty()) {
                 if (sb.length() > 0) sb.append('\n');
-                sb.append(limpa);
+                sb.append(limpa.trim());
             }
         }
         return sb.toString();
@@ -3628,7 +7376,7 @@ final class ServidorLocal {
     private static final java.util.regex.Pattern PAT_LRC_TS =
             java.util.regex.Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.,](\\d+)|:(\\d{2}))?\\]");
     private static final java.util.regex.Pattern PAT_LRC_ENHANCED =
-            java.util.regex.Pattern.compile("<\\d{1,3}:[0-5]\\d(?:[.,]\\d+|:\\d{2})?>");
+            java.util.regex.Pattern.compile("<(\\d{1,3}):([0-5]\\d)(?:[.,](\\d+)|:(\\d{2}))?>");
 
     private static final class LinhaLrc {
         final long tempoMs;
@@ -3641,10 +7389,51 @@ final class ServidorLocal {
         }
     }
 
+    /** Ajusta tags Enhanced LRC `<mm:ss.xx>` quando `[offset:+-ms]` for diferente de zero, preservando-as intactas. */
+    private static String ajustarTagsEnhancedComOffset(String resto, long offsetMs) {
+        if (resto == null || resto.isEmpty()) return "";
+        String trimmed = resto.trim();
+        if (offsetMs == 0L || !PAT_LRC_ENHANCED.matcher(trimmed).find()) {
+            return trimmed;
+        }
+        java.util.regex.Matcher me = PAT_LRC_ENHANCED.matcher(trimmed);
+        StringBuffer sb = new StringBuffer(trimmed.length() + 16);
+        while (me.find()) {
+            try {
+                long min = Long.parseLong(me.group(1));
+                long sec = Long.parseLong(me.group(2));
+                long fracMs = 0L;
+                String gDec = me.group(3);
+                String gCs = me.group(4);
+                if (gDec != null && !gDec.isEmpty()) {
+                    fracMs = Math.round(Double.parseDouble("0." + gDec) * 1000.0);
+                } else if (gCs != null && !gCs.isEmpty()) {
+                    fracMs = Long.parseLong(gCs) * 10L;
+                }
+                long rawMs = min * 60_000L + sec * 1_000L + fracMs;
+                long ajustadoMs = Math.max(0L, rawMs - offsetMs);
+                me.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(formatarTimestampEnhancedLrc(ajustadoMs)));
+            } catch (NumberFormatException ignored) {
+                me.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(me.group(0)));
+            }
+        }
+        me.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String formatarTimestampEnhancedLrc(long ms) {
+        long clamped = Math.max(0L, ms);
+        long totalCs = (clamped + 5L) / 10L;
+        long min = totalCs / 6000L;
+        long rem = totalCs % 6000L;
+        long sec = rem / 100L;
+        long cs = rem % 100L;
+        return String.format(Locale.ROOT, "<%02d:%02d.%02d>", min, sec, cs);
+    }
+
     /**
-     * Normaliza LRC assimilando [offset:+-ms], expansao multi-timestamp, BOM e #PLAIN
-     * (paridade com pedraotify/LrcParser.java e src/lyrics.mjs).
-     * Na convencao LRC, offset positivo antecipa (rawMs - offsetMs) e negativo atrasa.
+     * Normaliza LRC assimilando [offset:+-ms], expansao multi-timestamp, BOM e #PLAIN,
+     * preservando tags Enhanced LRC `<mm:ss.xx>` para karaoke palavra-a-palavra.
      */
     static String normalizarLrcComOffset(String lrc) {
         if (lrc == null || lrc.isEmpty()) return "";
@@ -3680,7 +7469,7 @@ final class ServidorLocal {
             if (!mp.find()) continue;
             String prefixo = mp.group(0);
             String resto = conteudo.substring(mp.end());
-            String texto = PAT_LRC_ENHANCED.matcher(resto).replaceAll("").trim();
+            String texto = ajustarTagsEnhancedComOffset(resto, offsetMs);
 
             java.util.regex.Matcher mt = PAT_LRC_TS.matcher(prefixo);
             while (mt.find()) {
@@ -4464,7 +8253,41 @@ final class ServidorLocal {
         return res.isEmpty() ? trimmedOrig : res;
     }
 
-    /** Detecta handles/canais de uploaders (ex.: cj-musicbr, Canal Oficial, Topic) vs artistas reais. */
+    private static final java.util.regex.Pattern PADRAO_CANAL_COMPILACAO = java.util.regex.Pattern.compile(
+            "^(?:exercito|central|canal|mundo|portal|acervo|arquivos?|divulgacao|divulgacoes|lancamentos?|playlist|playlists|conexao|familia|tropa|casa|point|bau|reliquias?)\\s+(?:d[aoe]s?\\s+)?(?:rap|funk|trap|hip\\s*hop|sertanejo|pagode|samba|forro|piseiro|arrocha|rock|pop|mpb|gospel|reggae|eletronica|musica|musicas|hits|ost|brasil|br)\\b"
+    );
+
+    /** Extrai { artistaExtraido, tituloExtraido } de titulos como "07 - Filipe Ret - Libertarios Nao Morrem". */
+    static String[] extrairArtistaETituloEmbutidos(String titulo, String artista) {
+        String bruto = titulo == null ? "" : titulo.replaceAll("[\\u200b\\u2060-\\u2064\\ufeff]", "").replaceAll("\\s+", " ").trim();
+        String artBruto = artista == null ? "" : artista.replaceAll("[\\u200b\\u2060-\\u2064\\ufeff]", "").replaceAll("\\s+", " ").trim();
+        if (bruto.isEmpty()) return new String[] { "", "" };
+        String semNum = bruto.replaceFirst("(?i)^\\s*(?:faixa\\s*|track\\s*)?\\d{1,3}\\s*(?:[-\\u2013\\u2014.)]\\s+|\\s+[-\\u2013\\u2014]\\s*)", "").trim();
+        String base = semNum.isEmpty() ? bruto : semNum;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^([^-\\u2013\\u2014|]{2,60}?)\\s+[-\\u2013\\u2014]\\s+(.{2,160})$")
+                .matcher(base);
+        if (m.matches()) {
+            String esq = m.group(1).trim();
+            String dir = m.group(2).trim();
+            String dirSemColchetes = dir.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]\\s*", " ").replaceAll("\\s+", " ").trim();
+            String dirNorm = normalizarTextoMusical(dirSemColchetes);
+            boolean dirEhApenasVersaoOuRuido = dirNorm.isEmpty()
+                    || dirNorm.matches("^(?:ao vivo|live|acustico|acustica|acoustic|remix|slowed|sped up|nightcore|instrumental|versao|version|karaoke).*")
+                    || ehSufixoRuidoCanonico(dirSemColchetes, dirNorm);
+            if (!dirEhApenasVersaoOuRuido && !esq.matches("\\d+")) {
+                String artNorm = normalizarTextoMusical(artBruto);
+                String esqNorm = normalizarTextoMusical(esq);
+                boolean podeExtrair = artNorm.isEmpty() || ehProvavelUploaderHandle(artBruto) || (!esqNorm.isEmpty() && esqNorm.equals(artNorm));
+                if (podeExtrair && !esqNorm.isEmpty()) {
+                    return new String[] { esq, limparTituloCanonica(dir) };
+                }
+            }
+        }
+        return new String[] { "", limparTituloCanonica(base) };
+    }
+
+    /** Detecta handles/canais de uploaders (ex.: cj-musicbr, Canal Oficial, Exercito do RAP) vs artistas reais. */
     static boolean ehProvavelUploaderHandle(String artist) {
         if (artist == null) return false;
         String s = artist.trim();
@@ -4482,6 +8305,7 @@ final class ServidorLocal {
         }
         String norm = normalizarTextoMusical(s);
         if (norm.isEmpty()) return false;
+        if (PADRAO_CANAL_COMPILACAO.matcher(norm).find()) return true;
         for (String palavra : PALAVRAS_CANAL_UPLOADER) {
             if (contemFraseMusical(norm, palavra)) return true;
         }
@@ -4611,36 +8435,35 @@ final class ServidorLocal {
         if (objs.isEmpty()) return "";
 
         String alvo = normalizarTextoMusical(artista);
+        boolean multiPalavra = alvo.contains(" ");
         String melhorExatoId = "";
         long melhorExatoFans = -1L;
-        String melhorGeralId = "";
-        long melhorGeralFans = -1L;
-        String primeiroValido = "";
+        String melhorParcialId = "";
+        long melhorParcialFans = -1L;
 
         int lim = Math.min(objs.size(), 10);
         for (int i = 0; i < lim; i++) {
             String obj = objs.get(i);
             String id = campoNumNivelTopo(obj, "id");
             if (!id.matches("\\d+")) continue;
-            if (primeiroValido.isEmpty()) primeiroValido = id;
 
             long fans = 0L;
             String fansStr = campoNumNivelTopo(obj, "nb_fan");
             if (fansStr.matches("\\d+")) {
                 try { fans = Long.parseLong(fansStr); } catch (NumberFormatException ignored) { }
             }
-            if (fans > melhorGeralFans) {
-                melhorGeralFans = fans;
-                melhorGeralId = id;
-            }
             String nome = normalizarTextoMusical(campoTextoNivelTopo(obj, "name"));
             if (!alvo.isEmpty() && nome.equals(alvo) && fans > melhorExatoFans) {
                 melhorExatoFans = fans;
                 melhorExatoId = id;
+            } else if (!multiPalavra && alvo.length() >= 2 && !nome.isEmpty()
+                    && (nome.startsWith(alvo) || alvo.startsWith(nome)) && fans > melhorParcialFans) {
+                melhorParcialFans = fans;
+                melhorParcialId = id;
             }
         }
         if (!melhorExatoId.isEmpty()) return melhorExatoId;
-        return !melhorGeralId.isEmpty() ? melhorGeralId : primeiroValido;
+        return melhorParcialId;
     }
 
     static java.util.List<String> extrairIdsRelacionadosDeezer(String corpo, String excluirId, int limite) {
@@ -4813,19 +8636,24 @@ final class ServidorLocal {
                                               String idParam,
                                               String faixa,
                                               int duracao,
-                                              int limite) {
+                                              int limite,
+                                              boolean sameArtist) {
         String artistId = extrairIdNumericoDeezer(artistIdParam);
         if (artistId.isEmpty()) artistId = extrairIdNumericoDeezer(idParam);
         if (artistId.isEmpty() && artista != null && artista.matches("\\d+")) artistId = artista;
 
-        String faixaLimpa = limparTituloCanonica(faixa);
+        String[] embutido = extrairArtistaETituloEmbutidos(faixa, artista);
+        String faixaLimpa = !embutido[1].isEmpty() ? embutido[1] : limparTituloCanonica(faixa);
         String faixaNorm = normalizarTextoMusical(faixaLimpa);
+        String artistaEfetivo = !embutido[0].isEmpty()
+                ? embutido[0]
+                : (artista != null && !artista.isEmpty() && !ehProvavelUploaderHandle(artista) ? artista : "");
 
         if (artistId.isEmpty() && !faixaLimpa.isEmpty()) {
-            artistId = resolverArtistaIdPorFaixaDeezer(faixaLimpa, faixaNorm, artista, duracao);
+            artistId = resolverArtistaIdPorFaixaDeezer(faixaLimpa, faixaNorm, artistaEfetivo, duracao);
         }
-        if (artistId.isEmpty() && artista != null && !artista.isEmpty()) {
-            String artBusca = artista.replaceFirst("(?i)\\s*-\\s*topic$", "").trim();
+        if (artistId.isEmpty() && !artistaEfetivo.isEmpty()) {
+            String artBusca = artistaEfetivo.replaceFirst("(?i)\\s*-\\s*topic$", "").trim();
             if (!artBusca.isEmpty()) {
                 String corpoArt = pedirDeezerJson(
                         "https://api.deezer.com/search/artist?q=" + urlEnc(artBusca) + "&limit=10");
@@ -4833,9 +8661,9 @@ final class ServidorLocal {
             }
         }
         if (artistId.isEmpty()) {
-            if (artista != null && !artista.isEmpty() && !ehProvavelUploaderHandle(artista)) {
+            if (!artistaEfetivo.isEmpty()) {
                 try {
-                    return "{\"items\":" + buscarDeezer(artista, limite)
+                    return "{\"items\":" + buscarDeezer(artistaEfetivo, limite)
                             + ",\"provider\":\"Deezer (local)\"}";
                 } catch (Exception ignored) { }
             }
@@ -4843,6 +8671,28 @@ final class ServidorLocal {
         }
 
         final String idResolvido = artistId;
+        if (sameArtist) {
+            int topLim = Math.max(30, limite);
+            String corpoSeedTop = pedirDeezerJson("https://api.deezer.com/artist/" + idResolvido + "/top?limit=" + topLim);
+            java.util.List<FaixaDeezer> seedTracks = extrairFaixasDeezer(corpoSeedTop);
+            java.util.Set<String> titulosExcluidos = new java.util.HashSet<>();
+            if (!faixaNorm.isEmpty()) titulosExcluidos.add(faixaNorm);
+            if (!seedTracks.isEmpty() && faixa != null && !faixa.isEmpty()) {
+                String semArtSeed = normalizarTextoMusical(
+                        limparTituloCanonica(removerPrefixoArtista(faixa, seedTracks.get(0).artista)));
+                if (!semArtSeed.isEmpty()) titulosExcluidos.add(semArtSeed);
+            }
+            java.util.List<FaixaDeezer> soMesmo = intercalarFaixasRelacionadas(
+                    seedTracks, new java.util.ArrayList<java.util.List<FaixaDeezer>>(), titulosExcluidos, limite);
+            StringBuilder itensJson = new StringBuilder();
+            for (int i = 0; i < soMesmo.size(); i++) {
+                if (i > 0) itensJson.append(',');
+                itensJson.append(soMesmo.get(i).json);
+            }
+            return "{\"items\":[" + itensJson + "],\"related\":[]"
+                    + ",\"artistId\":\"" + idResolvido + "\",\"provider\":\"Deezer · mesmo artista (local)\"}";
+        }
+
         final String[] holderRel = new String[1];
         Thread tRel = new Thread(() -> {
             holderRel[0] = pedirDeezerJson("https://api.deezer.com/artist/" + idResolvido + "/related?limit=5");
@@ -4916,7 +8766,7 @@ final class ServidorLocal {
         if (!m.find()) return null;
         String texto = m.group(1).replace("\\n", "\n").replace("\\r", "").replace("\\\"", "\"");
         if (texto.trim().isEmpty()) return null;
-        return "{\"lyrics\":{\"plainLyrics\":\"" + escaparLetra(texto) + "\",\"syncedLyrics\":null,\"instrumental\":false},\"provider\":\"lyrics.ovh\"}";
+        return "{\"lyrics\":{\"plainLyrics\":\"" + escaparLetra(texto) + "\",\"syncedLyrics\":null,\"instrumental\":false,\"hasWordSync\":false},\"provider\":\"lyrics.ovh\"}";
     }
 
     /** *`URI.encode` que nao lanca excepcao.* */
@@ -5801,6 +9651,96 @@ final class ServidorLocal {
             } finally {
                 if (saida != null) { try { saida.close(); } catch (Throwable ignored) {} }
                 if (c != null) c.disconnect();
+            }
+        }
+        /**
+         * Grava um arquivo texto (.json backup, .lrc letra, .csv) em Downloads/Roquetify/
+         * via MediaStore (API >= 29) ou Environment.DIRECTORY_DOWNLOADS (API < 29).
+         * Retorna JSON `{ ok, nome, caminho, erro }`.
+         */
+        public static String salvarArquivoTexto(android.content.Context contexto,
+                                                String nomeArquivo,
+                                                String mime,
+                                                String conteudo) {
+            String limpo = (nomeArquivo == null ? "roquetify-arquivo.txt" : nomeArquivo)
+                    .replace("..", "_")
+                    .replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_")
+                    .replaceAll("\\s+", " ")
+                    .trim();
+            if (limpo.isEmpty() || limpo.equals(".")) limpo = "roquetify-arquivo.txt";
+            if (limpo.length() > 120) limpo = limpo.substring(0, 120);
+            if (contexto == null) {
+                return "{\"ok\":false,\"nome\":\"" + escaparJson(limpo)
+                        + "\",\"erro\":\"contexto indisponivel\"}";
+            }
+            if (conteudo == null) {
+                return "{\"ok\":false,\"nome\":\"" + escaparJson(limpo)
+                        + "\",\"erro\":\"conteudo vazio\"}";
+            }
+            String mimeLimpo = (mime == null ? "" : mime.replace("\r", "").replace("\n", "").trim());
+            if (mimeLimpo.isEmpty()) {
+                String lower = limpo.toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".json")) mimeLimpo = "application/json";
+                else if (lower.endsWith(".csv")) mimeLimpo = "text/csv";
+                else mimeLimpo = "text/plain";
+            }
+            byte[] bytes = conteudo.getBytes(StandardCharsets.UTF_8);
+            android.content.ContentResolver cr = contexto.getContentResolver();
+            android.net.Uri uri = null;
+            java.io.OutputStream saida = null;
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues valores = new android.content.ContentValues();
+                    valores.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, limpo);
+                    valores.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeLimpo);
+                    valores.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                            android.os.Environment.DIRECTORY_DOWNLOADS + "/Roquetify");
+                    valores.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+                    uri = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores);
+                    if (uri == null) {
+                        return "{\"ok\":false,\"nome\":\"" + escaparJson(limpo)
+                                + "\",\"erro\":\"nao foi possivel criar o arquivo em Downloads\"}";
+                    }
+                    saida = cr.openOutputStream(uri);
+                    if (saida == null) {
+                        cr.delete(uri, null, null);
+                        return "{\"ok\":false,\"nome\":\"" + escaparJson(limpo)
+                                + "\",\"erro\":\"nao foi possivel abrir o arquivo para escrita\"}";
+                    }
+                    saida.write(bytes);
+                    saida.flush();
+                    saida.close();
+                    saida = null;
+                    android.content.ContentValues pronto = new android.content.ContentValues();
+                    pronto.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                    cr.update(uri, pronto, null, null);
+                    return "{\"ok\":true,\"nome\":\"" + escaparJson(limpo)
+                            + "\",\"caminho\":\"" + escaparJson(uri.toString())
+                            + "\",\"erro\":null}";
+                } else {
+                    java.io.File pasta = new java.io.File(
+                            android.os.Environment.getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DOWNLOADS), "Roquetify");
+                    if (!pasta.exists()) pasta.mkdirs();
+                    java.io.File dest = new java.io.File(pasta, limpo);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    return "{\"ok\":true,\"nome\":\"" + escaparJson(limpo)
+                            + "\",\"caminho\":\"" + escaparJson(dest.getAbsolutePath())
+                            + "\",\"erro\":null}";
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("Roquetify", "salvarArquivoTexto falhou: " + t);
+                if (uri != null && cr != null) {
+                    try { cr.delete(uri, null, null); } catch (Throwable ignored) { }
+                }
+                String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+                return "{\"ok\":false,\"nome\":\"" + escaparJson(limpo)
+                        + "\",\"erro\":\"" + escaparJson(msg) + "\"}";
+            } finally {
+                if (saida != null) { try { saida.close(); } catch (Throwable ignored) { } }
             }
         }
     }

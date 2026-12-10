@@ -19,9 +19,10 @@ const SHELL = [
   "./icons/roquetify-180.png",
   "./icons/roquetify-192.png",
   "./icons/roquetify-512.png",
-  "./src/app.js?v=195",
+  "./src/app.js?v=197",
   "./src/data.js?v=70",
   "./src/search.js?v=70",
+  "./src/youtube-video-search.mjs?v=1",
   "./src/session.js?v=70",
   // AS STATS DO HISTORICO. Sem este modulo no shell, a tela de historico
   // quebra offline — o `sw.test.js` compara a lista com os imports reais.
@@ -64,12 +65,12 @@ const SHELL = [
   "./src/playlists.mjs?v=77",
   "./src/offline-audio.mjs?v=70",
   "./src/lyrics.mjs?v=70",
-  "./src/qol-ui.mjs?v=85",
+  "./src/qol-ui.mjs?v=86",
   "./src/playlist-import.mjs?v=70",
   "./src/playlist-sync.mjs?v=72",
   "./src/theme.mjs?v=70",
   "./src/theme-bootstrap.js?v=75",
-  "./src/theme.css?v=73",
+  "./src/theme.css?v=74",
   "./src/lyrics-preferences.mjs?v=70",
   "./src/playback-control.mjs?v=70",
   "./src/queue-continuation.mjs?v=70",
@@ -220,7 +221,9 @@ const SHELL = [
   "./src/barra-ondulada.mjs",
   "./src/vitrine-estudio.mjs",
   // Onda 6 (clean-room): deduplicacao de reuploads e radio inteligente por genero.
-  "./src/fila-inteligente.mjs"
+  "./src/fila-inteligente.mjs",
+  // Onda 8: barramento Web Audio unico (EQ + Crossfade + Normalizacao LUFS + Analisadores).
+  "./src/barramento-audio.mjs"
 ];
 
 // A identidade acompanha as URLs do shell: alterar uma versão ou adicionar um
@@ -263,8 +266,16 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
   if (url.origin !== self.location.origin) return;
   event.respondWith(fetch(event.request, { cache: "no-store" }).then((response) => {
-    const copy = response.clone();
-    caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+    if (response && response.ok && response.status === 200 && response.type === "basic") {
+      const copy = response.clone();
+      const gravar = caches.open(CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
+      if (typeof event.waitUntil === "function") event.waitUntil(gravar);
+    }
     return response;
-  }).catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html"))));
+  }).catch(() => caches.match(event.request).then((cached) => {
+    if (cached) return cached;
+    const aceita = String(event.request.headers?.get?.("accept") ?? "");
+    const ehNavegacao = event.request.mode === "navigate" || aceita.includes("text/html");
+    return ehNavegacao ? caches.match("./index.html") : Response.error();
+  })));
 });

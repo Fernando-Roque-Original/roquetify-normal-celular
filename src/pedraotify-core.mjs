@@ -406,9 +406,28 @@ function ehCapaValidaParaMosaico(url) {
   return /^(?:https?:\/\/|data:image\/|blob:)/i.test(s);
 }
 
+function extrairVideoIdValidoParaMosaico(faixa) {
+  if (!faixa || typeof faixa !== 'object') return '';
+  const candidatos = [
+    faixa.videoId,
+    typeof faixa.id === 'string' && /^(?:ytmusic|youtube):/.test(faixa.id)
+      ? faixa.id.replace(/^(?:ytmusic|youtube):/, '')
+      : '',
+    typeof faixa.streamUrl === 'string' && /^(?:ytmusic|youtube):/.test(faixa.streamUrl)
+      ? faixa.streamUrl.replace(/^(?:ytmusic|youtube):/, '')
+      : '',
+  ];
+  for (const c of candidatos) {
+    const s = String(c ?? '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  }
+  return '';
+}
+
 /**
  * Seleciona ate 4 capas distintas e validas para montar mosaico 2x2 automatico.
- * Devolve `[]` quando existem menos de 4 capas unicas.
+ * Quando a faixa nao traz `artworkUrl`, deriva `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+ * se existir um `videoId` valido. Devolve `[]` quando existem menos de 4 capas unicas.
  */
 export function selecionarCapasMosaico(faixas) {
   if (!Array.isArray(faixas) || faixas.length < 4) return [];
@@ -416,10 +435,16 @@ export function selecionarCapasMosaico(faixas) {
   const vistas = new Set();
 
   for (const faixa of faixas) {
-    const candidata =
+    let candidata =
       typeof faixa === 'string'
         ? faixa
         : faixa?.artworkUrl || faixa?.artwork || faixa?.cover || faixa?.thumbnail || '';
+    if (!ehCapaValidaParaMosaico(candidata) && faixa && typeof faixa === 'object') {
+      const videoId = extrairVideoIdValidoParaMosaico(faixa);
+      if (videoId) {
+        candidata = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      }
+    }
     if (!ehCapaValidaParaMosaico(candidata)) continue;
     const limpa = candidata.trim();
     if (vistas.has(limpa)) continue;

@@ -54,9 +54,16 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (callbackArquivo != null) {
+            try { callbackArquivo.onReceiveValue(null); } catch (Throwable ignored) { }
+            callbackArquivo = null;
+        }
         if (servidor != null) servidor.parar();
         super.onDestroy();
     }
+
+    private static final int REQ_ESCOLHER_ARQUIVO = 4102;
+    private android.webkit.ValueCallback<android.net.Uri[]> callbackArquivo;
 
     private static final String CHAVE = "roquetify:endereco";
     // ***O valor por omissao e o `127.0.0.1`, e nao o IP do PC.***
@@ -172,6 +179,8 @@ public class MainActivity extends Activity {
         vista.addJavascriptInterface(new RoquetifyMedia(), "RoquetifyMedia");
         // *E a ponte do DOWNLOAD — *a que faltava para o botao dizer a verdade.*
         vista.addJavascriptInterface(new RoquetifyDownload(), "RoquetifyDownload");
+        // *Ponte nativa Onda 8: navegador externo (Custom Tabs), foco e exportacao de arquivos texto.*
+        vista.addJavascriptInterface(new RoquetifyNativo(), "RoquetifyNativo");
         WebSettings s = vista.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -247,6 +256,76 @@ public class MainActivity extends Activity {
                 android.util.Log.i("RoquetifyJS", m.message() + "  (" + m.sourceId() + ":" + m.lineNumber() + ")");
                 return true;
             }
+
+            @Override
+            public boolean onShowFileChooser(WebView webView,
+                                             android.webkit.ValueCallback<android.net.Uri[]> filePathCallback,
+                                             WebChromeClient.FileChooserParams fileChooserParams) {
+                if (callbackArquivo != null) {
+                    try { callbackArquivo.onReceiveValue(null); } catch (Throwable ignored) { }
+                    callbackArquivo = null;
+                }
+                callbackArquivo = filePathCallback;
+                try {
+                    Intent intent = null;
+                    if (fileChooserParams != null) {
+                        try { intent = fileChooserParams.createIntent(); } catch (Throwable ignored) { }
+                    }
+                    if (intent == null) {
+                        intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                    }
+                    String[] accept = fileChooserParams != null ? fileChooserParams.getAcceptTypes() : null;
+                    if (accept != null && accept.length > 0) {
+                        java.util.List<String> mimes = new java.util.ArrayList<>();
+                        for (String a : accept) {
+                            if (a == null) continue;
+                            String t = a.trim();
+                            if (t.isEmpty()) continue;
+                            if (t.contains("/")) {
+                                mimes.add(t);
+                            } else if (t.equalsIgnoreCase(".json")) {
+                                mimes.add("application/json");
+                                mimes.add("text/plain");
+                            } else if (t.equalsIgnoreCase(".csv")) {
+                                mimes.add("text/csv");
+                                mimes.add("text/comma-separated-values");
+                                mimes.add("text/plain");
+                            } else if (t.equalsIgnoreCase(".lrc") || t.equalsIgnoreCase(".txt")) {
+                                mimes.add("text/plain");
+                                mimes.add("application/octet-stream");
+                            } else {
+                                mimes.add("*/*");
+                            }
+                        }
+                        if (mimes.isEmpty() || mimes.contains("*/*")) {
+                            intent.setType("*/*");
+                        } else if (mimes.size() == 1) {
+                            intent.setType(mimes.get(0));
+                        } else {
+                            intent.setType("*/*");
+                            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+                        }
+                    } else {
+                        intent.setType("*/*");
+                    }
+                    if (fileChooserParams != null
+                            && fileChooserParams.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(Intent.createChooser(intent, "Escolher arquivo"), REQ_ESCOLHER_ARQUIVO);
+                    return true;
+                } catch (Throwable t) {
+                    android.util.Log.w("Roquetify", "onShowFileChooser falhou: " + t);
+                    if (callbackArquivo != null) {
+                        try { callbackArquivo.onReceiveValue(null); } catch (Throwable ignored) { }
+                        callbackArquivo = null;
+                    }
+                    return false;
+                }
+            }
         });
         vista.setWebViewClient(new WebViewClient() {
             @Override
@@ -255,10 +334,44 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest request) {
+                String url = (request != null && request.getUrl() != null) ? request.getUrl().toString() : null;
+                if (deveAbrirNoNavegadorExterno(url)) {
+                    abrirUrlExternaInterno(url);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                if (deveAbrirNoNavegadorExterno(url)) {
+                    abrirUrlExternaInterno(url);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
             public void onReceivedError(WebView v, int codigo, String descricao, String url) {
-                // ***O caso que interessa: o `server.mjs` não está a correr.***
-                // *Uma página em branco não diz nada; este ecrã diz o que fazer.*
-                if (url != null && url.startsWith("http")) mostrarAjuda("Não consegui falar com o servidor.\n" + descricao);
+                // ***Somente erro do servidor local 127.0.0.1 derruba para tela de ajuda.***
+                if (url != null && url.startsWith("http://127.0.0.1:")) {
+                    mostrarAjuda("Não consegui falar com o servidor.\n" + descricao);
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView v,
+                                        android.webkit.WebResourceRequest request,
+                                        android.webkit.WebResourceError error) {
+                if (request == null || !request.isForMainFrame() || request.getUrl() == null) return;
+                String url = request.getUrl().toString();
+                if (url.startsWith("http://127.0.0.1:")) {
+                    CharSequence desc = error != null ? error.getDescription() : "";
+                    mostrarAjuda("Não consegui falar com o servidor.\n" + desc);
+                }
             }
 
             @Override
@@ -324,12 +437,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * *Espera ate' 25 s que o Node responda em {@code 127.0.0.1:PORTA}.*
+     * *Espera ate' 15 s (30 tentativas de 500 ms) que o Node responda em {@code 127.0.0.1:PORTA}.*
      *
      * @return {@code true} se respondeu
      */
     private boolean esperarNode(Thread threadNode) {
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < 30; i++) {
             try {
                 java.net.Socket s = new java.net.Socket();
                 s.connect(new java.net.InetSocketAddress("127.0.0.1", NodeRuntime.PORTA), 350);
@@ -344,7 +457,7 @@ public class MainActivity extends Activity {
                 try { Thread.sleep(500); } catch (InterruptedException e) { return false; }
             }
         }
-        android.util.Log.w("Roquetify", "Node nao respondeu em 8 s; caindo para ServidorLocal");
+        android.util.Log.w("Roquetify", "Node nao respondeu em 15 s; caindo para ServidorLocal");
         try {
             java.io.File lg = new java.io.File(getFilesDir(), "runtime-v2/node.log");
             if (lg.exists()) {
@@ -494,6 +607,129 @@ public class MainActivity extends Activity {
         }
         b.append('"');
         return b.toString();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_ESCOLHER_ARQUIVO) return;
+        android.webkit.ValueCallback<android.net.Uri[]> cb = callbackArquivo;
+        callbackArquivo = null;
+        if (cb == null) return;
+        android.net.Uri[] resultado = null;
+        try {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                android.content.ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    java.util.List<android.net.Uri> lista = new java.util.ArrayList<>();
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        android.net.Uri u = clip.getItemAt(i) != null ? clip.getItemAt(i).getUri() : null;
+                        if (u != null) lista.add(u);
+                    }
+                    if (!lista.isEmpty()) resultado = lista.toArray(new android.net.Uri[0]);
+                } else if (data.getData() != null) {
+                    resultado = new android.net.Uri[] { data.getData() };
+                } else {
+                    resultado = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "onActivityResult arquivo: " + t);
+        }
+        try {
+            cb.onReceiveValue(resultado);
+        } catch (Throwable ignored) { }
+    }
+
+    private static boolean deveAbrirNoNavegadorExterno(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        return u.startsWith("https://accounts.google.com/")
+                || u.equals("https://accounts.google.com")
+                || u.startsWith("https://accounts.spotify.com/")
+                || u.equals("https://accounts.spotify.com");
+    }
+
+    private boolean abrirUrlExternaInterno(String url) {
+        if (url == null) return false;
+        String limpa = url.trim();
+        if (!limpa.startsWith("https://") || limpa.contains("\r") || limpa.contains("\n")) {
+            return false;
+        }
+        android.net.Uri uri;
+        try {
+            uri = android.net.Uri.parse(limpa);
+            if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())
+                    || uri.getHost() == null || uri.getHost().isEmpty()) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        try {
+            Intent customTab = new Intent(Intent.ACTION_VIEW, uri);
+            Bundle extras = new Bundle();
+            extras.putBinder("android.support.customtabs.extra.SESSION", null);
+            customTab.putExtras(extras);
+            customTab.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF0A0A0D);
+            customTab.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
+            customTab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(customTab);
+            return true;
+        } catch (Throwable t1) {
+            android.util.Log.w("Roquetify", "Custom Tab indisponivel, usando navegador padrao: " + t1);
+            try {
+                Intent navegador = new Intent(Intent.ACTION_VIEW, uri);
+                navegador.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(navegador);
+                return true;
+            } catch (Throwable t2) {
+                android.util.Log.w("Roquetify", "abrirUrlExterna falhou: " + t2);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Ponte nativa `window.RoquetifyNativo` (Onda 8):
+     * - `abrirUrlExterna(url)` (Custom Tabs com fallback para navegador padrao)
+     * - `focarJanela()` (traz a Activity para frente)
+     * - `salvarArquivoTexto(nomeArquivo, mime, conteudo)` (grava em Downloads/Roquetify)
+     */
+    public class RoquetifyNativo {
+        @android.webkit.JavascriptInterface
+        public boolean abrirUrlExterna(String url) {
+            return abrirUrlExternaInterno(url);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void focarJanela() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(MainActivity.this, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Throwable t) {
+                    android.util.Log.w("Roquetify", "focarJanela falhou: " + t);
+                }
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public String salvarArquivoTexto(String nomeArquivo, String mime, String conteudo) {
+            try {
+                return ServidorLocal.Downloads.salvarArquivoTexto(
+                        MainActivity.this, nomeArquivo, mime, conteudo);
+            } catch (Throwable t) {
+                android.util.Log.w("Roquetify", "salvarArquivoTexto falhou: " + t);
+                String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+                return "{\"ok\":false,\"nome\":\""
+                        + ServidorLocal.escaparJson(nomeArquivo == null ? "" : nomeArquivo)
+                        + "\",\"erro\":\"" + ServidorLocal.escaparJson(msg) + "\"}";
+            }
+        }
     }
 
     /**

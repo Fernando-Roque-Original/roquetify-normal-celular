@@ -38,39 +38,124 @@ import {
   normalizarGanhos, ganhosDoPreset, Q_PADRAO
 } from './equalizador.mjs?v=70';
 
+function desconectarSeguro(no, destino) {
+  if (!no || typeof no.disconnect !== 'function') return;
+  try {
+    if (destino !== undefined) no.disconnect(destino);
+    else no.disconnect();
+  } catch {
+    try { no.disconnect(); } catch { /* segue */ }
+  }
+}
+
 /**
- * Cria (uma vez) e mantem a cadeia do equalizador ligada a um elemento <audio>.
+ * Cria (uma vez) e mantem a cadeia do equalizador ligada a um elemento <audio>,
+ * ou plugada no `barramento` Web Audio unico compartilhado (sem chamar
+ * `createMediaElementSource` uma segunda vez).
+ *
+ * Aceita tanto a assinatura classica `criarCadeiaEQ(audio, criarContextoFn)`
+ * quanto `criarCadeiaEQ(audio, { barramento, audioB, aoMudarTimescale, criarContexto, AudioContextCtor })`.
  *
  * Devolve um objeto com metodos; nenhum deles lanca. `disponivel` diz se a
  * cadeia chegou a ser montada — quando `false`, tudo aqui e inerte e o audio
  * segue o caminho normal.
  */
-export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.AudioContext ?? globalThis.webkitAudioContext)()) {
+export function criarCadeiaEQ(audio, criarContextoOuOpcoes, opcoesExtras = {}) {
+  const ehOpcoes =
+    criarContextoOuOpcoes !== null &&
+    typeof criarContextoOuOpcoes === 'object';
+  const opcoes = ehOpcoes
+    ? criarContextoOuOpcoes
+    : (opcoesExtras && typeof opcoesExtras === 'object' ? opcoesExtras : {});
+
+  const barramento = opcoes.barramento ?? null;
+  const audioBConfig = opcoes.audioB ?? null;
+  const aoMudarTimescaleConfig =
+    typeof opcoes.aoMudarTimescale === 'function' ? opcoes.aoMudarTimescale : null;
+
+  const criarContexto = typeof criarContextoOuOpcoes === 'function'
+    ? criarContextoOuOpcoes
+    : typeof opcoes.criarContexto === 'function'
+      ? opcoes.criarContexto
+      : 'AudioContextCtor' in opcoes
+        ? () => (typeof opcoes.AudioContextCtor === 'function' ? new opcoes.AudioContextCtor() : null)
+        : () => new (globalThis.AudioContext ?? globalThis.webkitAudioContext)();
+
   let contexto = null;
   let fonte = null;
   let filtros = [];
   let preampGain = null;
   let limiter = null;
-  let lowpassFiltro = null;
   let panner8d = null;
+  let saidaCadeia = null;
+  let lowpassFiltro = null;
+  let karaokeNos = null;
   let lfo8d = null;
   let lfoGain8d = null;
   let ultimoNo = null;
+  let modoBarramento = false;
+  let estagioFinal = 'direto'; // 'direto' | 'lowpass' | 'karaoke'
   let ligado = false;
   let efeitoAtivo = 'desligado';
   let falha = null;
 
+  function resolverAudioB(override) {
+    const ref = override !== undefined ? override : audioBConfig;
+    if (typeof ref === 'function') {
+      try { return ref(); } catch { return null; }
+    }
+    return ref ?? null;
+  }
+
+  function destinoFinal() {
+    return modoBarramento ? saidaCadeia : contexto?.destination ?? null;
+  }
+
   function desligarLfo8d() {
     if (lfo8d) {
       try { lfo8d.stop(); } catch { /* ja parado */ }
-      try { lfo8d.disconnect(); } catch { /* segue */ }
+      desconectarSeguro(lfo8d);
       lfo8d = null;
     }
     if (lfoGain8d) {
-      try { lfoGain8d.disconnect(); } catch { /* segue */ }
+      desconectarSeguro(lfoGain8d);
       lfoGain8d = null;
     }
     if (panner8d?.pan) panner8d.pan.value = 0;
+  }
+
+  function desmontarEstagioKaraoke() {
+    if (!karaokeNos) return;
+    const {
+      splitter, invertR, sideSum, sideHighpass,
+      bassSum, bassLowpass, karaokeOut,
+    } = karaokeNos;
+    desconectarSeguro(splitter);
+    desconectarSeguro(invertR);
+    desconectarSeguro(sideSum);
+    desconectarSeguro(sideHighpass);
+    desconectarSeguro(bassSum);
+    desconectarSeguro(bassLowpass);
+    desconectarSeguro(karaokeOut);
+    karaokeNos = null;
+  }
+
+  function restaurarBypassDireto() {
+    const dest = destinoFinal();
+    if (!ultimoNo || !dest) {
+      estagioFinal = 'direto';
+      return;
+    }
+    if (estagioFinal === 'lowpass') {
+      desconectarSeguro(ultimoNo, lowpassFiltro);
+      desconectarSeguro(lowpassFiltro, dest);
+      ultimoNo.connect(dest);
+    } else if (estagioFinal === 'karaoke') {
+      desconectarSeguro(ultimoNo, karaokeNos?.splitter);
+      desmontarEstagioKaraoke();
+      ultimoNo.connect(dest);
+    }
+    estagioFinal = 'direto';
   }
 
   /**
@@ -82,19 +167,34 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
    * intacto.
    */
   function garantirCadeia() {
-    if (contexto && fonte) return true;
+    if (contexto && filtros.length && (modoBarramento || fonte)) return true;
     if (falha) return false;
     try {
-      contexto = criarContexto();
-      if (!contexto || typeof contexto.createMediaElementSource !== 'function') {
-        falha = 'Web Audio API não disponível.';
-        contexto = null;
-        return false;
+      if (barramento && typeof barramento.garantirMontado === 'function') {
+        if (!barramento.garantirMontado()) {
+          falha = barramento.motivo ?? 'Barramento de áudio indisponível.';
+          return false;
+        }
+        const info = barramento.obterAnalisadores?.();
+        contexto = info?.contexto ?? barramento.contexto ?? null;
+        if (!contexto || typeof contexto.createBiquadFilter !== 'function') {
+          falha = 'Web Audio API não disponível no barramento.';
+          contexto = null;
+          return false;
+        }
+        modoBarramento = true;
+      } else {
+        contexto = criarContexto();
+        if (!contexto || typeof contexto.createMediaElementSource !== 'function') {
+          falha = 'Web Audio API não disponível.';
+          contexto = null;
+          return false;
+        }
+        fonte = contexto.createMediaElementSource(audio);
+        modoBarramento = false;
       }
 
-      fonte = contexto.createMediaElementSource(audio);
-
-      // A cadeia: fonte -> filtro[0] -> ... -> filtro[9] -> [preamp] -> [limiter] -> [panner] -> destino.
+      // A cadeia: [fonte|entradaEQ] -> filtro[0] -> ... -> filtro[9] -> [preamp] -> [limiter] -> [panner] -> [destino|saidaCadeia].
       // Em ambientes/mocks minimos (sem createGain/createDynamicsCompressor), liga direto
       // filtro[9] -> contexto.destination preservando compatibilidade total.
       filtros = BANDAS.map((hz, i) => {
@@ -106,8 +206,15 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
         return f;
       });
 
-      let anterior = fonte;
-      for (const f of filtros) { anterior.connect(f); anterior = f; }
+      let anterior = modoBarramento ? filtros[0] : fonte;
+      if (modoBarramento) {
+        for (let i = 1; i < filtros.length; i += 1) {
+          anterior.connect(filtros[i]);
+          anterior = filtros[i];
+        }
+      } else {
+        for (const f of filtros) { anterior.connect(f); anterior = f; }
+      }
 
       if (typeof contexto.createGain === 'function') {
         preampGain = contexto.createGain();
@@ -136,45 +243,175 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
       }
 
       ultimoNo = anterior;
-      // A RECONEXAO AO DESTINO E O PASSO QUE, SE FALTAR, SILENCIA O PLAYER.
-      anterior.connect(contexto.destination);
+
+      if (modoBarramento) {
+        if (typeof contexto.createGain === 'function') {
+          saidaCadeia = contexto.createGain();
+          if (saidaCadeia?.gain) saidaCadeia.gain.value = 1;
+          ultimoNo.connect(saidaCadeia);
+        } else {
+          saidaCadeia = ultimoNo;
+        }
+        const inseriu = barramento.inserirProcessador(filtros[0], saidaCadeia);
+        if (!inseriu) {
+          throw new Error('Não foi possível inserir a cadeia EQ no barramento.');
+        }
+      } else {
+        // A RECONEXAO AO DESTINO E O PASSO QUE, SE FALTAR, SILENCIA O PLAYER.
+        anterior.connect(contexto.destination);
+      }
+
+      estagioFinal = 'direto';
       return true;
     } catch (erro) {
       falha = erro?.message ?? 'Não foi possível iniciar o equalizador.';
-      // Estado limpo: se a fonte foi criada mas a cadeia falhou no meio, o
-      // audio JA sai pela AudioContext — entao tentamos ao menos ligar direto
-      // no destino, para nao deixar silencio.
-      try { fonte?.connect(contexto.destination); } catch { /* sem saida */ }
+      // Estado limpo: se a fonte foi criada no modo standalone mas a cadeia falhou
+      // no meio, o audio JA sai pela AudioContext — entao tentamos ao menos ligar
+      // direto no destino, para nao deixar silencio.
+      if (!modoBarramento) {
+        try { fonte?.connect(contexto.destination); } catch { /* sem saida */ }
+      }
+      contexto = null;
       fonte = null;
       filtros = [];
       preampGain = null;
       limiter = null;
       lowpassFiltro = null;
+      karaokeNos = null;
       panner8d = null;
+      saidaCadeia = null;
       ultimoNo = null;
+      modoBarramento = false;
+      estagioFinal = 'direto';
       return false;
     }
   }
 
   function aplicarLowpass(ativoLowpass, valores) {
     if (!ativoLowpass) {
-      if (lowpassFiltro && contexto) {
-        lowpassFiltro.frequency.value = 20000;
-        if (lowpassFiltro.Q) lowpassFiltro.Q.value = 0.707;
+      if (estagioFinal === 'lowpass') {
+        restaurarBypassDireto();
       }
       return;
     }
     if (!garantirCadeia()) return;
-    if (!lowpassFiltro && ultimoNo && contexto) {
+    const dest = destinoFinal();
+    if (!ultimoNo || !contexto || !dest) return;
+
+    if (estagioFinal === 'karaoke') {
+      restaurarBypassDireto();
+    }
+
+    if (!lowpassFiltro) {
       lowpassFiltro = contexto.createBiquadFilter();
       lowpassFiltro.type = 'lowpass';
-      try { ultimoNo.disconnect(contexto.destination); } catch { /* segue */ }
-      ultimoNo.connect(lowpassFiltro);
-      lowpassFiltro.connect(contexto.destination);
     }
-    if (lowpassFiltro) {
-      lowpassFiltro.frequency.value = valores?.frequency ?? 900;
-      if (lowpassFiltro.Q) lowpassFiltro.Q.value = valores?.Q ?? 0.9;
+    lowpassFiltro.frequency.value = valores?.frequency ?? 900;
+    if (lowpassFiltro.Q) lowpassFiltro.Q.value = valores?.Q ?? 0.9;
+
+    if (estagioFinal !== 'lowpass') {
+      try {
+        desconectarSeguro(ultimoNo, dest);
+        desconectarSeguro(lowpassFiltro);
+        ultimoNo.connect(lowpassFiltro);
+        lowpassFiltro.connect(dest);
+        estagioFinal = 'lowpass';
+      } catch {
+        try {
+          desconectarSeguro(ultimoNo);
+          ultimoNo.connect(dest);
+        } catch { /* segue */ }
+        estagioFinal = 'direto';
+      }
+    }
+  }
+
+  function aplicarKaraoke(ativoKaraoke, valores) {
+    if (!ativoKaraoke) {
+      if (estagioFinal === 'karaoke') {
+        restaurarBypassDireto();
+      }
+      return;
+    }
+    if (!garantirCadeia()) return;
+    const dest = destinoFinal();
+    if (
+      !ultimoNo ||
+      !contexto ||
+      !dest ||
+      typeof contexto.createChannelSplitter !== 'function' ||
+      typeof contexto.createGain !== 'function' ||
+      typeof contexto.createBiquadFilter !== 'function'
+    ) {
+      return;
+    }
+
+    const cutoffHz = valores?.bassCutoffHz ?? 160;
+    const vocalReduction = valores?.vocalReduction ?? 1;
+
+    if (estagioFinal === 'lowpass') {
+      restaurarBypassDireto();
+    }
+
+    if (estagioFinal === 'karaoke' && karaokeNos) {
+      if (karaokeNos.invertR?.gain) karaokeNos.invertR.gain.value = -vocalReduction;
+      if (karaokeNos.sideHighpass?.frequency) karaokeNos.sideHighpass.frequency.value = cutoffHz;
+      if (karaokeNos.bassLowpass?.frequency) karaokeNos.bassLowpass.frequency.value = cutoffHz;
+      return;
+    }
+
+    try {
+      // Mid-Side OOPS real com preservação de bumbo e sub-grave mono (<= 160 Hz):
+      //   Ramo Side (voz central cancelada): ChannelSplitter(2) -> L + (-1 * R) -> highpass(160 Hz)
+      //   Ramo Mono Bass (graves preservados): ChannelSplitter(2) -> 0.5 * (L + R) -> lowpass(160 Hz)
+      const splitter = contexto.createChannelSplitter(2);
+      const invertR = contexto.createGain();
+      const sideSum = contexto.createGain();
+      const sideHighpass = contexto.createBiquadFilter();
+      const bassSum = contexto.createGain();
+      const bassLowpass = contexto.createBiquadFilter();
+      const karaokeOut = contexto.createGain();
+
+      invertR.gain.value = -vocalReduction;
+      sideSum.gain.value = 0.7071;
+      sideHighpass.type = 'highpass';
+      sideHighpass.frequency.value = cutoffHz;
+      if (sideHighpass.Q) sideHighpass.Q.value = 0.707;
+
+      bassSum.gain.value = 0.5;
+      bassLowpass.type = 'lowpass';
+      bassLowpass.frequency.value = cutoffHz;
+      if (bassLowpass.Q) bassLowpass.Q.value = 0.707;
+
+      karaokeOut.gain.value = 1;
+
+      splitter.connect(sideSum, 0);
+      splitter.connect(invertR, 1);
+      invertR.connect(sideSum);
+      sideSum.connect(sideHighpass);
+      sideHighpass.connect(karaokeOut);
+
+      splitter.connect(bassSum, 0);
+      splitter.connect(bassSum, 1);
+      bassSum.connect(bassLowpass);
+      bassLowpass.connect(karaokeOut);
+
+      karaokeOut.connect(dest);
+      desconectarSeguro(ultimoNo, dest);
+      ultimoNo.connect(splitter);
+
+      karaokeNos = {
+        splitter, invertR, sideSum, sideHighpass,
+        bassSum, bassLowpass, karaokeOut,
+      };
+      estagioFinal = 'karaoke';
+    } catch {
+      desmontarEstagioKaraoke();
+      try {
+        desconectarSeguro(ultimoNo);
+        ultimoNo.connect(dest);
+      } catch { /* segue */ }
+      estagioFinal = 'direto';
     }
   }
 
@@ -196,23 +433,43 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
     }
   }
 
-  function aplicarTimescale(speed, preservesPitch) {
-    if (!audio) return;
+  function aplicarTimescaleEmElemento(el, speed, preservesPitch) {
+    if (!el || typeof el !== 'object') return;
     try {
-      if ('preservesPitch' in audio) audio.preservesPitch = preservesPitch;
-      if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = preservesPitch;
-      if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = preservesPitch;
-      audio.defaultPlaybackRate = speed;
-      audio.playbackRate = speed;
+      if ('preservesPitch' in el) el.preservesPitch = preservesPitch;
+      if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = preservesPitch;
+      if ('mozPreservesPitch' in el) el.mozPreservesPitch = preservesPitch;
+      el.defaultPlaybackRate = speed;
+      el.playbackRate = speed;
     } catch { /* elemento sintetico em teste */ }
   }
 
+  function aplicarTimescale(speed, preservesPitch, opcoesChamada = {}) {
+    const manterTomOriginal = Boolean(preservesPitch);
+    aplicarTimescaleEmElemento(audio, speed, manterTomOriginal);
+    const elB = resolverAudioB(opcoesChamada?.audioB);
+    if (elB && elB !== audio) {
+      aplicarTimescaleEmElemento(elB, speed, manterTomOriginal);
+    }
+    const cb = typeof opcoesChamada?.aoMudarTimescale === 'function'
+      ? opcoesChamada.aoMudarTimescale
+      : aoMudarTimescaleConfig;
+    if (typeof cb === 'function') {
+      try {
+        cb({ velocidade: speed, manterTomOriginal });
+      } catch { /* callback opcional nao pode derrubar o DSP */ }
+    }
+  }
+
   return {
-    get disponivel() { return Boolean(contexto && fonte && filtros.length); },
+    get disponivel() { return Boolean(contexto && filtros.length && (modoBarramento || fonte)); },
     get motivo() { return falha; },
     get ligado() { return ligado; },
     get contexto() { return contexto; },
     get efeitoAtivo() { return efeitoAtivo; },
+    get lowpassAtivo() { return estagioFinal === 'lowpass'; },
+    get karaokeAtivo() { return estagioFinal === 'karaoke'; },
+    get estagioFinal() { return estagioFinal; },
 
     /** Aplica ganhos e estado. Devolve `true` quando a cadeia esta ativa. */
     aplicar(estado) {
@@ -241,14 +498,21 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
       return true;
     },
 
-    /** Aplica um efeito de estudio validado (nightcore, vaporwave, oito_d, lowpass ou desligado). */
-    aplicarEfeitoDSP(nome = 'desligado', entrada = {}) {
+    /** Aplica um efeito de estudio validado (nightcore, vaporwave, oito_d, lowpass, karaoke ou desligado). */
+    aplicarEfeitoDSP(nome = 'desligado', entrada = {}, opcoesChamada = {}) {
       const alvo = String(nome || 'desligado');
+      const eraTimescale = efeitoAtivo === 'nightcore' || efeitoAtivo === 'vaporwave';
+      const opts = {
+        audioB: opcoesChamada?.audioB ?? entrada?.audioB,
+        aoMudarTimescale: opcoesChamada?.aoMudarTimescale ?? entrada?.aoMudarTimescale,
+      };
+
       if (alvo === 'desligado' || alvo === 'off' || alvo === 'nenhum') {
         efeitoAtivo = 'desligado';
         desligarLfo8d();
         aplicarLowpass(false);
-        aplicarTimescale(1, true);
+        aplicarKaraoke(false);
+        aplicarTimescale(1, true, opts);
         return { ok: true, efeito: 'desligado', valores: {} };
       }
       const res = validarEfeitoDSP(alvo, entrada);
@@ -256,21 +520,27 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
       efeitoAtivo = alvo;
       desligarLfo8d();
       aplicarLowpass(false);
+      aplicarKaraoke(false);
       if (res.tipo === 'timescale') {
-        aplicarTimescale(res.valores.speed, Boolean(res.valores.preservesPitch));
+        aplicarTimescale(res.valores.speed, Boolean(res.valores.preservesPitch), opts);
       } else {
-        aplicarTimescale(1, true);
+        if (eraTimescale) {
+          aplicarTimescale(1, true, opts);
+        }
         if (res.tipo === 'rotation') aplicarRotacao8d(true, res.valores);
         else if (res.tipo === 'lowpass') aplicarLowpass(true, res.valores);
+        else if (res.tipo === 'karaoke') aplicarKaraoke(true, res.valores);
       }
       return { ok: res.ok, efeito: alvo, tag: res.tag, valores: res.valores };
     },
 
-    /** Reaplica velocidade de timescale (nightcore/vaporwave) apos troca de faixa. */
-    reaplicarTimescaleSeAtivo() {
+    /** Reaplica velocidade de timescale (nightcore/vaporwave) apos troca de faixa em ambos os decks. */
+    reaplicarTimescaleSeAtivo(opcoesChamada = {}) {
       if (efeitoAtivo === 'nightcore' || efeitoAtivo === 'vaporwave') {
         const res = validarEfeitoDSP(efeitoAtivo);
-        if (res.valores) aplicarTimescale(res.valores.speed, Boolean(res.valores.preservesPitch));
+        if (res.valores) {
+          aplicarTimescale(res.valores.speed, Boolean(res.valores.preservesPitch), opcoesChamada);
+        }
       }
     },
 
@@ -279,13 +549,14 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
       return filtros[indice]?.gain.value ?? 0;
     },
 
-    /** Desliga sem desmontar: os filtros vao a zero. */
+    /** Desliga sem desmontar: os filtros vao a zero e efeitos de estagio fazem bypass fisico. */
     desligar() {
       ligado = false;
       for (const f of filtros) f.gain.value = 0;
       if (preampGain?.gain) preampGain.gain.value = 1;
       desligarLfo8d();
       aplicarLowpass(false);
+      aplicarKaraoke(false);
       if (efeitoAtivo === 'nightcore' || efeitoAtivo === 'vaporwave') {
         aplicarTimescale(1, true);
       }
@@ -293,6 +564,9 @@ export function criarCadeiaEQ(audio, criarContexto = () => new (globalThis.Audio
     },
   };
 }
+
+/** Alias explicito da API de estúdio para `criarCadeiaEQ`. */
+export const criarCadeiaDeEqualizador = criarCadeiaEQ;
 
 /** Os ganhos de um preset, prontos para aplicar. Reexportado por conveniencia. */
 export { ganhosDoPreset, PRESETS };

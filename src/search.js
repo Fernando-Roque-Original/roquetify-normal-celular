@@ -185,7 +185,7 @@ export class RemoteMusicService {
     signal?.throwIfAborted();
     // *`expandida` ENTRA na chave de cache* — *sem isso, ligar o botao devolvia
     // a resposta guardada da busca normal, e o botao parecia nao fazer nada.*
-    const key = JSON.stringify([String(query).trim().toLocaleLowerCase('pt-BR'), category, offset, limit, Boolean(this.youtubeKey()), Boolean(expandida)]);
+    const key = JSON.stringify(["v2", String(query).trim().toLocaleLowerCase('pt-BR'), category, offset, limit, Boolean(this.youtubeKey()), Boolean(expandida)]);
     const cached = this.cache.get(key);
     if (cached) return cached;
     const params = new URLSearchParams({ q: query, category, offset: String(offset), limit: String(limit) });
@@ -221,31 +221,14 @@ export class RemoteMusicService {
   }
 }
 
-export function mergeSearchResults(localResult, remoteResult, { category = "all", offset = 0, limit = 8 } = {}) {
+export function mergeSearchResults(localResult, remoteResult, { category = "all", offset = 0, limit = 8, userItems = [] } = {}) {
+  const safeUserItems = offset === 0 && Array.isArray(userItems)
+    ? userItems.map((item, index) => ({ ...item, score: 20000 - index }))
+    : [];
   const remoteItems = (remoteResult?.items ?? []).map((item, index) => ({ ...item, score: 10000 - offset - index }));
   const localItems = remoteResult ? [] : (localResult?.allItems ?? []);
   const seen = new Set();
-  const merged = [...remoteItems, ...localItems].filter((item) => {
-    // ----------------------------------------------------------------------
-    // O `type` FAZ PARTE DA CHAVE — o mesmo defeito do servidor, no cliente
-    // ----------------------------------------------------------------------
-    //
-    // Esta chave era `nome|artista`, sem o tipo. E o mesmo defeito que existia
-    // em `deduplicarPorIdentidade` no `rank.mjs`, no mesmo par de itens:
-    //
-    //     [artists] "Envolver"  Anitta   (perfil)
-    //     [tracks ] "Envolver"  Anitta   (faixa)
-    //
-    // Um perfil e uma faixa nao sao duas copias da mesma coisa: sao duas
-    // NATUREZAS. Fundir as duas esconde uma delas — e a que sumia aqui era a
-    // FAIXA, porque o filtro compara com o que ja entrou.
-    //
-    // Havia um agravante neste arquivo. O servidor JA manda a lista
-    // deduplicada, entao em teoria esta segunda passada nao acharia nada para
-    // fundir. So que `remoteItems` e `localItems` vem de fontes DIFERENTES —
-    // o catalogo remoto e a biblioteca local do usuario. A mesma musica nos
-    // dois lugares e exatamente o caso que esta funcao existe para resolver,
-    // e ali a chave sem tipo fundia coisas que nao sao a mesma.
+  const merged = [...safeUserItems, ...remoteItems, ...localItems].filter((item) => {
     const key = `${item.type ?? ""}|${normalizeText(item.name)}|${normalizeText(item.creator)}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -309,12 +292,14 @@ export function mergeSearchResults(localResult, remoteResult, { category = "all"
 
   const sections = Object.fromEntries(CATEGORY_ORDER.map((type) => {
     const items = type === "artists" ? artistasVisiveis : merged.filter((item) => item.type === type);
-    return [type, { items: items.slice(0, 4), total: items.length }];
+    const maxSecao = type === "videos" ? 8 : 4;
+    return [type, { items: items.slice(0, maxSecao), total: items.length }];
   }));
+  const melhorNaoVideo = category === "all" ? merged.find((item) => item.type !== "videos") : null;
   return {
     query: localResult.query, category,
     total: merged.length + (remoteResult?.nextOffset !== null && remoteResult?.nextOffset !== undefined ? 1 : 0),
-    topResult: artistaNaLista ?? merged[0] ?? null,
+    topResult: artistaNaLista ?? melhorNaoVideo ?? merged[0] ?? null,
     artistMatch,
     items: remoteResult ? merged : merged.slice(offset, offset + limit),
     allItems: merged,

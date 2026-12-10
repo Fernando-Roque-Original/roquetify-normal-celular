@@ -472,6 +472,11 @@ export const BATIDA_CAI_S = 0.18;
  * @param {number} [opcoes.limiar=BATIDA_LIMIAR]  *o multiplo da media*
  * @param {number} [opcoes.memoriaS=BATIDA_MEMORIA_S]  *a janela da media*
  */
+const BATIDA_DECAIMENTO_TAU_S = 0.115;
+const BATIDA_EXP_FIM = Math.exp(-BATIDA_CAI_S / BATIDA_DECAIMENTO_TAU_S);
+const BATIDA_REFRATARIO_S = 0.07;
+const CHOQUE_DURACAO_S = 0.34;
+
 export function criarDetetorDeBatida({
   limiar = BATIDA_LIMIAR,
   memoriaS = BATIDA_MEMORIA_S,
@@ -480,21 +485,34 @@ export function criarDetetorDeBatida({
   let anterior = null;
   /** **A media movel do fluxo** — *a referencia do limiar adaptativo.* */
   let media = 0;
-  /** **O pico corrente: 1 na batida, e cai a partir dali.** *E' o que o desenho consome.* */
+  /** **O pico corrente: 0.68..1 na batida, e decai exponencialmente ate' 0.** *E' o que o desenho consome.* */
   let pico = 0;
+  let picoInicial = 0;
+  let energiaPico = 0;
   /** *Quantas batidas desde o inicio — para a sonda e para os testes.* */
   let batidas = 0;
+  /** *Janela refrataria leve (~70ms) anti-duplo-disparo.* */
+  let refratarioS = 0;
+  /** *Energia suavizada de sub-grave (bandas 0..5, 0..1).* */
+  let subGrave = 0;
+  /** *Energia suavizada de presenca/brilho nos agudos (bandas 26..44, 0..1).* */
+  let agudos = 0;
+  /** *Progresso da onda de choque radial (0..1 em ~340ms, zera ao concluir).* */
+  let choque = 0;
+  let choqueAtivo = false;
 
   /**
    * Consome um quadro de bytes e devolve o quanto a batida esta' a acontecer.
    *
    * @param {Uint8Array|number[]} bytes  o `getByteFrequencyData`, `0..255`
    * @param {number} dt  segundos desde o quadro anterior
-   * @returns {number} `0..1` — *1 no instante da batida, e decai.*
+   * @returns {number} `0..1` — *pico no instante da batida, e decai.*
    */
   function atualizar(bytes, dt) {
-    const n = bytes.length;
-    const passo = Math.max(1e-4, dt);
+    const n = bytes?.length ?? 0;
+    const passo = Math.max(1e-4, Number.isFinite(dt) ? dt : 1 / 30);
+
+    if (n <= 0) return pico;
 
     // ***O PRIMEIRO QUADRO NAO TEM ANTERIOR.*** *Um fluxo contra o vazio daria
     // um pico falso no arranque — e' por isso que ele so' guarda e sai.*
@@ -504,28 +522,110 @@ export function criarDetetorDeBatida({
       return pico;
     }
 
-    // ***O FLUXO ESPECTRAL — *a soma SO' das subidas.***
+    // ***O FLUXO ESPECTRAL PONDERADO — *a soma SO' das subidas.***
+    // Em espectros reais (>= 24 bandas): prioriza Sub-Grave/Bumbo (0..7: 2.4x)
+    // e Caixa/Ataque (12..24: 1.2x), atenuando chiado de prato/hiss (32..47: 0.45x).
+    // Em arrays curtos (< 24) mantem peso uniforme 1.0 para compatibilidade sintetica.
+    const ponderado = n >= 24;
     let fluxo = 0;
+    let somaSub = 0;
+    let contSub = 0;
+    let somaAgudos = 0;
+    let contAgudos = 0;
+    const fimSub = Math.min(5, n - 1);
+    const iniAg = ponderado ? 26 : Math.floor(n * 0.6);
+    const fimAg = ponderado ? Math.min(44, n - 1) : n - 1;
+
     for (let i = 0; i < n; i++) {
-      const d = bytes[i] - anterior[i];
-      if (d > 0) fluxo += d;
-      anterior[i] = bytes[i];
+      const atual = bytes[i];
+      const d = atual - anterior[i];
+      if (d > 0) {
+        let peso = 1;
+        if (ponderado) {
+          if (i <= 7) peso = 2.4;
+          else if (i >= 12 && i <= 24) peso = 1.2;
+          else if (i >= 32) peso = 0.45;
+        }
+        fluxo += d * peso;
+      }
+      anterior[i] = atual;
+      if (i <= fimSub) {
+        somaSub += atual;
+        contSub++;
+      }
+      if (i >= iniAg && i <= fimAg) {
+        somaAgudos += atual;
+        contAgudos++;
+      }
     }
+
+    // ***ENERGIA SUAVIZADA DE SUB-GRAVE E AGUDOS (0..1).***
+    const alvoSub = contSub > 0 ? Math.max(0, Math.min(1, somaSub / (contSub * 255))) : 0;
+    const kSub = 1 - Math.exp(-passo / (alvoSub > subGrave ? 0.025 : 0.12));
+    subGrave += (alvoSub - subGrave) * kSub;
+    if (subGrave < 1e-4) subGrave = 0;
+
+    const alvoAg = contAgudos > 0 ? Math.max(0, Math.min(1, somaAgudos / (contAgudos * 255))) : 0;
+    const kAg = 1 - Math.exp(-passo / (alvoAg > agudos ? 0.02 : 0.09));
+    agudos += (alvoAg - agudos) * kAg;
+    if (agudos < 1e-4) agudos = 0;
 
     // ***A MEDIA MOVEL.*** *Ela sobe depressa no arranque (para o limiar achar
     // a escala da faixa) e depois acompanha.*
     const k = 1 - Math.exp(-passo / memoriaS);
     media += (fluxo - media) * k;
 
+    // ***JANELA REFRATARIA LEVE (~70ms).***
+    if (refratarioS > 0) refratarioS = Math.max(0, refratarioS - passo);
+
     // ***O LIMIAR ADAPTATIVO.*** *O piso existe porque a media pode ser ~0
     // no silencio, e um limiar de zero dispara com o ruido de fundo.*
     const corte = Math.max(BATIDA_PISO, media * limiar);
+    let disparouChoque = false;
+
     if (fluxo > corte) {
-      pico = 1;
-      batidas++;
-    } else {
-      // *E ele CAI — *uma batida e' um instante. Sem isto ficaria preso em 1.*
-      pico = Math.max(0, pico - passo / BATIDA_CAI_S);
+      const excesso = (fluxo - corte) / Math.max(corte, 1);
+      const intensidade = Math.min(1, 0.68 + 0.32 * Math.min(1, excesso));
+      const podeDisparar = refratarioS <= 0 || (fluxo > corte * 2.2 && intensidade > pico + 0.15);
+      if (podeDisparar) {
+        picoInicial = Math.max(pico, intensidade);
+        energiaPico = 1;
+        pico = picoInicial;
+        batidas++;
+        refratarioS = BATIDA_REFRATARIO_S;
+        if (intensidade >= 0.72 && (!choqueAtivo || choque > 0.35)) {
+          choqueAtivo = true;
+          choque = Math.min(0.5, Math.max(0.03, passo / CHOQUE_DURACAO_S));
+          disparouChoque = true;
+        }
+      } else if (pico > 0) {
+        // Durante o refratario, continua o decaimento musical suave.
+        energiaPico *= Math.exp(-passo / BATIDA_DECAIMENTO_TAU_S);
+        if (energiaPico <= BATIDA_EXP_FIM + 1e-9) {
+          energiaPico = 0;
+          pico = 0;
+        } else {
+          pico = picoInicial * ((energiaPico - BATIDA_EXP_FIM) / (1 - BATIDA_EXP_FIM));
+        }
+      }
+    } else if (pico > 0) {
+      // *Decaimento exponencial musical suave (`tau = 115ms`), fechando em 0 em `BATIDA_CAI_S`.*
+      energiaPico *= Math.exp(-passo / BATIDA_DECAIMENTO_TAU_S);
+      if (energiaPico <= BATIDA_EXP_FIM + 1e-9) {
+        energiaPico = 0;
+        pico = 0;
+      } else {
+        pico = picoInicial * ((energiaPico - BATIDA_EXP_FIM) / (1 - BATIDA_EXP_FIM));
+      }
+    }
+
+    // ***ONDA DE CHOQUE RADIAL: avanca 0 -> 1 em ~340ms e reseta a 0 ao concluir.***
+    if (choqueAtivo && !disparouChoque) {
+      choque += passo / CHOQUE_DURACAO_S;
+      if (choque >= 1) {
+        choque = 0;
+        choqueAtivo = false;
+      }
     }
 
     return pico;
@@ -536,7 +636,14 @@ export function criarDetetorDeBatida({
     anterior = null;
     media = 0;
     pico = 0;
+    picoInicial = 0;
+    energiaPico = 0;
     batidas = 0;
+    refratarioS = 0;
+    subGrave = 0;
+    agudos = 0;
+    choque = 0;
+    choqueAtivo = false;
   }
 
   return {
@@ -545,6 +652,9 @@ export function criarDetetorDeBatida({
     get pico() { return pico; },
     get media() { return media; },
     get batidas() { return batidas; },
+    get subGrave() { return subGrave; },
+    get agudos() { return agudos; },
+    get choque() { return choque; },
   };
 }
 

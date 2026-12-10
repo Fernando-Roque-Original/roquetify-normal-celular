@@ -24,7 +24,7 @@ const normalize = (value) => String(value ?? '').normalize('NFD').replace(/[\u03
  * Quem chama pode disparar `prepare` quando faltarem alguns segundos para o
  * fim (ver `talvezPrepararProxima` em app.js) e no `ended` apenas `consume`.
  */
-export function createQueueContinuation({ search, apply, status = () => {}, timeoutMs = 10000 }) {
+export function createQueueContinuation({ search, fetchSameArtist = null, apply, status = () => {}, timeoutMs = 10000 }) {
   let active = null;
   /** Resultado já resolvido e pronto para tocar, guardado por id do seed. */
   let pronto = null;
@@ -54,12 +54,30 @@ export function createQueueContinuation({ search, apply, status = () => {}, time
 
     request.promise = (async () => {
       try {
-        const result = await search(seed.creator, { category: 'tracks', limit: 20 }, signal);
-        if (signal.aborted) return null;
-        const item = result?.items?.find((item) => item?.streamUrl && !blocked.has(item.id) && !item.unavailable && !item.isLive &&
-          (!item.type || item.type === 'tracks') && !['preview', 'partial', 'live'].includes(item.playbackScope) &&
-          !(Number(item.previewSeconds) > 0 || Number(item.truncatedAt) > 0) &&
-          normalize(item.creator) === normalize(seed.creator));
+        const isEligible = (cand, requireExactCreator) => {
+          if (!cand?.streamUrl || blocked.has(cand.id) || cand.unavailable || cand.isLive) return false;
+          if (cand.type && cand.type !== 'tracks') return false;
+          if (['preview', 'partial', 'live'].includes(cand.playbackScope)) return false;
+          if (Number(cand.previewSeconds) > 0 || Number(cand.truncatedAt) > 0) return false;
+          if (!requireExactCreator) return true;
+          return normalize(cand.creator) === normalize(seed.creator);
+        };
+
+        let item = null;
+        if (typeof fetchSameArtist === 'function') {
+          try {
+            const sameRes = await fetchSameArtist(seed, signal);
+            if (signal.aborted) return null;
+            item = sameRes?.items?.find((cand) => isEligible(cand, false)) ?? null;
+          } catch {
+            item = null;
+          }
+        }
+        if (!item && !signal.aborted) {
+          const result = await search(seed.creator, { category: 'tracks', limit: 20 }, signal);
+          if (signal.aborted) return null;
+          item = result?.items?.find((cand) => isEligible(cand, true)) ?? null;
+        }
         // Só guarda se ainda for a requisição vigente — uma troca de faixa
         // no meio do caminho não pode entregar a continuação da faixa antiga.
         if (active === request && item) pronto = { seedId: seed.id, item };

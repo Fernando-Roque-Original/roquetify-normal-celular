@@ -22,9 +22,14 @@ function normalizarParteChave(valor) {
 export function chaveItemFila(track) {
   if (!track || typeof track !== "object") return "";
 
+  const entryId =
+    typeof track.entryId === "string" && track.entryId.trim()
+      ? track.entryId.trim()
+      : "";
+
   if (track.id !== undefined && track.id !== null) {
     const id = String(track.id).trim();
-    if (id) return id;
+    if (id) return entryId ? `${id}\0${entryId}` : id;
   }
 
   const titulo = normalizarParteChave(track.title ?? track.name ?? "");
@@ -35,15 +40,16 @@ export function chaveItemFila(track) {
   );
 
   if (titulo || artista) {
-    return `${titulo}|${artista}`;
+    const base = `${titulo}|${artista}`;
+    return entryId ? `${base}\0${entryId}` : base;
   }
 
   if (track.videoId !== undefined && track.videoId !== null) {
     const vid = String(track.videoId).trim();
-    if (vid) return vid;
+    if (vid) return entryId ? `${vid}\0${entryId}` : vid;
   }
 
-  return "";
+  return entryId;
 }
 
 function embaralharFisherYates(lista, rng) {

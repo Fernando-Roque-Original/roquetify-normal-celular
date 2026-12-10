@@ -78,6 +78,7 @@ import { CURVA_PADRAO } from './crossfade.mjs?v=73';
 export function criarMotorDeCrossfade({
   audioA,
   audioB,
+  barramento: barramentoCompartilhado = null,
   criarContexto = () => new (globalThis.AudioContext ?? globalThis.webkitAudioContext)(),
   tickMs = TICK_MS,
   curva = CURVA_PADRAO,
@@ -89,18 +90,24 @@ export function criarMotorDeCrossfade({
   let fonteB = null;
   let ganhoA = null;
   let ganhoB = null;
-  let barramento = null;
+  let mixBus = null;
   let mestre = null;
   let falha = null;
   let idDoTick = null;
+  let usandoBarramentoCompartilhado = false;
   // O EQ se pendura aqui quando (e so quando) tiver ganho a aplicar. O motor
   // nao sabe o que ele faz — so onde ele entra.
   let noDoEQ = null;
+  let saidaDoEQ = null;
 
   const controle = criarControleDeCrossfade({ curva, tickMs });
 
   /**
    * Monta o grafo, se ainda nao existir.
+   *
+   * Quando `barramento` compartilhado e fornecido, reutiliza `fadeGainA`,
+   * `fadeGainB`, `mixBus` e `mestre` do mesmo `AudioContext` — eliminando a
+   * chamada conflitante de `createMediaElementSource`.
    *
    * O `try` envolve TUDO: navegador sem `AudioContext`, politica que bloqueia,
    * `createMediaElementSource` que lanca porque o elemento ja tem fonte — todos
@@ -109,6 +116,41 @@ export function criarMotorDeCrossfade({
   function montar() {
     if (contexto) return true;
     if (falha) return false;
+
+    if (barramentoCompartilhado && typeof barramentoCompartilhado.garantirMontado === 'function') {
+      try {
+        if (!barramentoCompartilhado.garantirMontado()) {
+          falha = barramentoCompartilhado.motivo ?? 'Barramento de audio indisponivel.';
+          return false;
+        }
+        if (audioB) {
+          barramentoCompartilhado.conectarDeckB?.(audioB);
+        }
+        const info = barramentoCompartilhado.obterAnalisadores?.();
+        if (!info?.contexto || !info?.fadeGainA || !info?.fadeGainB || !info?.barramento || !info?.mestre) {
+          falha = 'Barramento de audio incompleto para crossfade.';
+          return false;
+        }
+        contexto = info.contexto;
+        ganhoA = info.fadeGainA;
+        ganhoB = info.fadeGainB;
+        mixBus = info.barramento;
+        mestre = info.mestre;
+        usandoBarramentoCompartilhado = true;
+        if (noDoEQ) {
+          barramentoCompartilhado.inserirProcessador?.(noDoEQ, saidaDoEQ ?? noDoEQ);
+        }
+        return true;
+      } catch (erro) {
+        falha = erro?.message ?? 'Nao foi possivel conectar crossfade ao barramento.';
+        contexto = null;
+        ganhoA = null; ganhoB = null;
+        mixBus = null; mestre = null;
+        usandoBarramentoCompartilhado = false;
+        return false;
+      }
+    }
+
     if (!audioA || !audioB) { falha = 'Faltam os dois elementos de audio.'; return false; }
 
     try {
@@ -130,10 +172,10 @@ export function criarMotorDeCrossfade({
       ganhoA.gain.value = 1;
       ganhoB.gain.value = 0;
 
-      barramento = contexto.createGain();
+      mixBus = contexto.createGain();
       // O BARRAMENTO em 1. Ele existe para SOMAR as duas fontes num no so —
       // e para ser o ponto onde o EQ (uma instancia so) se pendura.
-      barramento.gain.value = 1;
+      mixBus.gain.value = 1;
 
       mestre = contexto.createGain();
       // =====================================================================
@@ -144,13 +186,13 @@ export function criarMotorDeCrossfade({
       // `donoDoVolume`, que se registra como destino — nao deste valor.
       mestre.gain.value = 1;
 
-      fonteA.connect(ganhoA); ganhoA.connect(barramento);
-      fonteB.connect(ganhoB); ganhoB.connect(barramento);
+      fonteA.connect(ganhoA); ganhoA.connect(mixBus);
+      fonteB.connect(ganhoB); ganhoB.connect(mixBus);
 
       // A SAIDA: se o EQ se pendurou, e ele que fecha o caminho; senao, o
       // barramento vai direto ao mestre.
-      const saida = noDoEQ ?? barramento;
-      if (noDoEQ) barramento.connect(noDoEQ);
+      const saida = saidaDoEQ ?? noDoEQ ?? mixBus;
+      if (noDoEQ) mixBus.connect(noDoEQ);
       saida.connect(mestre);
       mestre.connect(contexto.destination);
 
@@ -179,7 +221,7 @@ export function criarMotorDeCrossfade({
       contexto = null;
       fonteA = null; fonteB = null;
       ganhoA = null; ganhoB = null;
-      barramento = null; mestre = null;
+      mixBus = null; mestre = null;
       return false;
     }
   }
@@ -238,8 +280,12 @@ export function criarMotorDeCrossfade({
      */
     alcaDeSaida() {
       if (!contexto) return { alcanca: false, motivo: 'sem contexto' };
-      // O caminho minimo: barramento -> (EQ) -> mestre -> destination.
-      const nos = [barramento, noDoEQ, mestre].filter(Boolean);
+      if (usandoBarramentoCompartilhado && typeof barramentoCompartilhado?.alcaDeSaida === 'function') {
+        const res = barramentoCompartilhado.alcaDeSaida();
+        return { ...res, haEQ: Boolean(res.haEQ || noDoEQ) };
+      }
+      // O caminho minimo: mixBus -> (EQ) -> mestre -> destination.
+      const nos = [mixBus, noDoEQ, mestre].filter(Boolean);
       if (!nos.length) return { alcanca: false, motivo: 'sem nos' };
       if (nos[nos.length - 1] !== mestre) return { alcanca: false, motivo: 'o mestre nao e o ultimo no' };
       return { alcanca: true, nos: nos.length, haEQ: Boolean(noDoEQ) };
@@ -251,21 +297,39 @@ export function criarMotorDeCrossfade({
     get ganhoDeB() { return ganhoB?.gain?.value ?? null; },
 
     /**
-     * Deixa o EQ se pendurar no barramento.
-     *
-     * O EQ continua **lazy**: ele so cria os filtros quando tem ganho. O que
-     * muda e que ele recebe o contexto PRONTO do motor, em vez de criar o
-     * proprio — porque `createMediaElementSource` e irreversivel e so pode
-     * haver um por elemento.
+     * Deixa o EQ se pendurar no barramento, reconectando sempre `noDeSaida -> mestre`
+     * para nunca emudecer o som.
      */
-    pendurarEQ(noDeEntrada) {
+    pendurarEQ(noDeEntrada, noDeSaida = noDeEntrada) {
+      const anteriorSaida = saidaDoEQ;
       noDoEQ = noDeEntrada ?? null;
-      if (!barramento) return false;
+      saidaDoEQ = noDeSaida ?? noDeEntrada ?? null;
+
+      if (usandoBarramentoCompartilhado && typeof barramentoCompartilhado?.inserirProcessador === 'function') {
+        return barramentoCompartilhado.inserirProcessador(noDoEQ, saidaDoEQ);
+      }
+
+      if (!mixBus || !mestre) return false;
       try {
-        barramento.disconnect();
-        barramento.connect(noDoEQ ?? mestre);
+        // 1. Reconecta a saída do EQ ao mestre ANTES de trocar o barramento,
+        //    garantindo que o caminho até `destination` nunca fique aberto.
+        if (saidaDoEQ && typeof saidaDoEQ.connect === 'function') {
+          saidaDoEQ.connect(mestre);
+        }
+        mixBus.disconnect();
+        mixBus.connect(noDoEQ ?? mestre);
+        if (anteriorSaida && anteriorSaida !== saidaDoEQ && typeof anteriorSaida.disconnect === 'function') {
+          try { anteriorSaida.disconnect(mestre); } catch { /* segue */ }
+        }
         return true;
       } catch {
+        // Rollback seguro: devolve mixBus -> mestre sem silenciar.
+        try {
+          mixBus.disconnect();
+          mixBus.connect(mestre);
+        } catch { /* segue */ }
+        noDoEQ = null;
+        saidaDoEQ = null;
         return false;
       }
     },
@@ -331,13 +395,27 @@ export function criarMotorDeCrossfade({
     get emFade() { return controle.emTransicao; },
     get fadeConcluido() { return controle.concluido; },
 
-    /** Fecha o grafo. Usado por teste e ao desmontar o motor. */
+    /** Fecha o grafo (ou desacopla do barramento compartilhado sem fechar o AudioContext alheio). */
     encerrar() {
       pararTick();
       controle.cancelar(MOTIVOS.GRAFO);
-      try { contexto?.close?.(); } catch { /* ja fechado */ }
+      if (usandoBarramentoCompartilhado) {
+        try {
+          const agora = Number.isFinite(contexto?.currentTime) ? contexto.currentTime : 0;
+          for (const [no, alvo] of [[ganhoA, 1], [ganhoB, 0]]) {
+            const g = no?.gain;
+            if (!g) continue;
+            if (typeof g.cancelScheduledValues === 'function') g.cancelScheduledValues(agora);
+            if (typeof g.setValueAtTime === 'function') g.setValueAtTime(alvo, agora);
+            g.value = alvo;
+          }
+        } catch { /* segue */ }
+      } else {
+        try { contexto?.close?.(); } catch { /* ja fechado */ }
+      }
       contexto = null; fonteA = null; fonteB = null;
-      ganhoA = null; ganhoB = null; barramento = null; mestre = null;
+      ganhoA = null; ganhoB = null; mixBus = null; mestre = null;
+      usandoBarramentoCompartilhado = false;
       return true;
     },
   };

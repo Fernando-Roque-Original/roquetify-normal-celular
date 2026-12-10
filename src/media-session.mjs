@@ -73,40 +73,16 @@ export function ligarMediaSession(audio, opcoes = {}) {
   };
 
   // =========================================================================
-  // 1. O ESTADO DO AUDIO
+  // 1. O ESTADO DO AUDIO (roteamento de acoes `roquetify:media` unificado em app.js)
   // =========================================================================
   const eventos = ["play", "pause", "ended", "loadedmetadata", "seeked", "timeupdate"];
   for (const nome of eventos) audio.addEventListener(nome, contar);
-
-  // =========================================================================
-  // 2. OS BOTOES DA NOTIFICACAO
-  // =========================================================================
-  const aoEvento = (evento) => {
-    const accao = evento?.detail?.accao ?? "";
-    if (accao === "tocar") { audio.play?.().catch(() => {}); aoTocar?.(); }
-    else if (accao === "pausar") { audio.pause?.(); aoPausar?.(); }
-    else if (accao === "alternar") {
-      // *Um so' botao: *o fone de ouvido manda «alternar».*
-      if (audio.paused) { audio.play?.().catch(() => {}); aoTocar?.(); }
-      else { audio.pause?.(); aoPausar?.(); }
-    }
-    else if (accao === "seguinte") aoSeguinte?.();
-    else if (accao === "anterior") aoAnterior?.();
-    else if (accao.startsWith("procurar:")) {
-      const seg = Number(accao.slice("procurar:".length)) / 1000;
-      if (Number.isFinite(seg)) audio.currentTime = seg;
-    }
-    contar();
-  };
-
-  window.addEventListener("roquetify:media", aoEvento);
 
   // *E conta uma vez ja', *para o painel aparecer sem esperar um `play`.*
   contar();
 
   return () => {
     for (const nome of eventos) audio.removeEventListener(nome, contar);
-    window.removeEventListener("roquetify:media", aoEvento);
   };
 }
 

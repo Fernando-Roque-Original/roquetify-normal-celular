@@ -18,15 +18,16 @@ export function normalizeImportCompleteness(value, receivedCount) {
 }
 const header = (value) => string(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const COLUMN_NAMES = {
-  name: ['name', 'title', 'track', 'trackname', 'tracktitle', 'nome', 'titulo', 'faixa', 'musica'],
-  creator: ['creator', 'artist', 'artists', 'artistname', 'artistnames', 'artista', 'artistas', 'criador'],
+  name: ['name', 'title', 'track', 'trackname', 'tracktitle', 'nome', 'titulo', 'faixa', 'musica', 'videotitle', 'videoname', 'songtitle'],
+  creator: ['creator', 'artist', 'artists', 'artistname', 'artistnames', 'artista', 'artistas', 'criador', 'channel', 'channeltitle', 'channelname'],
   durationSeconds: ['duration', 'durationseconds', 'durationsec', 'length', 'lengthseconds', 'duracao', 'tempo'],
   durationMs: ['durationms', 'durationmilliseconds', 'lengthms'],
   isrc: ['isrc'], source: ['source', 'provider', 'fonte', 'provedor'],
   id: ['id'], entryId: ['entryid', 'occurrenceid'], remoteId: ['remoteid', 'trackid', 'sourceid'],
-  videoId: ['videoid', 'youtubeid'], spotifyUri: ['spotifyuri', 'trackuri'],
+  videoId: ['videoid', 'youtubeid', 'iddovideo'], spotifyUri: ['spotifyuri', 'trackuri'],
   externalUrl: ['url', 'trackurl', 'externalurl', 'link'],
-  artworkUrl: ['artworkurl', 'coverurl'], catalogSource: ['catalogsource']
+  artworkUrl: ['artworkurl', 'coverurl'], catalogSource: ['catalogsource'],
+  playlistTitle: ['playlisttitle', 'nomedaplaylist']
 };
 const COLUMN_MAP = new Map(Object.entries(COLUMN_NAMES).flatMap(([field, names]) => names.map((name) => [name, field])));
 
@@ -93,14 +94,130 @@ function parseCsv(text) {
   if (quoted) throw new Error('CSV inválido: aspas não fechadas.');
   if (cell || row.length || closed) finishRow();
   if (!rows.length) throw new Error('CSV vazio.');
+  let takeoutPlaylistTitle = '';
+  const firstHeaders = rows[0].map((name) => header(name));
+  const firstColumns = firstHeaders.map((h) => COLUMN_MAP.get(h));
+  const looksLikeTakeoutMeta = !firstColumns.includes('videoId')
+    && (firstHeaders.includes('playlistid') || firstHeaders.includes('iddaplaylist') || firstHeaders.includes('visibility') || firstHeaders.includes('visibilidade'));
+  if (looksLikeTakeoutMeta) {
+    const maxScan = Math.min(rows.length, 10);
+    let videoHeaderIdx = -1;
+    for (let i = 1; i < maxScan; i += 1) {
+      const mapped = rows[i].map((value) => COLUMN_MAP.get(header(value)));
+      if (mapped.includes('videoId')) {
+        videoHeaderIdx = i;
+        break;
+      }
+    }
+    if (videoHeaderIdx > 0) {
+      const titleCol = firstHeaders.findIndex((h) => h === 'title' || h === 'titulo' || h === 'playlisttitle');
+      if (titleCol >= 0 && videoHeaderIdx >= 2 && rows[1]?.[titleCol]) {
+        takeoutPlaylistTitle = string(rows[1][titleCol]);
+      }
+      rows.splice(0, videoHeaderIdx);
+    } else {
+      throw new Error('CSV parece ser o índice de playlists do Google Takeout, e não as faixas de uma playlist. Abra o CSV específico da playlist.');
+    }
+  }
   const columns = rows.shift().map((name) => COLUMN_MAP.get(header(name)));
-  if (!columns.includes('name')) throw new Error('CSV sem cabeçalho de título reconhecido.');
+  const onlyVideoIdTakeout = !columns.includes('name') && columns.includes('videoId');
+  if (!columns.includes('name') && !onlyVideoIdTakeout) throw new Error('CSV sem cabeçalho de título reconhecido.');
   const recognized = columns.filter(Boolean);
   if (new Set(recognized).size !== recognized.length) throw new Error('CSV com cabeçalhos duplicados para a mesma coluna.');
-  return rows.map((values, index) => {
+  let rowPlaylistTitle = '';
+  const tracks = rows.map((values, index) => {
     if (values.length !== columns.length) throw new Error(`CSV linha ${index + 2}: número de colunas diferente do cabeçalho.`);
-    return Object.fromEntries(values.flatMap((value, column) => columns[column] ? [[columns[column], value]] : []));
+    const entry = Object.fromEntries(values.flatMap((value, column) => columns[column] ? [[columns[column], value]] : []));
+    if (!rowPlaylistTitle && entry.playlistTitle) rowPlaylistTitle = string(entry.playlistTitle);
+    delete entry.playlistTitle;
+    if (onlyVideoIdTakeout) {
+      const vid = string(entry.videoId);
+      if (!/^[\w-]{11}$/.test(vid)) throw new Error(`CSV do Takeout linha ${index + 2}: ID de vídeo inválido.`);
+      entry.name = `YouTube (${vid})`;
+      if (!entry.source) entry.source = 'youtube-music';
+    }
+    return entry;
   });
+  const detectedName = takeoutPlaylistTitle || rowPlaylistTitle;
+  return detectedName ? { name: detectedName, tracks } : tracks;
+}
+
+function extractYouTubeVideoIdFromM3uUrl(raw) {
+  let url;
+  try { url = new URL(string(raw)); } catch { return ''; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+  if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname) && url.pathname === '/watch') {
+    const v = url.searchParams.get('v') ?? '';
+    return /^[\w-]{11}$/.test(v) ? v : '';
+  }
+  if (url.hostname === 'youtu.be') {
+    const v = url.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+    return /^[\w-]{11}$/.test(v) ? v : '';
+  }
+  return '';
+}
+
+function splitM3uArtistTitle(rawLabel) {
+  const label = string(rawLabel);
+  if (!label) return { name: '', creator: '' };
+  const match = label.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (match && match[1].trim() && match[2].trim()) {
+    return { creator: match[1].trim(), name: match[2].trim() };
+  }
+  return { name: label, creator: '' };
+}
+
+function parseM3u(text) {
+  const lines = String(text).split(/\r?\n/);
+  let playlistName = '';
+  let pending = null;
+  const tracks = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#EXTM3U\b/i.test(line)) continue;
+    if (/^#PLAYLIST:/i.test(line)) {
+      const candidate = line.slice(line.indexOf(':') + 1).trim();
+      if (candidate && !playlistName) playlistName = candidate;
+      continue;
+    }
+    if (/^#EXTINF:/i.test(line)) {
+      if (pending) tracks.push(pending);
+      const rest = line.slice(line.indexOf(':') + 1);
+      const comma = rest.indexOf(',');
+      const durRaw = comma >= 0 ? rest.slice(0, comma).trim() : rest.trim();
+      const labelRaw = comma >= 0 ? rest.slice(comma + 1).trim() : '';
+      const durNum = Number.parseFloat(durRaw.split(/\s+/)[0]);
+      const durationSeconds = Number.isFinite(durNum) && durNum > 0 ? durNum : 0;
+      const { name, creator } = splitM3uArtistTitle(labelRaw);
+      pending = name ? { name, creator, durationSeconds } : null;
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    const videoId = extractYouTubeVideoIdFromM3uUrl(line);
+    const ytFields = videoId
+      ? { videoId, source: 'youtube-music', externalUrl: `https://www.youtube.com/watch?v=${videoId}` }
+      : {};
+    if (pending) {
+      tracks.push({ ...pending, ...ytFields });
+      pending = null;
+      continue;
+    }
+    if (videoId) {
+      tracks.push({ name: `YouTube (${videoId})`, creator: '', ...ytFields });
+      continue;
+    }
+    // Caminho local ou URI não-YouTube: extrai apenas o nome do arquivo sem vazar o caminho em disco.
+    const cleanLeaf = line.replace(/^file:\/\/\/?/i, '').split(/[?#]/)[0].split(/[\\/]/).pop() ?? '';
+    let decodedLeaf = cleanLeaf;
+    try { decodedLeaf = decodeURIComponent(cleanLeaf); } catch { decodedLeaf = cleanLeaf; }
+    const withoutExt = decodedLeaf.replace(/\.(?:mp3|flac|wav|ogg|opus|m4a|aac|wma|webm|alac)$/i, '').trim();
+    const { name, creator } = splitM3uArtistTitle(withoutExt);
+    if (name) tracks.push({ name, creator });
+  }
+  if (pending) tracks.push(pending);
+  if (!tracks.length) throw new Error('Arquivo M3U vazio ou sem faixas reconhecidas.');
+  return playlistName ? { name: playlistName, tracks } : { tracks };
 }
 
 function metadataId(name, artist, isrc = '') {
@@ -219,9 +336,15 @@ function normalizeTrack(raw, index, warnings) {
 
 export function parsePlaylistImport(text, { filename = '', format, deduplicate = false } = {}) {
   const content = String(text).replace(/^\uFEFF/, '').trim();
-  const selected = string(format).toLowerCase() || (/^[\[{]/.test(content) ? 'json' : 'csv');
-  if (!['json', 'csv'].includes(selected)) throw new Error('Formato de playlist não suportado. Use JSON ou CSV.');
-  const payload = selected === 'csv' ? parseCsv(content) : JSON.parse(content);
+  const explicit = string(format).toLowerCase();
+  const detected = explicit || (/^[\[{]/.test(content)
+    ? 'json'
+    : (/\.(?:m3u8?)$/i.test(filename) || /^#(?:EXTM3U|EXTINF:)/i.test(content))
+      ? 'm3u'
+      : 'csv');
+  const selected = detected === 'm3u8' ? 'm3u' : detected;
+  if (!['json', 'csv', 'm3u'].includes(selected)) throw new Error('Formato de playlist não suportado. Use JSON, CSV ou M3U.');
+  const payload = selected === 'm3u' ? parseM3u(content) : selected === 'csv' ? parseCsv(content) : JSON.parse(content);
   if (payload?.format !== undefined && payload.format !== 'roquetify-playlist') throw new Error('Formato de playlist JSON desconhecido.');
   if (payload?.version !== undefined && payload.version !== 1) throw new Error('Versão de playlist não suportada.');
   const tracks = Array.isArray(payload) ? payload : payload?.faixas ?? payload?.tracks;
@@ -253,10 +376,18 @@ export function parsePlaylistReference(input) {
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
   if (url.hostname === 'open.spotify.com') {
+    if (/^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?collection\/tracks\/?$/i.test(url.pathname)) {
+      return {
+        provider: 'spotify',
+        id: 'liked-tracks',
+        url: 'https://open.spotify.com/collection/tracks',
+        isLikedCollection: true,
+      };
+    }
     const id = url.pathname.match(/^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?playlist\/([A-Za-z0-9]{22})\/?$/i)?.[1];
     return id ? { provider: 'spotify', id, url: `https://open.spotify.com/playlist/${id}` } : null;
   }
-  if (['youtube.com', 'www.youtube.com', 'music.youtube.com'].includes(url.hostname)) {
+  if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname)) {
     const id = url.searchParams.get('list');
     if (!/^\/playlist\/?$/.test(url.pathname) || url.searchParams.getAll('list').length !== 1 || !/^[\w-]{2,128}$/.test(id ?? '')) return null;
     const host = url.hostname === 'music.youtube.com' ? 'music.youtube.com' : 'www.youtube.com';

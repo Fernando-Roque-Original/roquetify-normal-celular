@@ -33,7 +33,7 @@ function validateOptions(options) {
   // segmentos, com `sets` no meio. Nada de `..` em nenhum deles.
   const SET = /^(?!\.{1,2}\/)[A-Za-z0-9_-]+\/sets\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
   const valid = provider === "youtube" ? /^[A-Za-z0-9_-]{2,128}$/.test(id)
-    : provider === "spotify" ? /^[A-Za-z0-9]{22}$/.test(id)
+    : provider === "spotify" ? (id === "liked-tracks" || /^[A-Za-z0-9]{22}$/.test(id))
       : provider === "soundcloud" ? SET.test(id)
         : provider === "bandcamp" ? SLUG.test(id)
           : provider === "deezer" && /^\d{1,30}$/.test(id);
@@ -71,7 +71,15 @@ function validateOptions(options) {
       throw failure("A credencial tem quebra de linha — verifique como ela foi montada.", "INVALID_CREDENTIAL", 400);
     }
   }
-  if (provider === "youtube" && !options.apiKey?.trim() && !options.accessToken?.trim()) throw failure("Configure uma chave da YouTube Data API ou conecte sua conta do YouTube para importar esta playlist.", "API_KEY_REQUIRED", 400);
+  if (provider === "youtube" && id === "LL" && !options.accessToken?.trim()) {
+    throw failure("Conecte sua conta do YouTube para importar seus vídeos marcados com Gostei.", "ACCESS_TOKEN_REQUIRED", 401);
+  }
+  if (provider === "youtube" && !options.apiKey?.trim() && !options.accessToken?.trim() && options.publicPreview !== true) {
+    throw failure("Configure uma chave da YouTube Data API ou conecte sua conta do YouTube para importar esta playlist.", "API_KEY_REQUIRED", 400);
+  }
+  if (provider === "spotify" && id === "liked-tracks" && !options.accessToken?.trim()) {
+    throw failure("Autorize o Spotify para importar suas Músicas Curtidas.", "ACCESS_TOKEN_REQUIRED", 401);
+  }
   if (provider === "spotify" && !options.accessToken?.trim() && options.publicPreview !== true) throw failure("Autorize o Spotify para importar esta playlist.", "ACCESS_TOKEN_REQUIRED", 401);
 }
 
@@ -87,7 +95,9 @@ function safeNext(value, provider, id) {
   if (typeof value !== "string" || !value) throw failure("Paginação inválida do provedor.", "UNSAFE_PAGINATION");
   let url;
   try { url = new URL(value); } catch { throw failure("Paginação inválida do provedor.", "UNSAFE_PAGINATION"); }
-  const path = provider === "spotify" ? `/v1/playlists/${id}/items` : `/playlist/${id}/tracks`;
+  const path = provider === "spotify"
+    ? (id === "liked-tracks" ? "/v1/me/tracks" : `/v1/playlists/${id}/items`)
+    : `/playlist/${id}/tracks`;
   if (url.hostname !== HOSTS[provider] || url.port || url.username || url.password || url.hash
       || !["https:", ...(provider === "deezer" ? ["http:"] : [])].includes(url.protocol)
       || url.pathname !== path) throw failure("Paginação inválida do provedor.", "UNSAFE_PAGINATION");
@@ -464,7 +474,7 @@ async function codigoTotp(hmacSha1, quando = Date.now()) {
  * @param {AbortSignal} sinal
  * @param {(chave: Uint8Array, mensagem: Uint8Array) => Promise<Uint8Array>} hmacSha1
  */
-async function tokenAnonimoDoSpotify(fetchImpl, sinal, hmacSha1) {
+export async function tokenAnonimoDoSpotify(fetchImpl, sinal, hmacSha1) {
   // O horario do SERVIDOR, para o `totpServer`. Se ele nao vier, vai
   // `"unavailable"` — **e foi assim que esta versao passou nos testes.**
   let serverTime = null;
@@ -562,11 +572,231 @@ function faixaDoPathfinder(item, position) {
   };
 }
 
+const YT_PUBLIC_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"]);
+
+function readYtFieldText(field) {
+  if (typeof field === "string") return field.trim();
+  if (!field || typeof field !== "object") return "";
+  if (typeof field.simpleText === "string") return field.simpleText.trim();
+  if (typeof field.content === "string") return field.content.trim();
+  if (Array.isArray(field.runs)) {
+    return field.runs.map((r) => (typeof r?.text === "string" ? r.text : "")).join("").trim();
+  }
+  return "";
+}
+
+function parseClockDurationSeconds(text) {
+  const clean = String(text ?? "").trim();
+  if (!clean.includes(":")) return 0;
+  const parts = clean.split(":").map((p) => p.trim());
+  if (parts.length < 2 || parts.length > 3 || !parts.every((p) => /^\d+$/.test(p))) return 0;
+  return parts.reduce((acc, part) => acc * 60 + Number(part), 0);
+}
+
+function parseIsoYouTubeDuration(raw) {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(String(raw ?? "").trim());
+  if (!m) return 0;
+  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+}
+
+function extractYtInitialDataJson(html) {
+  if (typeof html !== "string" || !html) return null;
+  const markers = [
+    "var ytInitialData",
+    'window["ytInitialData"]',
+    "window['ytInitialData']",
+    "ytInitialData",
+  ];
+  for (const marker of markers) {
+    let searchFrom = 0;
+    while (searchFrom < html.length) {
+      const idx = html.indexOf(marker, searchFrom);
+      if (idx === -1) break;
+      searchFrom = idx + marker.length;
+      if (marker === "ytInitialData" && idx > 0 && /[A-Za-z0-9_$]/.test(html[idx - 1])) continue;
+      let pos = searchFrom;
+      while (pos < html.length && (html[pos] === " " || html[pos] === "\t" || html[pos] === "\r" || html[pos] === "\n")) pos += 1;
+      if (html[pos] !== "=") continue;
+      pos += 1;
+      while (pos < html.length && (html[pos] === " " || html[pos] === "\t" || html[pos] === "\r" || html[pos] === "\n")) pos += 1;
+      if (html[pos] !== "{") continue;
+
+      const start = pos;
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let i = start; i < html.length; i += 1) {
+        const ch = html[i];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === '"') inString = false;
+        } else if (ch === '"') {
+          inString = true;
+        } else if (ch === "{") {
+          depth += 1;
+        } else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            try {
+              const parsed = JSON.parse(html.slice(start, i + 1));
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+            } catch {
+              break;
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractPublicYouTubePlaylist(initialData) {
+  const title = readYtFieldText(initialData?.metadata?.playlistMetadataRenderer?.title)
+    || readYtFieldText(initialData?.header?.playlistHeaderRenderer?.title)
+    || readYtFieldText(initialData?.header?.pageHeaderRenderer?.pageTitle)
+    || "Playlist YouTube";
+
+  let declaredCount = null;
+  const countText = readYtFieldText(initialData?.header?.playlistHeaderRenderer?.numVideosText)
+    || readYtFieldText(initialData?.header?.playlistHeaderRenderer?.stats?.[0]);
+  const countMatch = countText.match(/(\d+(?:[.,]\d{3})*)/);
+  if (countMatch) {
+    const parsed = Number(countMatch[1].replace(/[.,]/g, ""));
+    if (Number.isSafeInteger(parsed) && parsed >= 0) declaredCount = parsed;
+  }
+
+  const tracks = [];
+  const warnings = [];
+  const stack = [initialData];
+  let visited = 0;
+  const MAX_NODES = 45000;
+
+  while (stack.length && visited < MAX_NODES && tracks.length < 2000) {
+    const current = stack.pop();
+    visited += 1;
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        const item = current[i];
+        if (item && typeof item === "object") stack.push(item);
+      }
+      continue;
+    }
+
+    const renderer = current.playlistVideoRenderer ?? current.playlistPanelVideoRenderer ?? null;
+    if (renderer && typeof renderer === "object") {
+      const position = tracks.length;
+      const rawId = typeof renderer.videoId === "string" ? renderer.videoId.trim() : "";
+      const videoId = /^[A-Za-z0-9_-]{11}$/.test(rawId) ? rawId : "";
+      const name = readYtFieldText(renderer.title);
+      const creator = readYtFieldText(renderer.shortBylineText)
+        || readYtFieldText(renderer.ownerText)
+        || readYtFieldText(renderer.longBylineText)
+        || "";
+      const rawLenSec = Number(renderer.lengthSeconds);
+      const durationSeconds = Number.isFinite(rawLenSec) && rawLenSec > 0
+        ? rawLenSec
+        : parseClockDurationSeconds(readYtFieldText(renderer.lengthText));
+      const unavailable = !videoId || /^(?:private|deleted) video$/i.test(name.trim()) || renderer.isPlayable === false;
+      if (unavailable) {
+        warnings.push({ code: "UNAVAILABLE_TRACK", message: "Item indisponível preservado na posição original.", position });
+      }
+      const artworkUrl = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
+      tracks.push({
+        id: `youtube:${videoId || `unavailable:${position}`}`,
+        name: name || "Faixa indisponível",
+        creator,
+        source: "youtube",
+        remoteId: videoId,
+        externalUrl: videoId ? `https://www.youtube.com/watch?v=${videoId}` : "",
+        durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0,
+        artworkUrl,
+        unavailable,
+        position,
+        ...(videoId ? { videoId } : {}),
+        ...(unavailable
+          ? { streamUrl: "", playbackType: "metadata" }
+          : { streamUrl: `ytmusic:${videoId}`, playbackType: "audio", playbackSource: "youtube-music", fullOnly: true }),
+      });
+      continue;
+    }
+
+    const keys = Object.keys(current);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const child = current[keys[i]];
+      if (child && typeof child === "object") stack.push(child);
+    }
+  }
+
+  return { title, tracks, warnings, declaredCount };
+}
+
 export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.fetch, hmacSha1 = null) {
   validateOptions(options);
   const { provider, id, signal, onProgress } = options;
   const timeoutMs = options.requestTimeoutMs ?? 15000;
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 4294967295) throw failure("Tempo de requisição inválido.", "INVALID_TIMEOUT", 400);
+
+  if (provider === "youtube" && options.publicPreview === true && !options.apiKey?.trim() && !options.accessToken?.trim()) {
+    checkCancelled(signal);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    try {
+      const response = await fetchImpl(`https://www.youtube.com/playlist?list=${encodeURIComponent(id)}`, {
+        method: "GET",
+        headers: {
+          accept: "text/html,application/xhtml+xml",
+          "accept-language": "pt-BR,pt;q=0.9,en;q=0.8",
+          cookie: "CONSENT=YES+cb",
+        },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      checkCancelled(signal);
+      if (response.url) {
+        const finalUrl = new URL(response.url);
+        if (finalUrl.protocol !== "https:" || !YT_PUBLIC_HOSTS.has(finalUrl.hostname)) {
+          throw failure("Redirecionamento inesperado ao ler a playlist pública do YouTube.", "INVALID_RESPONSE");
+        }
+      }
+      if (!response.ok) {
+        throw failure("Playlist não encontrada ou não pública no YouTube.", "PLAYLIST_NOT_FOUND", response.status === 404 ? 404 : 502);
+      }
+      const html = await response.text();
+      checkCancelled(signal);
+      if (html.length > 8 * 1024 * 1024) throw failure("Resposta pública do YouTube maior que o esperado.", "INVALID_RESPONSE");
+      const initialData = extractYtInitialDataJson(html);
+      if (!initialData) throw failure("Não foi possível interpretar a playlist pública do YouTube.", "INVALID_RESPONSE");
+      const parsed = extractPublicYouTubePlaylist(initialData);
+      if (!parsed.tracks.length && parsed.declaredCount === null) {
+        const alertText = JSON.stringify(initialData.alerts ?? "");
+        if (/not exist|private|indispon|não existe/i.test(alertText)) {
+          throw failure("Playlist não encontrada ou privada no YouTube.", "PLAYLIST_NOT_FOUND", 404);
+        }
+      }
+      onProgress?.({ provider, id, pages: 1, loaded: parsed.tracks.length, ...(parsed.declaredCount !== null ? { total: parsed.declaredCount } : {}) });
+      checkCancelled(signal);
+      return {
+        name: parsed.title || "Playlist YouTube",
+        tracks: parsed.tracks,
+        warnings: parsed.warnings,
+        provider: "youtube",
+        id,
+        importCompleteness: normalizeImportCompleteness({
+          status: "unknown",
+          receivedCount: parsed.tracks.length,
+          sourceCount: parsed.declaredCount,
+          evidence: "public-embed",
+        }, parsed.tracks.length),
+      };
+    } catch (error) {
+      if (signal?.aborted) throw cancelled();
+      if (timeout.aborted) throw failure("O YouTube demorou demais para responder.", "UPSTREAM_TIMEOUT", 504);
+      if (error?.httpStatus && error?.code) throw error;
+      throw failure("Não foi possível ler a playlist pública do YouTube.", "UPSTREAM_FAILURE");
+    }
+  }
   if (provider === "spotify" && options.publicPreview === true && !options.accessToken?.trim()) {
     // =======================================================================
     // O `pathfinder` PRIMEIRO — ele traz a playlist INTEIRA
@@ -578,28 +808,55 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
     // mudou, rede — **cai para o embed**, que e o que funcionava antes. *Uma
     // melhoria que quebra quando a fonte muda nao e uma melhoria.*
     try {
-      const limite = AbortSignal.timeout(timeoutMs);
-      const sinalNovo = signal ? AbortSignal.any([signal, limite]) : limite;
+      const sinalComLimite = () => {
+        const limite = AbortSignal.timeout(timeoutMs);
+        return signal ? AbortSignal.any([signal, limite]) : limite;
+      };
       // O `hmacSha1` vem por PARAMETRO. **O `node:crypto` nao existe no
       // navegador**, e este modulo roda nos dois lados — amarrar o arquivo ao
       // Node quebraria o lado do navegador.
-      const accessToken = await tokenAnonimoDoSpotify(fetchImpl, sinalNovo, hmacSha1);
+      const accessToken = await tokenAnonimoDoSpotify(fetchImpl, sinalComLimite(), hmacSha1);
       checkCancelled(signal);
-      // `limit: 500` — MEDIDO que ele traz a playlist inteira numa requisicao.
-      const pagina = await paginaDoPathfinder(id, 0, 500, accessToken, fetchImpl, sinalNovo);
-      checkCancelled(signal);
+      // Paginacao multi-pagina (ate 20 paginas x 500 = 10.000 faixas): a primeira
+      // pagina pede `offset: 0, limit: 500` e segue enquanto houver mais faixas.
+      const MAX_PAGINAS = 20;
+      const LIMITE_POR_PAGINA = 500;
       const avisos = [];
-      const tracks = pagina.itens
-        .map((item, posicao) => faixaDoPathfinder(item, posicao))
-        .filter(Boolean)
-        .map((bruto) => mapTrack(bruto, "spotify", bruto.position, avisos))
-        .filter(Boolean);
+      const tracks = [];
+      let nomePlaylist = "";
+      let total = null;
+      let offset = 0;
+      for (let volta = 0; volta < MAX_PAGINAS; volta += 1) {
+        checkCancelled(signal);
+        let pagina;
+        try {
+          pagina = volta === 0
+            ? await paginaDoPathfinder(id, 0, 500, accessToken, fetchImpl, sinalComLimite())
+            : await paginaDoPathfinder(id, offset, LIMITE_POR_PAGINA, accessToken, fetchImpl, sinalComLimite());
+        } catch (erroPagina) {
+          if (signal?.aborted) throw cancelled();
+          if (volta === 0) throw erroPagina;
+          break;
+        }
+        checkCancelled(signal);
+        if (!nomePlaylist && pagina.nome) nomePlaylist = pagina.nome;
+        if (Number.isInteger(pagina.total) && total === null) total = pagina.total;
+        if (pagina.itens.length === 0) break;
+        for (let i = 0; i < pagina.itens.length; i += 1) {
+          const bruto = faixaDoPathfinder(pagina.itens[i], offset + i);
+          if (!bruto) continue;
+          const mapeada = mapTrack(bruto, "spotify", bruto.position, avisos);
+          if (mapeada) tracks.push(mapeada);
+        }
+        onProgress?.({ provider, id, pages: volta + 1, loaded: tracks.length });
+        if (Number.isInteger(total) && offset + pagina.itens.length >= total) break;
+        if (pagina.itens.length < LIMITE_POR_PAGINA) break;
+        offset += pagina.itens.length;
+      }
       if (tracks.length) {
-        onProgress?.({ provider, id, pages: 1, loaded: tracks.length });
         // A COMPLETUDE AGORA E UM NUMERO: a fonte DIZ o total. MEDIDO:
         // `totalCount: 145` para uma playlist de 145.
         const recebidas = tracks.length;
-        const total = pagina.total;
         const completo = Number.isInteger(total) && recebidas >= total;
         if (!completo && Number.isInteger(total)) {
           avisos.push({
@@ -608,7 +865,7 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
           });
         }
         return {
-          name: pagina.nome || "Playlist Spotify",
+          name: nomePlaylist || "Playlist Spotify",
           tracks, warnings: avisos, provider, id,
           importCompleteness: {
             status: completo ? "complete" : "partial",
@@ -663,6 +920,17 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
       const entity = JSON.parse(json ?? 'null')?.props?.pageProps?.state?.data?.entity;
       if (entity?.type !== "playlist" || !Array.isArray(entity.trackList) || (entity.id && entity.id !== id)) throw failure("A página pública não contém uma playlist reconhecida.", "INVALID_RESPONSE");
       const warnings = [{ code: "PUBLIC_VIEW_NOT_COMPLETE", message: "Visão pública do Spotify: a quantidade total não foi verificada e podem faltar faixas. Para importar toda a lista, use autorização oficial ou um arquivo completo exportado." }];
+      const normalizarImagensEmbed = (lista) => (Array.isArray(lista) ? lista : [])
+        .filter((img) => img && typeof img.url === "string" && img.url)
+        .map((img) => ({
+          url: img.url,
+          width: img.width ?? img.maxWidth,
+          height: img.height ?? img.maxHeight,
+        }));
+      const capaPlaylistBruta = (Array.isArray(entity?.coverArt?.sources) && entity.coverArt.sources.length)
+        ? entity.coverArt.sources
+        : (entity?.visualIdentity?.image ?? []);
+      const capaPlaylist = normalizarImagensEmbed(capaPlaylistBruta);
       const tracks = entity.trackList.map((track, position) => {
         const remoteId = /^spotify:track:([A-Za-z0-9]{22})$/.exec(track?.uri ?? '')?.[1];
         // O `subtitle` do embed publico ja vem como lista: "Travis Scott,
@@ -676,11 +944,16 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
         // `recording-candidates.mjs:79-80` exige.
         const nomes = subtitulo.split(",").map((n) => n.trim()).filter(Boolean);
         const primeiro = nomes[0] ?? subtitulo.trim();
+        const imagensDaFaixa = normalizarImagensEmbed(track?.coverArt?.sources);
+        const images = imagensDaFaixa.length
+          ? imagensDaFaixa
+          : (typeof track?.imageUrl === "string" && track.imageUrl ? [{ url: track.imageUrl }] : capaPlaylist);
         return mapTrack({
           item: remoteId ? {
             id: remoteId, name: track.title,
             artists: [{ name: primeiro }],
             duration_ms: track.duration,
+            album: { images },
           } : null,
           // O `artistNames` e lido pelo `mapTrack` como campo IRMAO do item,
           // porque o formato do Spotify nao o tem.
@@ -781,7 +1054,64 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
     return data;
   }
   let name = `Playlist ${LABELS[provider]}`;
-  if (provider === "youtube") {
+  if (provider === "youtube" && id === "LL") {
+    name = "Músicas / Vídeos com Gostei";
+    let token = "";
+    const MAX_LIKED_PAGES = 10;
+    for (let pageIndex = 0; pageIndex < MAX_LIKED_PAGES; pageIndex += 1) {
+      const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+      url.search = new URLSearchParams({
+        part: "snippet,contentDetails",
+        myRating: "like",
+        maxResults: "50",
+        ...(token ? { pageToken: token } : {}),
+      });
+      const key = canonical(url);
+      if (visited.has(key)) throw failure("O provedor repetiu uma página da playlist.", "PAGINATION_LOOP");
+      visited.add(key);
+      const data = await request(url);
+      const entries = data.items;
+      if (!Array.isArray(entries)) throw failure("Lista de faixas inválida do provedor.", "INVALID_RESPONSE");
+      for (const entry of entries) {
+        const position = tracks.length;
+        const vid = typeof entry?.id === "string" && /^[A-Za-z0-9_-]{11}$/.test(entry.id) ? entry.id : "";
+        const snippet = entry?.snippet ?? {};
+        const title = String(snippet.title ?? "").trim();
+        const creator = String(snippet.channelTitle ?? "").trim();
+        const thumb = snippet.thumbnails?.high?.url ?? snippet.thumbnails?.default?.url ?? (vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : "");
+        const durationSeconds = parseIsoYouTubeDuration(entry?.contentDetails?.duration);
+        const unavailable = !vid || /^(?:private|deleted) video$/i.test(title);
+        if (unavailable) warnings.push({ code: "UNAVAILABLE_TRACK", message: "Item indisponível preservado na posição original.", position });
+        tracks.push({
+          id: `youtube:${vid || `unavailable:${position}`}`,
+          name: title || "Faixa indisponível",
+          creator,
+          source: "youtube",
+          remoteId: vid,
+          externalUrl: vid ? `https://www.youtube.com/watch?v=${vid}` : "",
+          durationSeconds,
+          artworkUrl: thumb,
+          unavailable,
+          position,
+          ...(vid ? { videoId: vid } : {}),
+          ...(unavailable
+            ? { streamUrl: "", playbackType: "metadata" }
+            : { streamUrl: `ytmusic:${vid}`, playbackType: "audio", playbackSource: "youtube-music", fullOnly: true }),
+        });
+      }
+      pages += 1;
+      const reportedTotal = data.pageInfo?.totalResults;
+      if (reportedTotal !== undefined && Number.isSafeInteger(reportedTotal) && reportedTotal >= 0) {
+        total = reportedTotal;
+      }
+      checkCancelled(signal);
+      onProgress?.({ provider, id, pages, loaded: tracks.length, ...(Number.isFinite(total) ? { total } : {}) });
+      checkCancelled(signal);
+      if (data.nextPageToken != null && typeof data.nextPageToken !== "string") consistentSource = false;
+      token = typeof data.nextPageToken === "string" ? data.nextPageToken : "";
+      if (!token) break;
+    }
+  } else if (provider === "youtube") {
     const youtubeKey = options.accessToken?.trim() ? "" : options.apiKey.trim();
     const base = new URL("https://www.googleapis.com/youtube/v3/playlists");
     base.search = new URLSearchParams({ part: "snippet", id, ...(youtubeKey ? { key: youtubeKey } : {}) });
@@ -796,6 +1126,19 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
       if (data.nextPageToken != null && typeof data.nextPageToken !== 'string') consistentSource = false;
       token = typeof data.nextPageToken === "string" ? data.nextPageToken : "";
     } while (token);
+  } else if (provider === "spotify" && id === "liked-tracks") {
+    name = "Músicas Curtidas · Spotify";
+    const MAX_SAVED_PAGES = 20;
+    let next = new URL("https://api.spotify.com/v1/me/tracks?limit=50&offset=0");
+    let pageCount = 0;
+    while (next && pageCount < MAX_SAVED_PAGES) {
+      const data = await page(next, (data) => data.items);
+      pageCount += 1;
+      next = data.next == null ? null : safeNext(data.next, provider, id);
+      if (next && Number(next.searchParams.get("offset")) !== tracks.length) {
+        throw failure("A paginação pulou ou repetiu posições das Músicas Curtidas. Consulte novamente.", "INCOMPLETE_PLAYLIST", 409);
+      }
+    }
   } else if (provider === "spotify") {
     const metadata = await request(new URL(`https://api.spotify.com/v1/playlists/${id}?fields=name,snapshot_id`));
     name = metadata.name ?? name;
@@ -820,15 +1163,17 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
       if (next && Number(next.searchParams.get('index')) !== tracks.length) consistentSource = false;
     }
   }
-  if (provider === 'spotify' && (!Number.isSafeInteger(total) || total < 0 || total !== tracks.length)) {
+  if (provider === 'spotify' && id !== 'liked-tracks' && (!Number.isSafeInteger(total) || total < 0 || total !== tracks.length)) {
     throw failure('A quantidade de faixas recebida não corresponde à playlist. Consulte novamente antes de importar ou sincronizar.', 'INCOMPLETE_PLAYLIST', 409);
   }
   if (Number.isFinite(total) && total > tracks.length) {
     warnings.push({ code: "SOURCE_COUNT_MISMATCH", message: "O provedor informou mais itens do que devolveu; a lista pode ter mudado ou conter itens ocultos.", expected: total, received: tracks.length });
   }
   const importCompleteness = normalizeImportCompleteness({
-    status: consistentSource ? 'complete' : 'unknown', receivedCount: tracks.length, sourceCount: total,
-    evidence: provider === 'spotify' ? 'spotify-snapshot' : 'provider-pagination'
+    status: consistentSource ? (Number.isFinite(total) && total > tracks.length ? 'partial' : 'complete') : 'unknown',
+    receivedCount: tracks.length,
+    sourceCount: total,
+    evidence: (provider === 'spotify' && id !== 'liked-tracks') ? 'spotify-snapshot' : 'provider-pagination'
   }, tracks.length);
   return { name: String(name), tracks, warnings, provider, id, importCompleteness };
 }

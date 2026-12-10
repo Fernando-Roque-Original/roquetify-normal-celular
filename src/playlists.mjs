@@ -35,6 +35,41 @@ export const ID_DAS_CURTIDAS = "local-curtidas";
 export const PLAYLISTS_KEY = "roquetify:playlists";
 
 const LIMITE_DE_NOME = 80;
+const LIMITE_DE_DESCRICAO = 240;
+const LIMITE_CAPA_PERSONALIZADA_BYTES = 300 * 1024;
+const LIMITE_CAPA_URL_CHARS = 2048;
+const DATA_IMAGE_BASE64_RE = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/**
+ * Valida uma capa personalizada de playlist:
+ * - URL `https://` válida; ou
+ * - Data URL `data:image/(jpeg|png|webp);base64,...` de até 300 KB decodificados.
+ * Devolve a string normalizada ou `""` quando inválida.
+ */
+export function validarCapaPersonalizada(valor) {
+  if (typeof valor !== "string") return "";
+  const limpa = valor.trim();
+  if (!limpa) return "";
+
+  if (/^https:\/\//i.test(limpa)) {
+    if (limpa.length > LIMITE_CAPA_URL_CHARS || /\s/.test(limpa)) return "";
+    try {
+      const u = new URL(limpa);
+      return u.protocol === "https:" ? limpa : "";
+    } catch {
+      return "";
+    }
+  }
+
+  const m = DATA_IMAGE_BASE64_RE.exec(limpa);
+  if (!m) return "";
+  const b64 = m[1].replace(/\s+/g, "");
+  if (!b64 || b64.length % 4 === 1) return "";
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  const bytes = Math.floor((b64.length * 3) / 4) - padding;
+  if (bytes <= 0 || bytes > LIMITE_CAPA_PERSONALIZADA_BYTES) return "";
+  return limpa;
+}
 
 /**
  * Normaliza um nome de playlist.
@@ -48,6 +83,31 @@ export function normalizarNome(nome) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LIMITE_DE_NOME);
+}
+
+/** Normaliza a descrição opcional de uma playlist (até 240 caracteres). */
+export function normalizarDescricao(texto) {
+  return String(texto ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, LIMITE_DE_DESCRICAO);
+}
+
+/**
+ * Sugere o próximo nome numerado livre ("Minha playlist #1", "#2", …)
+ * para criação de playlists sem colidir com nomes existentes.
+ */
+export function sugerirNomeDePlaylist(existentes = [], _faixaSemente = null) {
+  const nomes = new Set(
+    (Array.isArray(existentes) ? existentes : [])
+      .map((p) => normalizarNome(p?.nome).toLocaleLowerCase("pt-BR"))
+      .filter(Boolean)
+  );
+  for (let n = 1; n <= 9999; n += 1) {
+    const candidato = `Minha playlist #${n}`;
+    if (!nomes.has(candidato.toLocaleLowerCase("pt-BR"))) return candidato;
+  }
+  return "Nova playlist";
 }
 
 /**
@@ -87,13 +147,25 @@ export function novoIdDePlaylist(existentes = []) {
  * inventar uma regra que o usuario nao pediu —“ e que ele nao consegue explicar
  * quando acontece.
  */
-export function criarPlaylist(nome, existentes = []) {
+export function criarPlaylist(nome, existentes = [], opcoes = {}) {
   const limpo = normalizarNome(nome);
+  const descricao = normalizarDescricao(opcoes?.descricao);
+  const faixasBrutas = Array.isArray(opcoes?.faixas) ? opcoes.faixas : [];
+  const faixas = [];
+  const vistos = new Set();
+  for (const f of faixasBrutas) {
+    if (!f?.id || vistos.has(f.id)) continue;
+    vistos.add(f.id);
+    faixas.push(f);
+  }
+  const capa = faixas.length ? capaDaPlaylist({ faixas }) : "";
   return {
     id: novoIdDePlaylist(existentes),
     nome: limpo || "Nova playlist",
-    faixas: [],
-    criadaEm: new Date().toISOString()
+    faixas,
+    criadaEm: new Date().toISOString(),
+    ...(descricao ? { descricao } : {}),
+    ...(capa ? { artworkUrl: capa } : {}),
   };
 }
 
@@ -158,6 +230,8 @@ export function criarPlaylist(nome, existentes = []) {
  * @returns {string} a URL da capa, ou "" quando nenhuma faixa tem
  */
 export function capaDaPlaylist(playlist) {
+  const personalizada = validarCapaPersonalizada(playlist?.capaPersonalizada);
+  if (personalizada) return personalizada;
   const faixas = Array.isArray(playlist?.faixas) ? playlist.faixas : [];
   for (const faixa of faixas) {
     const url = faixa?.artworkUrl;
@@ -166,12 +240,51 @@ export function capaDaPlaylist(playlist) {
   return "";
 }
 
+/**
+ * Define ou remove (`null` / `""`) a capa personalizada de uma playlist.
+ * Entradas inválidas ou acima de 300 KB não alteram a lista.
+ */
+export function definirCapaPlaylist(playlists, id, capaDataUrl) {
+  if (!Array.isArray(playlists)) return [];
+  if (!id || id === ID_DAS_CURTIDAS) return playlists;
+
+  if (capaDataUrl === null || capaDataUrl === "") {
+    return playlists.map((p) => {
+      if (p?.id !== id) return p;
+      if (!Object.hasOwn(p, "capaPersonalizada")) return p;
+      const { capaPersonalizada: _removida, ...resto } = p;
+      return resto;
+    });
+  }
+
+  const validada = validarCapaPersonalizada(capaDataUrl);
+  if (!validada) return playlists;
+
+  return playlists.map((p) => (p?.id === id ? { ...p, capaPersonalizada: validada } : p));
+}
+
 
 /** Renomeia. Nome vazio NAO apaga o nome anterior —“ o contrario: mantem. */
 export function renomearPlaylist(playlists, id, novoNome) {
   const limpo = normalizarNome(novoNome);
   if (!limpo) return playlists;
   return playlists.map((p) => (p.id === id ? { ...p, nome: limpo } : p));
+}
+
+/** Define ou remove (`""` / `null`) a descrição opcional de uma playlist. */
+export function definirDescricaoPlaylist(playlists, id, descricao) {
+  if (!Array.isArray(playlists)) return [];
+  if (!id || id === ID_DAS_CURTIDAS) return playlists;
+  const limpa = normalizarDescricao(descricao);
+  return playlists.map((p) => {
+    if (p?.id !== id) return p;
+    if (!limpa) {
+      if (!Object.hasOwn(p, "descricao")) return p;
+      const { descricao: _removida, ...resto } = p;
+      return resto;
+    }
+    return { ...p, descricao: limpa };
+  });
 }
 
 export function apagarPlaylist(playlists, id) {
@@ -207,6 +320,52 @@ export function removerFaixa(playlists, id, faixaId, entryId) {
     const faixas = Array.isArray(p.faixas) ? p.faixas : [];
     return { ...p, faixas: faixas.filter((f) => f?.id !== faixaId || (entryId != null && f?.entryId !== entryId)) };
   });
+}
+
+/**
+ * Adiciona várias faixas de uma vez (ex.: salvar fila atual), pulando duplicatas
+ * já presentes na playlist e devolvendo contagens exatas de adicionadas/repetidas.
+ */
+export function adicionarFaixasEmLote(playlists, id, faixasEntrada = []) {
+  const lista = Array.isArray(playlists) ? playlists : [];
+  const candidatas = (Array.isArray(faixasEntrada) ? faixasEntrada : []).filter((f) => f?.id);
+  if (!id || id === ID_DAS_CURTIDAS || !candidatas.length) {
+    return { playlists: lista.slice(), adicionadas: 0, repetidas: 0 };
+  }
+  let adicionadas = 0;
+  let repetidas = 0;
+  const atualizadas = lista.map((p) => {
+    if (p?.id !== id) return p;
+    const existentes = Array.isArray(p.faixas) ? p.faixas : [];
+    const vistos = new Set(existentes.map((f) => f?.id).filter(Boolean));
+    const novas = [];
+    for (const f of candidatas) {
+      if (vistos.has(f.id)) {
+        repetidas += 1;
+        continue;
+      }
+      vistos.add(f.id);
+      novas.push(f);
+      adicionadas += 1;
+    }
+    if (!novas.length) return p;
+    const combinadas = [...existentes, ...novas];
+    const capa = p.artworkUrl || capaDaPlaylist({ faixas: combinadas });
+    return { ...p, faixas: combinadas, ...(capa ? { artworkUrl: capa } : {}) };
+  });
+  return { playlists: atualizadas, adicionadas, repetidas };
+}
+
+/** Devolve os IDs das playlists do usuário que contêm `faixaId`. */
+export function playlistsQueContemFaixa(playlists, faixaId) {
+  if (!faixaId || !Array.isArray(playlists)) return [];
+  const ids = [];
+  for (const p of playlists) {
+    if (!p?.id || eCurtidas(p)) continue;
+    const faixas = Array.isArray(p.faixas) ? p.faixas : [];
+    if (faixas.some((f) => f?.id === faixaId)) ids.push(p.id);
+  }
+  return ids;
 }
 
 // ===========================================================================
@@ -558,13 +717,17 @@ export function sanearPlaylists(bruto) {
     // `playlistDeImport` precisa acrescenta-lo aqui.*** Ha teste que trava isso
     // (`test/capa-da-playlist.test.js`, "o saneador NAO descarta a capa").
     const capa = typeof p.artworkUrl === "string" && p.artworkUrl.trim() ? p.artworkUrl.trim() : "";
+    const capaPersonalizada = validarCapaPersonalizada(p.capaPersonalizada);
+    const descricao = normalizarDescricao(p.descricao);
     saida.push({
       id,
       nome: normalizarNome(p.nome) || "Nova playlist",
       faixas,
+      ...(descricao ? { descricao } : {}),
       ...(p.importCompleteness !== undefined ? { importCompleteness: normalizeImportCompleteness(p.importCompleteness, faixas.length) } : {}),
       criadaEm: typeof p.criadaEm === "string" ? p.criadaEm : null,
       ...(capa ? { artworkUrl: capa } : {}),
+      ...(capaPersonalizada ? { capaPersonalizada } : {}),
       ...(parsePlaylistReference(p.origin?.url) ? { origin: parsePlaylistReference(p.origin.url) } : {})
     });
   }

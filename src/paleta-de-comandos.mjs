@@ -155,6 +155,292 @@ function limparFilhos(el) {
   }
 }
 
+let acoesRegistradasOnda12 = {};
+
+/**
+ * Registra manipuladores da Onda 12 (mini-player, guias da vitrine, modos do disco
+ * e reset do equalizador) para que `criarComandosRapidosOnda8` e
+ * `criarComandosRapidosOnda12` os exponham automaticamente na Paleta de Comandos.
+ * @param {object} [acoes]
+ */
+export function registrarAcoesPaletaOnda12(acoes = {}) {
+  acoesRegistradasOnda12 = acoes && typeof acoes === "object" ? { ...acoes } : {};
+}
+
+/**
+ * Gera os comandos rápidos da Onda 12 (mini-player, guias unificadas da vitrine,
+ * chips rápidos do disco e reset do equalizador para plano 0 dB).
+ * Somente inclui comandos cujas ações existam (diretamente ou registradas via `registrarAcoesPaletaOnda12`).
+ * @param {object} [acoes]
+ * @returns {Array<object>}
+ */
+export function criarComandosRapidosOnda12(acoes = {}) {
+  const fonte = {
+    ...acoesRegistradasOnda12,
+    ...(acoes && typeof acoes === "object" ? acoes : {}),
+  };
+
+  const alternarMiniPlayer =
+    typeof fonte.alternarMiniPlayer === "function"
+      ? fonte.alternarMiniPlayer
+      : typeof fonte.alternarModoMiniatura === "function"
+        ? fonte.alternarModoMiniatura
+        : null;
+
+  const abrirGuia = typeof fonte.abrirGuiaVitrine === "function" ? fonte.abrirGuiaVitrine : null;
+  const abrirGuiaLetra =
+    typeof fonte.abrirGuiaLetra === "function"
+      ? fonte.abrirGuiaLetra
+      : abrirGuia
+        ? () => abrirGuia("letra")
+        : null;
+  const abrirGuiaCinema =
+    typeof fonte.abrirGuiaCinema === "function"
+      ? fonte.abrirGuiaCinema
+      : abrirGuia
+        ? () => abrirGuia("cinema")
+        : null;
+  const abrirGuiaVinil =
+    typeof fonte.abrirGuiaVinil === "function"
+      ? fonte.abrirGuiaVinil
+      : abrirGuia
+        ? () => abrirGuia("vinil")
+        : null;
+  const abrirGuiaEstudio =
+    typeof fonte.abrirGuiaEstudio === "function"
+      ? fonte.abrirGuiaEstudio
+      : abrirGuia
+        ? () => abrirGuia("estudio")
+        : null;
+
+  const definirDisco = typeof fonte.definirModoDisco === "function" ? fonte.definirModoDisco : null;
+  const definirDiscoCapa =
+    typeof fonte.definirDiscoCapa === "function"
+      ? fonte.definirDiscoCapa
+      : definirDisco
+        ? () => definirDisco("capa")
+        : null;
+  const definirDiscoLiso =
+    typeof fonte.definirDiscoLiso === "function"
+      ? fonte.definirDiscoLiso
+      : definirDisco
+        ? () => definirDisco("liso")
+        : null;
+  const definirDiscoSerra =
+    typeof fonte.definirDiscoSerra === "function"
+      ? fonte.definirDiscoSerra
+      : definirDisco
+        ? () => definirDisco("serra")
+        : null;
+
+  const resetarEqPlano =
+    typeof fonte.resetarEqPlano === "function"
+      ? fonte.resetarEqPlano
+      : typeof fonte.resetarEqualizadorPlano === "function"
+        ? fonte.resetarEqualizadorPlano
+        : null;
+  const criarNovaPlaylist = typeof fonte.criarNovaPlaylist === "function" ? fonte.criarNovaPlaylist : null;
+  const adicionarFaixaAtualPlaylist =
+    typeof fonte.adicionarFaixaAtualPlaylist === "function" ? fonte.adicionarFaixaAtualPlaylist : null;
+  const buscarOuColarLetra =
+    typeof fonte.buscarOuColarLetra === "function" ? fonte.buscarOuColarLetra : null;
+  const alternarBuscaExpandida =
+    typeof fonte.alternarBuscaExpandida === "function" ? fonte.alternarBuscaExpandida : null;
+
+  const comandos = [];
+
+  if (alternarMiniPlayer) {
+    comandos.push({
+      id: "acao:mini-player",
+      categoria: "Visual",
+      titulo: "Alternar Modo Miniatura",
+      atalho: "Ctrl+M",
+      palavrasChave: ["mini", "miniatura", "miniplayer", "mini-player", "compacto", "janela"],
+      executar: alternarMiniPlayer,
+    });
+  }
+  if (abrirGuiaLetra) {
+    comandos.push({
+      id: "acao:vitrine-guia-letra",
+      categoria: "Vitrine",
+      titulo: "Vitrine: Guia Letra",
+      palavrasChave: ["vitrine", "guia", "letra", "lyrics", "padrao", "karaoke"],
+      executar: abrirGuiaLetra,
+    });
+  }
+  if (abrirGuiaCinema) {
+    comandos.push({
+      id: "acao:vitrine-guia-cinema",
+      categoria: "Vitrine",
+      titulo: "Vitrine: Guia Cinema",
+      palavrasChave: ["vitrine", "guia", "cinema", "imersivo", "letra"],
+      executar: abrirGuiaCinema,
+    });
+  }
+  if (abrirGuiaVinil) {
+    comandos.push({
+      id: "acao:vitrine-guia-vinil",
+      categoria: "Vitrine",
+      titulo: "Vitrine: Guia Vinil",
+      palavrasChave: ["vitrine", "guia", "vinil", "disco", "capa"],
+      executar: abrirGuiaVinil,
+    });
+  }
+  if (abrirGuiaEstudio) {
+    comandos.push({
+      id: "acao:vitrine-guia-estudio",
+      categoria: "Estúdio",
+      titulo: "Vitrine: Estúdio & Equalizador",
+      atalho: "E",
+      palavrasChave: ["vitrine", "guia", "estudio", "equalizador", "eq", "velocidade", "tom"],
+      executar: abrirGuiaEstudio,
+    });
+  }
+  if (definirDiscoCapa) {
+    comandos.push({
+      id: "acao:disco-capa",
+      categoria: "Visual",
+      titulo: "Disco: Capa Quadrada",
+      palavrasChave: ["disco", "capa", "quadrada", "padrao", "arte"],
+      executar: definirDiscoCapa,
+    });
+  }
+  if (definirDiscoLiso) {
+    comandos.push({
+      id: "acao:disco-vinil-liso",
+      categoria: "Visual",
+      titulo: "Disco: Vinil Liso",
+      palavrasChave: ["disco", "vinil", "liso", "redondo", "circulo"],
+      executar: definirDiscoLiso,
+    });
+  }
+  if (definirDiscoSerra) {
+    comandos.push({
+      id: "acao:disco-vinil-ondulado",
+      categoria: "Visual",
+      titulo: "Disco: Vinil Ondulado",
+      palavrasChave: ["disco", "vinil", "ondulado", "serra", "squiggle", "redondo"],
+      executar: definirDiscoSerra,
+    });
+  }
+  if (resetarEqPlano) {
+    comandos.push({
+      id: "acao:eq-resetar-plano",
+      categoria: "Equalizador",
+      titulo: "Equalizador: Resetar para Plano (0 dB)",
+      palavrasChave: ["equalizador", "eq", "resetar", "reset", "plano", "flat", "zerar", "0db"],
+      executar: resetarEqPlano,
+    });
+  }
+  if (criarNovaPlaylist) {
+    comandos.push({
+      id: "acao:playlist-criar-nova",
+      categoria: "Biblioteca",
+      titulo: "Criar nova playlist",
+      palavrasChave: ["playlist", "criar", "nova", "lista", "colecao"],
+      executar: criarNovaPlaylist,
+    });
+  }
+  if (adicionarFaixaAtualPlaylist) {
+    comandos.push({
+      id: "acao:playlist-adicionar-faixa-atual",
+      categoria: "Biblioteca",
+      titulo: "Adicionar faixa atual a uma playlist",
+      palavrasChave: ["playlist", "adicionar", "salvar", "faixa", "musica", "atual"],
+      executar: adicionarFaixaAtualPlaylist,
+    });
+  }
+  if (buscarOuColarLetra) {
+    comandos.push({
+      id: "acao:letra-buscar-ou-colar",
+      categoria: "Painel",
+      titulo: "Letra: Buscar manualmente ou colar .LRC",
+      palavrasChave: ["letra", "lyrics", "lrc", "colar", "buscar", "manual"],
+      executar: buscarOuColarLetra,
+    });
+  }
+  if (alternarBuscaExpandida) {
+    comandos.push({
+      id: "acao:busca-expandida-alternar",
+      categoria: "Busca",
+      titulo: "Alternar Busca expandida (vídeos longos, lofi e mixes do YouTube)",
+      palavrasChave: ["busca", "expandida", "youtube", "video", "videos", "lofi", "horas", "mix", "set"],
+      executar: alternarBuscaExpandida,
+    });
+  }
+
+  return comandos;
+}
+
+/**
+ * Gera os comandos rápidos de produtividade e integração (tela cheia,
+ * sincronização local Wi-Fi/QR, pastas do PC, modo Karaokê, contas e ações da Onda 12).
+ * Somente inclui comandos cujas ações existam ou recebem fallback seguro.
+ * @param {object} [acoes]
+ * @returns {Array<object>}
+ */
+export function criarComandosRapidosOnda8(acoes = {}) {
+  const {
+    alternarTelaCheiaVitrine,
+    abrirSyncWifiLan,
+    adicionarPastaMusicasPc,
+    alternarModoKaraoke,
+    conectarGoogleESpotify,
+  } = acoes;
+  const comandos = [];
+  if (typeof alternarTelaCheiaVitrine === "function") {
+    comandos.push({
+      id: "acao:vitrine-tela-cheia",
+      categoria: "Visual",
+      titulo: "Tela cheia na Vitrine (F11)",
+      atalho: "F11",
+      palavrasChave: ["tela cheia", "fullscreen", "vitrine", "cinema", "f11"],
+      executar: alternarTelaCheiaVitrine,
+    });
+  }
+  if (typeof abrirSyncWifiLan === "function") {
+    comandos.push({
+      id: "acao:sync-wifi-lan",
+      categoria: "Biblioteca",
+      titulo: "Sincronizar PC ↔ Celular (Wi-Fi / QR)",
+      palavrasChave: ["wifi", "lan", "qr", "celular", "pc", "sincronizar", "sync"],
+      executar: abrirSyncWifiLan,
+    });
+  }
+  if (typeof adicionarPastaMusicasPc === "function") {
+    comandos.push({
+      id: "acao:adicionar-pasta-pc",
+      categoria: "Biblioteca",
+      titulo: "Adicionar pasta de músicas do PC",
+      palavrasChave: ["pasta", "local", "pc", "mp3", "flac", "arquivos", "musicas"],
+      executar: adicionarPastaMusicasPc,
+    });
+  }
+  if (typeof alternarModoKaraoke === "function") {
+    comandos.push({
+      id: "acao:modo-karaoke",
+      categoria: "Estúdio",
+      titulo: "Alternar Modo Karaokê (Sem Voz)",
+      palavrasChave: ["karaoke", "sem voz", "vocal", "instrumental", "dsp"],
+      executar: alternarModoKaraoke,
+    });
+  }
+  if (typeof conectarGoogleESpotify === "function") {
+    comandos.push({
+      id: "acao:conectar-google-spotify",
+      categoria: "Contas",
+      titulo: "Conectar Google + Spotify",
+      palavrasChave: ["google", "spotify", "youtube", "oauth", "conectar", "login", "ambas"],
+      executar: conectarGoogleESpotify,
+    });
+  }
+  const comandosOnda12 = criarComandosRapidosOnda12(acoes);
+  if (comandosOnda12.length) {
+    comandos.push(...comandosOnda12);
+  }
+  return comandos;
+}
+
 /**
  * Monta e controla a Paleta de Comandos dentro de um elemento <dialog>.
  * Constrói 100% da árvore DOM via createElement + textContent + setAttribute.
@@ -178,6 +464,34 @@ export function criarPaletaDeComandos({ dialogEl, obterComandos, onExecutar, onF
   // Cabeçalho
   const cabecalhoEl = doc.createElement("div");
   cabecalhoEl.setAttribute("class", "paleta-cabecalho");
+
+  if (typeof doc.createElementNS === "function") {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const lupaEl = doc.createElementNS(svgNs, "svg");
+    lupaEl.setAttribute("class", "paleta-lupa");
+    lupaEl.setAttribute("viewBox", "0 0 16 16");
+    lupaEl.setAttribute("aria-hidden", "true");
+    lupaEl.setAttribute("focusable", "false");
+    lupaEl.setAttribute("width", "16");
+    lupaEl.setAttribute("height", "16");
+    lupaEl.setAttribute("fill", "none");
+    lupaEl.setAttribute("stroke", "currentColor");
+    lupaEl.setAttribute("stroke-width", "1.7");
+    lupaEl.setAttribute("stroke-linecap", "round");
+    lupaEl.setAttribute("stroke-linejoin", "round");
+
+    const circuloEl = doc.createElementNS(svgNs, "circle");
+    circuloEl.setAttribute("cx", "7");
+    circuloEl.setAttribute("cy", "7");
+    circuloEl.setAttribute("r", "4.5");
+    lupaEl.appendChild(circuloEl);
+
+    const caboEl = doc.createElementNS(svgNs, "path");
+    caboEl.setAttribute("d", "m10.6 10.6 3.1 3.1");
+    lupaEl.appendChild(caboEl);
+
+    cabecalhoEl.appendChild(lupaEl);
+  }
 
   const inputEl = doc.createElement("input");
   inputEl.setAttribute("type", "search");

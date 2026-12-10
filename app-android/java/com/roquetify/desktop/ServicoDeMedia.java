@@ -45,18 +45,25 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -69,12 +76,56 @@ public class ServicoDeMedia extends Service {
 
     private static final String ACao_TOCAR = "com.roquetify.desktop.TOCAR";
     private static final String ACAO_PAUSAR = "com.roquetify.desktop.PAUSAR";
+    private static final String ACAO_ALTERNAR = "com.roquetify.desktop.ALTERNAR";
     private static final String ACAO_SEGUINTE = "com.roquetify.desktop.SEGUINTE";
     private static final String ACAO_ANTERIOR = "com.roquetify.desktop.ANTERIOR";
     private static final String ACAO_FECHAR = "com.roquetify.desktop.FECHAR";
 
     private MediaSession sessao;
     private final Handler principal = new Handler(Looper.getMainLooper());
+    private AudioManager audioManager;
+    private AudioFocusRequest pedidoFocoAudio;
+    private boolean temFocoAudio = false;
+    private boolean noisyRegistado = false;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    private final AudioManager.OnAudioFocusChangeListener ouvinteFocoAudio =
+            new AudioManager.OnAudioFocusChangeListener() {
+                @Override
+                public void onAudioFocusChange(int focusChange) {
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS
+                            || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        temFocoAudio = false;
+                        if (aTocar) {
+                            aTocar = false;
+                            ultimoATocar = false;
+                            ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
+                            libertarLocks();
+                            mandarParaAPagina("pausar");
+                            publicar();
+                        }
+                    }
+                }
+            };
+
+    private final BroadcastReceiver receptorNoisy = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context contexto, Intent intent) {
+            if (intent == null) return;
+            if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) return;
+            android.util.Log.i("Roquetify", "audio becoming noisy — pausando");
+            if (aTocar) {
+                aTocar = false;
+                ultimoATocar = false;
+                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
+                libertarLocks();
+                abandonarFocoAudio();
+                mandarParaAPagina("pausar");
+                publicar();
+            }
+        }
+    };
 
     // *O que esta' a tocar. Vem da pagina, por `actualizar(...)`.*
     private String titulo = "";
@@ -147,18 +198,19 @@ public class ServicoDeMedia extends Service {
         super.onCreate();
         instancia = this;
         criarCanal();
+        registarNoisy();
 
         sessao = new MediaSession(this, "Roquetify");
         sessao.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         sessao.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay()   { aTocar = true;  ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); mandarParaAPagina("tocar");    publicar(); }
-            @Override public void onPause()  { aTocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); mandarParaAPagina("pausar");   publicar(); }
+            @Override public void onPlay()   { aTocar = true;  ultimoATocar = true;  ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(true);  mandarParaAPagina("tocar");    publicar(); }
+            @Override public void onPause()  { aTocar = false; ultimoATocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(false); mandarParaAPagina("pausar");   publicar(); }
             @Override public void onSkipToNext()     { mandarParaAPagina("seguinte"); }
             @Override public void onSkipToPrevious() { mandarParaAPagina("anterior"); }
             @Override public void onFastForward()    { mandarParaAPagina("avancar10"); }
             @Override public void onRewind()         { mandarParaAPagina("recuar"); }
-            @Override public void onStop()   { aTocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); mandarParaAPagina("parar");    publicar(); }
+            @Override public void onStop()   { aTocar = false; ultimoATocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(false); mandarParaAPagina("parar");    publicar(); }
             @Override public void onSeekTo(long pos) {
                 posicaoMs = pos;
                 ultimaPosicaoMs = pos;
@@ -282,7 +334,9 @@ public class ServicoDeMedia extends Service {
         ultimaDuracao = this.duracaoMs;
         ultimoATocar = this.aTocar;
 
+        final boolean tocandoAgora = this.aTocar;
         principal.post(() -> {
+            aplicarEstadoLocksEFoco(tocandoAgora);
             if (sessao != null) sessao.setMetadata(construirMetadata(null));
             publicar();
         });
@@ -447,14 +501,175 @@ public class ServicoDeMedia extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null) {
             String a = intent.getAction();
-            if (ACao_TOCAR.equals(a))       { aTocar = true;  mandarParaAPagina("tocar");    publicar(); }
-            if (ACAO_PAUSAR.equals(a))      { aTocar = false; mandarParaAPagina("pausar");   publicar(); }
+            if (ACao_TOCAR.equals(a)) {
+                aTocar = true;
+                ultimoATocar = true;
+                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
+                aplicarEstadoLocksEFoco(true);
+                mandarParaAPagina("tocar");
+                publicar();
+            }
+            if (ACAO_PAUSAR.equals(a)) {
+                aTocar = false;
+                ultimoATocar = false;
+                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
+                aplicarEstadoLocksEFoco(false);
+                mandarParaAPagina("pausar");
+                publicar();
+            }
+            if (ACAO_ALTERNAR.equals(a)) {
+                aTocar = !aTocar;
+                ultimoATocar = aTocar;
+                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
+                aplicarEstadoLocksEFoco(aTocar);
+                mandarParaAPagina("alternar");
+                publicar();
+            }
             if (ACAO_SEGUINTE.equals(a))    { mandarParaAPagina("seguinte"); }
             if (ACAO_ANTERIOR.equals(a))    { mandarParaAPagina("anterior"); }
             if (ACAO_FECHAR.equals(a))      { pararTudo(); }
         }
         // *`START_STICKY`: *se o sistema matar o servico, ele volta.*
         return START_STICKY;
+    }
+
+    private void registarNoisy() {
+        if (noisyRegistado) return;
+        try {
+            IntentFilter filtro = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receptorNoisy, filtro, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(receptorNoisy, filtro);
+            }
+            noisyRegistado = true;
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "registarNoisy: " + t);
+        }
+    }
+
+    private void desregistarNoisy() {
+        if (!noisyRegistado) return;
+        try {
+            unregisterReceiver(receptorNoisy);
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "desregistarNoisy: " + t);
+        } finally {
+            noisyRegistado = false;
+        }
+    }
+
+    private void aplicarEstadoLocksEFoco(boolean tocando) {
+        if (tocando) {
+            pedirFocoAudio();
+            adquirirLocks();
+        } else {
+            libertarLocks();
+            abandonarFocoAudio();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pedirFocoAudio() {
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager == null || temFocoAudio) return;
+            int res;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (pedidoFocoAudio == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    pedidoFocoAudio = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(false)
+                            .setOnAudioFocusChangeListener(ouvinteFocoAudio, principal)
+                            .build();
+                }
+                res = audioManager.requestAudioFocus(pedidoFocoAudio);
+            } else {
+                res = audioManager.requestAudioFocus(
+                        ouvinteFocoAudio,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN);
+            }
+            temFocoAudio = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "pedirFocoAudio: " + t);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonarFocoAudio() {
+        try {
+            if (audioManager == null || !temFocoAudio) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (pedidoFocoAudio != null) {
+                    audioManager.abandonAudioFocusRequest(pedidoFocoAudio);
+                }
+            } else {
+                audioManager.abandonAudioFocus(ouvinteFocoAudio);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "abandonarFocoAudio: " + t);
+        } finally {
+            temFocoAudio = false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void adquirirLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Roquetify:MediaPlayback");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "wakeLock acquire: " + t);
+        }
+        try {
+            if (wifiLock == null) {
+                Context appCtx = getApplicationContext();
+                WifiManager wm = appCtx != null
+                        ? (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE)
+                        : null;
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Roquetify:MediaWifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "wifiLock acquire: " + t);
+        }
+    }
+
+    private void libertarLocks() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "wakeLock release: " + t);
+        }
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "wifiLock release: " + t);
+        }
     }
 
     /**
@@ -474,6 +689,10 @@ public class ServicoDeMedia extends Service {
     }
 
     public void pararTudo() {
+        aTocar = false;
+        ultimoATocar = false;
+        libertarLocks();
+        abandonarFocoAudio();
         if (sessao != null) {
             sessao.setActive(false);
             sessao.release();
@@ -491,6 +710,11 @@ public class ServicoDeMedia extends Service {
     @Override
     public void onDestroy() {
         if (instancia == this) instancia = null;
+        aTocar = false;
+        ultimoATocar = false;
+        libertarLocks();
+        abandonarFocoAudio();
+        desregistarNoisy();
         if (sessao != null) {
             sessao.setActive(false);
             sessao.release();

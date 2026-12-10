@@ -42,9 +42,11 @@ public class ReceptorDeBotoes extends BroadcastReceiver {
         String accao = null;
         switch (evento.getKeyCode()) {
             case KeyEvent.KEYCODE_MEDIA_PLAY:
+                accao = "TOCAR";
+                break;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_HEADSETHOOK:
-                accao = "TOCAR";
+                accao = "ALTERNAR";
                 break;
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 accao = "PAUSAR";

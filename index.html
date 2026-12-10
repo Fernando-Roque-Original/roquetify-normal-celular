@@ -56,7 +56,7 @@
     <link rel="apple-touch-icon" href="./icons/roquetify-180.png" />
   <script src="./src/theme-bootstrap.js?v=75"></script>
   <link rel="stylesheet" href="./styles.css?v=275" />
-  <link rel="stylesheet" href="./src/theme.css?v=73" />
+  <link rel="stylesheet" href="./src/theme.css?v=74" />
   <link rel="stylesheet" href="./mobile.css?v=420" />
   </head>
   <body>
@@ -129,7 +129,7 @@
            ***Logo o atalho e' o caminho que funciona** — *e ninguem o descobre
            sem estar escrito.* *
            ===================================================================== -->
-      <button id="janela-minimizar" class="janela-botao" type="button" aria-label="Minimizar (Ctrl+Alt+N)" title="Minimizar (Ctrl+Alt+N)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2.5 6h7"/></svg></button>
+      <button id="janela-minimizar" class="janela-botao" type="button" aria-label="Minimizar (Ctrl+Alt+N)" title="Minimizar (Ctrl+Alt+N)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h7"/></svg></button>
       <!-- =====================================================================
            O `#2208` — *e o `□` tem DOIS desenhos, *um por estado*
 
@@ -151,8 +151,8 @@
                ** `maximizar` ** ... *um quadrado so*  *(*a foto 1)*
                ** `restaurar` ** ... *dois quadrados sobrepostos*  *(*a foto 2)*
            ===================================================================== -->
-      <button id="janela-maximizar" class="janela-botao" type="button" aria-label="Maximizar (Ctrl+Alt+M)" aria-pressed="false" title="Maximizar (Ctrl+Alt+M)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><rect data-icon="maximizar" x="2.6" y="2.6" width="6.8" height="6.8" rx="1"/><path data-icon="restaurar" hidden d="M4.4 4.4V3.2A.7.7 0 0 1 5.1 2.5h4.2a.7.7 0 0 1 .7.7v4.2a.7.7 0 0 1-.7.7H8.1"/><rect data-icon="restaurar" hidden x="2.2" y="4.2" width="5.6" height="5.6" rx="1"/></svg></button>
-      <button id="janela-fechar" class="janela-botao janela-botao--fechar" type="button" aria-label="Fechar (Ctrl+Alt+W)" title="Fechar (Ctrl+Alt+W)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+      <button id="janela-maximizar" class="janela-botao" type="button" aria-label="Maximizar (Ctrl+Alt+M)" aria-pressed="false" title="Maximizar (Ctrl+Alt+M)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect data-icon="maximizar" x="2.6" y="2.6" width="6.8" height="6.8" rx="1"/><path data-icon="restaurar" hidden d="M4.4 4.4V3.2A.7.7 0 0 1 5.1 2.5h4.2a.7.7 0 0 1 .7.7v4.2a.7.7 0 0 1-.7.7H8.1"/><rect data-icon="restaurar" hidden x="2.2" y="4.2" width="5.6" height="5.6" rx="1"/></svg></button>
+      <button id="janela-fechar" class="janela-botao janela-botao--fechar" type="button" aria-label="Fechar (Ctrl+Alt+W)" title="Fechar (Ctrl+Alt+W)"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
     </div>
   </div>
     <!-- O alvo e o `<main>`, e nao a secao de resultados:
@@ -192,10 +192,10 @@
                ***E o `⌂` e o `◇` sao os piores:*** *eles dependem da FONTE ter o
                glifo — *e numa fonte que nao tenha, aparece um retangulo.*
                =============================================================== -->
-          <a href="#/home" data-route-link="home"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 1.6 1 7.4V14a.6.6 0 0 0 .6.6h4.2V10h4.4v4.6h4.2A.6.6 0 0 0 15 14V7.4z"/></svg></span> Início</a>
-          <a href="#/search" data-route-link="search"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span> Buscar</a>
-          <a href="#/library" data-route-link="library"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2.4 2.2h1.9v11.6H2.4zm4.3 0h1.9v11.6H6.7zm4.3 3.1 1.8-.5 3.1 8.2-1.8.5z"/></svg></span> Biblioteca <b id="favorite-count">0</b></a>
-          <a href="#/history" data-route-link="history"><span aria-hidden="true"><svg viewBox="-2.286 -2.286 28.571 28.571" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="none" d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2z"></path><path fill="none" d="M12 6v6l3 3"></path></svg></span> Recentes</a>
+          <a href="#/home" data-route-link="home"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 1.5 1.5 7v6.8a.7.7 0 0 0 .7.7h3.8v-4.2h4v4.2h3.8a.7.7 0 0 0 .7-.7V7L8 1.5Z"/></svg></span> Início</a>
+          <a href="#/search" data-route-link="search"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6.75 1.5a5.25 5.25 0 1 0 3.16 9.43l3.11 3.11a.85.85 0 0 0 1.2-1.2l-3.11-3.11A5.25 5.25 0 0 0 6.75 1.5Zm0 1.6a3.65 3.65 0 1 1 0 7.3 3.65 3.65 0 0 1 0-7.3Z"/></svg></span> Buscar</a>
+          <a href="#/library" data-route-link="library"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2 2.2h1.8v11.6H2V2.2Zm3.8 0h1.8v11.6H5.8V2.2Zm3.9 2.3 1.72-.52 2.78 9.28-1.72.52L9.7 4.5Z"/></svg></span> Biblioteca <b id="favorite-count">0</b></a>
+          <a href="#/history" data-route-link="history"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm0 1.6a4.9 4.9 0 1 1 0 9.8 4.9 4.9 0 0 1 0-9.8Zm-.75 1.4a.75.75 0 0 1 1.5 0v3.12l2.14 1.28a.75.75 0 0 1-.78 1.28l-2.5-1.5A.75.75 0 0 1 7.25 8V4.5Z"/></svg></span> Recentes</a>
         </nav>
 
         <section class="sidebar-library" aria-labelledby="sidebar-library-title">
@@ -208,9 +208,14 @@
                  Agora e' um BOTAO: *fora da Biblioteca vai para la', e DENTRO
                  dela cria uma playlist nova — *chamando o `#playlist-create`,
                  para haver UM fluxo so' de criar.* -->
-            <button id="sidebar-nova-playlist" type="button"
+            <div class="sidebar-library-actions">
+              <button id="sidebar-importar-playlist" type="button"
+                      aria-label="Importar playlist"
+                      title="Importar playlist do Spotify, Google / YouTube ou arquivo"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v7.2M5.2 6.8 8 9.6l2.8-2.8"/><path d="M2.5 11.2v1.3a1.3 1.3 0 0 0 1.3 1.3h8.4a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg></button>
+              <button id="sidebar-nova-playlist" type="button"
                     aria-label="Criar uma playlist nova"
-                    title="Criar uma playlist nova">＋</button>
+                    title="Criar uma playlist nova"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></button>
+            </div>
           </div>
           <!--
             As curtidas sao uma SECAO propria, nao um filtro da biblioteca.
@@ -219,7 +224,7 @@
             coisa e chegava em outra.
           -->
           <a class="liked-shortcut" href="#/playlist/local-curtidas">
-            <span class="liked-badge" aria-hidden="true"><svg viewBox="0 0 512 512" focusable="false" fill="currentColor"><path d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></span>
+            <span class="liked-badge" aria-hidden="true"><svg viewBox="0 0 512 512" aria-hidden="true" focusable="false" fill="currentColor"><path d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></span>
             <!-- O ESPACO ENTRE O NOME E A CONTAGEM E OBRIGATORIO.
                  MEDIDO em 20/10/2026, numa captura do app rodando: o texto saia
                  como "Musicas curtidas1 faixas" — sem separacao alguma.
@@ -289,13 +294,13 @@
       <div class="workspace">
         <header class="topbar">
           <div class="history-controls" aria-label="Histórico de navegação">
-            <button id="history-back" type="button" aria-label="Voltar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m15 5-7 7 7 7" /></svg></button>
-            <button id="history-forward" type="button" aria-label="Avançar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m9 5 7 7-7 7" /></svg></button>
+            <button id="history-back" type="button" aria-label="Voltar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7" /></svg></button>
+            <button id="history-forward" type="button" aria-label="Avançar"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7" /></svg></button>
           </div>
           <form id="search-form" role="search">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="m20 20-4.3-4.3m2.3-5.2a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z" /></svg>
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 20-4.3-4.3m2.3-5.2a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z" /></svg>
             <label class="sr-only" for="search-input">Buscar músicas e artistas</label>
-            <input id="search-input" name="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Música, artista ou letra: trecho" title="Use letra: seguido de um trecho. Busca global requer provedor autorizado; sem ele, apenas letras já consultadas nesta sessão." />
+            <input id="search-input" name="q" type="search" autocomplete="off" enterkeyhint="search" placeholder="Música, artista, link ou letra: trecho" title="Busque música, artista, link do YouTube/Spotify ou use letra: seguido de um trecho." /><button id="search-clear" class="search-clear-btn" type="button" aria-label="Limpar campo de busca" title="Limpar busca" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
             <kbd>Enter</kbd>
           </form>
           <!-- ===================================================================
@@ -339,7 +344,7 @@
             <p id="source-status" class="source-status" role="status">Seleção pública da semana.</p>
             <button id="source-alternative" class="text-button" type="button" hidden>Tentar outra fonte completa</button>
             <button id="recording-choose" class="text-button" type="button" disabled>Escolher gravação</button>
-            <div id="extension-actions" class="extension-actions"><button id="command-palette-toggle" type="button" aria-label="Abrir paleta de comandos (Ctrl+K)" title="Paleta de comandos (Ctrl+K)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Comandos</span><kbd>Ctrl+K</kbd></button><button id="source-settings" type="button" aria-label="Fontes e aparência" title="Fontes e aparência"><svg data-icon="menu" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="sr-only">Preferências</span></button><button id="source-configuracoes" class="icon-button" type="button" aria-label="Configurações: chaves de API e backup" title="Configurações: chaves de API e backup"><svg data-icon="engrenagem" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg></button></div>
+            <div id="extension-actions" class="extension-actions"><button id="topbar-contas-importar" class="topbar-contas-btn" type="button" aria-label="Importar playlists e conectar contas Google ou Spotify" title="Importar playlists do Spotify, Google / YouTube ou arquivo"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v7.2M5.2 6.8 8 9.6l2.8-2.8"/><path d="M2.5 11.2v1.3a1.3 1.3 0 0 0 1.3 1.3h8.4a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg><span>Importar</span><span id="topbar-contas-dot" class="conta-conectada-dot" aria-hidden="true" hidden></span></button><button id="command-palette-toggle" type="button" aria-label="Abrir paleta de comandos (Ctrl+K)" title="Paleta de comandos (Ctrl+K)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Comandos</span><kbd>Ctrl+K</kbd></button><button id="source-settings" type="button" aria-label="Fontes e aparência" title="Fontes e aparência"><svg data-icon="menu" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="sr-only">Preferências</span></button><button id="source-configuracoes" class="icon-button" type="button" aria-label="Configurações: chaves de API e backup" title="Configurações: chaves de API e backup"><svg data-icon="engrenagem" viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg></button></div>
           </div>
         </header>
 
@@ -401,9 +406,9 @@
                        *— *que da tinta de ~`12` px em ecra, *o **mesmo** que a lupa
                        *— *e o centro fica em **`9`**, *igual ao da lupa (`(2+16)/2`).
                        ===================================================== -->
-                  <button id="play-featured" class="primary-button" type="button" disabled><svg viewBox="0.872 0.015 16 16" aria-hidden="true" focusable="false" data-icon="play" fill="currentColor"><path d="M3.6 3.1a.9.9 0 0 1 1.36-.78l9.6 4.9a.9.9 0 0 1 0 1.56l-9.6 4.9A.9.9 0 0 1 3.6 10.9z"/></svg><span>Ouvir destaque</span></button>
+                  <button id="play-featured" class="primary-button" type="button" disabled><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="play" fill="currentColor"><path d="M4.1 2.65a.85.85 0 0 1 1.29-.73l8.2 5.35a.85.85 0 0 1 0 1.46l-8.2 5.35a.85.85 0 0 1-1.29-.73V2.65Z"/></svg><span>Ouvir destaque</span></button>
                   <!-- **E este e um LINK** - *vai para a busca, e a lupa diz isso.* -->
-                  <a class="secondary-button" href="#/search"><svg viewBox="3.378 -0.274 16 16" aria-hidden="true" focusable="false" data-icon="busca" fill="currentColor"><path d="M10.5 2a5 5 0 1 0 3.02 8.98l2.25 2.25a.9.9 0 0 0 1.27-1.27l-2.25-2.25A5 5 0 0 0 10.5 2zm0 1.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z"/></svg><span>Explorar catálogo</span></a>
+                  <a class="secondary-button" href="#/search"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="busca" fill="currentColor"><path d="M6.75 1.5a5.25 5.25 0 1 0 3.16 9.43l3.11 3.11a.85.85 0 0 0 1.2-1.2l-3.11-3.11A5.25 5.25 0 0 0 6.75 1.5Zm0 1.6a3.65 3.65 0 1 1 0 7.3 3.65 3.65 0 0 1 0-7.3Z"/></svg><span>Explorar catálogo</span></a>
                 </div>
               </div>
               <div id="featured-art" class="featured-art" aria-hidden="true"><span>RQ</span></div>
@@ -459,7 +464,7 @@
     <section id="results" class="results-layout" tabindex="-1" aria-live="polite" aria-busy="false">
               <aside id="frequency-rail" class="frequency-rail" aria-label="Distribuição dos resultados" hidden></aside>
               <div id="results-content" class="results-content">
-                <div class="welcome-state"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span><h2>Digite para começar.</h2><p>A busca combina músicas, artistas, playlists, Creative Commons e rádios ao vivo.</p></div>
+                <div class="welcome-state"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6.75 1.5a5.25 5.25 0 1 0 3.16 9.43l3.11 3.11a.85.85 0 0 0 1.2-1.2l-3.11-3.11A5.25 5.25 0 0 0 6.75 1.5Zm0 1.6a3.65 3.65 0 1 1 0 7.3 3.65 3.65 0 0 1 0-7.3Z"/></svg></span><h2>Digite para começar.</h2><p>A busca combina músicas, artistas, playlists, Creative Commons e rádios ao vivo.</p></div>
               </div>
             </section>
           </section>
@@ -473,7 +478,7 @@
             <div class="library-toolbar" aria-label="Ferramentas da biblioteca">
               <button id="offline-filter" class="secondary-button" type="button" aria-pressed="false">Baixadas</button>
               <span id="offline-summary" aria-live="polite">0 baixadas · 0 MB</span>
-              <label class="library-filter"><span aria-hidden="true"><svg viewBox="-0.25 -0.25 17.03 16.77" aria-hidden="true" focusable="false" fill="currentColor"><path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5M.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7"/></svg></span><input id="library-filter" type="search" placeholder="Buscar na sua biblioteca" autocomplete="off" /></label>
+              <label class="library-filter"><span aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6.75 1.5a5.25 5.25 0 1 0 3.16 9.43l3.11 3.11a.85.85 0 0 0 1.2-1.2l-3.11-3.11A5.25 5.25 0 0 0 6.75 1.5Zm0 1.6a3.65 3.65 0 1 1 0 7.3 3.65 3.65 0 0 1 0-7.3Z"/></svg></span><input id="library-filter" type="search" placeholder="Buscar na sua biblioteca" autocomplete="off" /></label>
               <label class="library-sort-label">Ordenar
                 <select id="library-sort">
                   <option value="recent">Adicionadas recentemente</option>
@@ -511,6 +516,19 @@
               <ul id="playlist-list" class="playlist-list"></ul>
             </section>
 
+            <section id="local-music-panel" class="local-music-panel" aria-labelledby="local-music-title">
+              <div class="local-music-head">
+                <h2 id="local-music-title">Músicas deste PC</h2>
+                <div class="local-music-actions">
+                  <button id="local-folders-add" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2a1.3 1.3 0 0 1 1.3-1.3h2.8l1.4 1.5h5.6a1.3 1.3 0 0 1 1.3 1.3v6.1a1.3 1.3 0 0 1-1.3 1.3H3.1a1.3 1.3 0 0 1-1.3-1.3V4.2Z"/><path d="M8 7v3.6M6.2 8.8h3.6"/></svg><span>Adicionar pasta de músicas</span></button>
+                  <button id="local-folders-rescan" type="button" class="text-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/></svg><span>Reescanear</span></button>
+                </div>
+              </div>
+              <p id="local-folders-summary" class="pref-nota">Adicione pastas com arquivos MP3, FLAC, M4A, WAV ou OGG para tocar direto do seu computador.</p>
+              <div id="local-folders-chips" class="local-folders-chips"></div>
+              <div id="local-tracks-list" class="library-list"></div>
+            </section>
+
             <h2 class="library-subtitle" id="library-tracks-title">Todas as faixas salvas</h2>
             <div id="library-content" class="library-content"></div>
           </section>
@@ -518,21 +536,30 @@
           <section id="playlist-view" class="route-view collection-view" aria-labelledby="playlist-title" hidden>
             <header class="collection-hero">
               <img id="playlist-art" class="collection-art" alt="" />
+              <div id="playlist-art-mosaic" class="playlist-art-mosaic" aria-hidden="true" hidden></div>
+              <div id="playlist-art-curtidas" class="playlist-art-curtidas" aria-hidden="true" hidden><svg viewBox="0 0 512 512" aria-hidden="true" focusable="false" fill="currentColor"><path d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></div>
               <div class="collection-hero-copy">
                 <span id="playlist-kind">Playlist</span>
                 <h1 id="playlist-title">Playlist</h1>
                 <p id="playlist-summary"></p>
               </div>
             </header>
-            <div class="collection-toolbar">
+            <div class="collection-toolbar playlist-actions">
               <button id="playlist-play" type="button" class="collection-play" aria-label="Reproduzir playlist">
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><path d="m7.05 3.606 13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>
               </button>
+              <button id="playlist-download-all" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2v7.2M5.2 6.8 8 9.6l2.8-2.8"/><path d="M2.5 11.4v1.1a1.3 1.3 0 0 0 1.3 1.3h8.4a1.3 1.3 0 0 0 1.3-1.3v-1.1"/></svg><span>Baixar playlist</span></button>
+              <button id="playlist-cover-btn" type="button" class="text-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="6" cy="6.2" r="1.2"/><path d="m2.6 12 3.4-3.2 2.4 2.2 1.8-1.6 3.2 2.6"/></svg><span>Trocar capa</span></button>
+              <input id="playlist-cover-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" hidden />
               <button id="playlist-rename" type="button" class="text-button">Renomear</button>
               <button id="playlist-delete" type="button" class="text-button">Excluir</button>
               <button id="playlist-export" type="button" class="text-button">Exportar JSON</button>
               <button id="playlist-merge" type="button" class="text-button">Combinar com…</button>
               <button id="playlist-sync" type="button" class="text-button" hidden>Sincronizar pelo link</button>
+              <span id="playlist-download-status" class="playlist-download-status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="playlist-filter-row">
+              <input id="playlist-filter-input" type="search" autocomplete="off" placeholder="Filtrar faixas nesta playlist…" aria-label="Filtrar faixas nesta playlist" />
             </div>
             <div id="playlist-tracks" class="library-content"></div>
           </section>
@@ -595,9 +622,9 @@
         <h2>Mais ouvidos</h2>
         <button id="mais-ouvidos-close" class="icon-button" type="button"
                 aria-label="Fechar os mais ouvidos">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="16" height="16">
             <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round" />
+                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
       </div>
@@ -667,7 +694,7 @@
           <button id="player-previous" class="icon-button" type="button" aria-label="Faixa anterior"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg></button>
           <button id="player-toggle" class="player-toggle" type="button" aria-label="Pausar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="pause" fill="currentColor"><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="play" hidden fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg></button>
           <button id="player-next" class="icon-button" type="button" aria-label="Próxima faixa"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg></button>
-          <button id="player-repeat" class="icon-button small" type="button" aria-label="Ativar repetição" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M7.5 3.5a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 7.5 3.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M8 4.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0v-5.5A.75.75 0 0 1 8 4.5z"/></svg></button>
+          <button id="player-repeat" class="icon-button small" type="button" aria-label="Ativar repetição" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><circle cx="8" cy="6.75" r="1.35"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M9.2 9.6H7.85V5.5l-1.05.7-.55-.92 1.8-1.28h1.15V9.6Z"/></svg></button>
         </div>
         <div class="timeline">
           <span id="player-current">0:00</span>
@@ -717,7 +744,7 @@
              ***E o `title` de cada um diz o que ele faz*** — *a queixa era
              "botoes que n sei pra quer servem".*
              =================================================================== -->
-        <button id="tools-toggle" class="icon-button" type="button" aria-label="Mais ferramentas" aria-expanded="false" aria-controls="tools-panel" title="Mais ferramentas — velocidade, timer, crossfade, volume"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 10.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5zm0-1.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" fill="currentColor"/><path d="M3 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm6 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm6 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0z" fill="currentColor"/></svg></button>
+        <button id="tools-toggle" class="icon-button" type="button" aria-label="Mais ferramentas" aria-expanded="false" aria-controls="tools-panel" title="Mais ferramentas — velocidade, timer, crossfade, volume"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg></button>
         <!-- ===================================================================
              O `#2035` — *e o `?` deixa de ser o do Electron, *e a AJUDA passa
              a viver no menu do `⋯` (o `#tools-panel`)*
@@ -774,7 +801,7 @@
              *E o `data-disco` no `body` governa o CSS — *seguindo o
              `dataset.mini`, que e o padrao provado do projeto.*
              =================================================================== -->
-        <button id="disco-toggle" class="icon-button" type="button" aria-label="Como desenhar o disco" title="Disco: só a capa — clique para alternar" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg></button>
+        <button id="disco-toggle" class="icon-button" type="button" aria-label="Como desenhar o disco" title="Disco: só a capa — clique para alternar" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg></button>
         <!-- A VITRINE.
              Abre por CIMA, e nao como rota: o `#/` continua sendo o mesmo, e o
              botao voltar nao muda de comportamento. **A decisao esta no ADR e
@@ -993,7 +1020,7 @@
         <canvas id="vitrine-campo" class="vitrine-campo" width="64" height="64"></canvas>
       </div>
       <header class="vitrine-topo">
-        <button id="vitrine-close" class="icon-button" type="button" aria-label="Fechar a vitrine (Esc)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2.5 2.5 13.5 13.5m0-11-11 11" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg></button>
+        <button id="vitrine-close" class="icon-button" type="button" aria-label="Fechar a vitrine (Esc)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M2.5 2.5 13.5 13.5m0-11-11 11" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <p class="vitrine-fonte" id="vitrine-fonte"></p>
       <!-- ===================================================================
            2026-10-25 — O «AJUSTAR» VAI PARA O CANTO SUPERIOR DIREITO
@@ -1021,6 +1048,7 @@
       <div class="vitrine-acoes">
         <button id="vtr-cena-toggle" type="button" aria-label="Alternar cena visual da vitrine" title="Alternar cena da vitrine: Padrão, Cinema ou Vinil (tecla C)">Cena: Padrão</button>
         <button id="vtr-estudio-toggle" class="text-button vitrine-estudio-btn" type="button" aria-pressed="false" aria-controls="vtr-estudio-card" title="Estúdio de áudio: Equalizador, Velocidade e Tom (tecla E)">Estúdio</button>
+        <button id="vtr-fullscreen-toggle" class="icon-button" type="button" aria-label="Tela cheia imersiva (F11)" aria-pressed="false" title="Tela cheia imersiva (F11)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path data-icon="expandir" d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/><path data-icon="retrair" hidden d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg></button>
         <button id="vtr-visual-ligar" class="icon-button" type="button" aria-pressed="false"
                 aria-label="Ligar o visualizador" title="Ligar o visualizador"><svg data-icon="ligado" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24Zm0 192a88 88 0 1 1 88-88 88.1 88.1 0 0 1-88 88Zm0-136a48 48 0 1 0 48 48 48.05 48.05 0 0 0-48-48Zm0 80a32 32 0 1 1 32-32 32 32 0 0 1-32 32Z"/></svg></button>
         <!-- O botao PEDIDO, com o estilo do «Preferências» do Home:
@@ -1129,13 +1157,29 @@
                  gira.*
                  ============================================================= -->
             <div class="vitrine-capa-aro">
+              <img id="vitrine-capa-prev" class="vitrine-capa vitrine-capa-prev" alt="" aria-hidden="true" hidden />
               <img id="vitrine-capa" class="vitrine-capa" alt="" />
             </div>
           </div>
           <h2 id="vitrine-title" class="vitrine-titulo">Nenhuma faixa</h2>
           <p id="vitrine-artista" class="vitrine-artista"></p>
+          <div class="vitrine-meta-acoes">
+            <button id="vtr-favorite" class="icon-button" type="button" aria-label="Curtir faixa atual" aria-pressed="false" title="Curtir faixa atual (L)"><svg viewBox="0 0 512 512" aria-hidden="true" focusable="false" fill="currentColor"><path data-icon="heart" d="M225.8 468.2l-2.5-2.3L48.1 303.2C17.4 274.7 0 234.7 0 192.8v-3.3c0-70.4 50-130.8 119.2-144C158.6 37.9 198.9 47 231 69.6c9 6.4 17.4 13.8 25 22.3c4.2-4.8 8.7-9.2 13.5-13.3c3.7-3.2 7.5-6.2 11.5-9c0 0 0 0 0 0C313.1 47 353.4 37.9 392.8 45.4C462 58.6 512 119.1 512 189.5v3.3c0 41.9-17.4 81.9-48.1 110.4L288.7 465.9l-2.5 2.3c-8.2 7.6-19 11.9-30.2 11.9s-22-4.2-30.2-11.9zM239.1 145c-.4-.3-.7-.7-1-1.1l-17.8-20c0 0-.1-.1-.1-.1c0 0 0 0 0 0c-23.1-25.9-58-37.7-92-31.2C81.6 101.5 48 142.1 48 189.5v3.3c0 28.5 11.9 55.8 32.8 75.2L256 430.7 431.2 268c20.9-19.4 32.8-46.7 32.8-75.2v-3.3c0-47.3-33.6-88-80.1-96.9c-34-6.5-69 5.4-92 31.2c0 0 0 0-.1 .1s0 0-.1 .1l-17.8 20c-.3 .4-.7 .7-1 1.1c-4.5 4.5-10.6 7-16.9 7s-12.4-2.5-16.9-7z"/><path data-icon="heart-filled" hidden d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg></button>
+            <button id="vtr-add-playlist" class="icon-button" type="button" aria-label="Adicionar à playlist" title="Adicionar à playlist"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path data-icon="plus-circle" d="M8 .5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zm0 1.5a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm.75 1.75v3.5h3.5v1.5h-3.5v3.5h-1.5v-3.5h-3.5v-1.5h3.5v-3.5h1.5z"/><path data-icon="check-circle" hidden d="M8 .5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zm0 1.5a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm3.03 3.72-4.03 4.03-1.78-1.78-1.06 1.06 2.84 2.84 5.09-5.09-1.06-1.06z"/></svg></button>
+          </div>
         </div>
-        <div class="vitrine-letra" id="vitrine-letra" aria-live="polite"></div>
+        <div class="vitrine-letra-coluna">
+          <div id="vtr-letra-barra" class="vitrine-letra-barra" hidden>
+            <button id="vtr-lyric-minus" class="text-button" type="button" title="Atrasar letra em 0,1s">−0,1s</button>
+            <span id="vtr-lyric-offset-val" class="vtr-lyric-offset-val">0,0s</span>
+            <button id="vtr-lyric-plus" class="text-button" type="button" title="Adiantar letra em 0,1s">+0,1s</button>
+            <button id="vtr-lyric-manual" class="text-button" type="button" title="Buscar outro título ou colar letra manualmente">Buscar / Colar</button>
+            <button id="vtr-lyric-lrc-import" class="text-button" type="button" title="Anexar arquivo .lrc local"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5V3.2M5.2 5.8 8 3l2.8 2.8"/><path d="M2.5 11.4v1.1a1.3 1.3 0 0 0 1.3 1.3h8.4a1.3 1.3 0 0 0 1.3-1.3v-1.1"/></svg><span>Importar .LRC</span></button>
+            <input id="vtr-lyric-lrc-file" type="file" accept=".lrc,text/plain" hidden />
+            <button id="vtr-lyric-copy" class="text-button" type="button" title="Copiar letra"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.5"/><path d="M10.8 5.2V3.8A1.3 1.3 0 0 0 9.5 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.7a1.3 1.3 0 0 0 1.3 1.3h1.4"/></svg><span>Copiar</span></button>
+          </div>
+          <div class="vitrine-letra" id="vitrine-letra" aria-live="polite"></div>
+        </div>
         <section id="vtr-estudio-card" class="vtr-estudio-card" aria-label="Estúdio de áudio: Equalizador, Velocidade e Tom" hidden>
           <div class="vtr-glass-panel vtr-eq-panel">
             <div class="vtr-panel-topo">
@@ -1147,6 +1191,7 @@
             </div>
             <canvas id="vtr-eq-canvas" class="vtr-eq-canvas" width="440" height="128" aria-hidden="true"></canvas>
             <div id="vtr-eq-bands" class="vtr-eq-bands" role="group" aria-label="Ganho das 10 bandas do equalizador"></div>
+            <div id="vtr-dsp-chips" class="vtr-dsp-chips" role="group" aria-label="Efeitos de áudio na vitrine"></div>
           </div>
           <div class="vtr-glass-panel vtr-tempo-panel">
             <div class="vtr-panel-topo">
@@ -1243,12 +1288,12 @@
         <button id="vtr-anterior" class="icon-button" type="button" aria-label="Faixa anterior"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M3.3 1a.7.7 0 0 1 .7.7v5.15l9.95-5.744a.7.7 0 0 1 1.05.606v12.575a.7.7 0 0 1-1.05.607L4 9.149V14.3a.7.7 0 0 1-.7.7H1.7a.7.7 0 0 1-.7-.7V1.7a.7.7 0 0 1 .7-.7h1.6z"/></svg></button>
         <button id="vtr-play" class="player-toggle" type="button" aria-label="Pausar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="pause" fill="currentColor"><path d="M2.7 1a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7H2.7zm8 0a.7.7 0 0 0-.7.7v12.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-2.6z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="play" hidden fill="currentColor"><path d="M3 1.713a.7.7 0 0 1 1.05-.607l10.89 6.288a.7.7 0 0 1 0 1.212L4.05 14.894A.7.7 0 0 1 3 14.288V1.713z"/></svg></button>
         <button id="vtr-proximo" class="icon-button" type="button" aria-label="Próxima faixa"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M12.7 1a.7.7 0 0 0-.7.7v5.15L2.05 1.107A.7.7 0 0 0 1 1.712v12.575a.7.7 0 0 0 1.05.607L12 9.149V14.3a.7.7 0 0 0 .7.7h1.6a.7.7 0 0 0 .7-.7V1.7a.7.7 0 0 0-.7-.7h-1.6z"/></svg></button>
-        <button id="vtr-repeat" class="icon-button" type="button" aria-label="Repetir" aria-pressed="false" title="Repetir"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M7.5 3.5a.75.75 0 0 1 .75.75v2.5h2.5a.75.75 0 0 1 0 1.5h-2.5v2.5a.75.75 0 0 1-1.5 0v-2.5h-2.5a.75.75 0 0 1 0-1.5h2.5v-2.5A.75.75 0 0 1 7.5 3.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M8 4.5a.75.75 0 0 1 .75.75v5.5a.75.75 0 0 1-1.5 0v-5.5A.75.75 0 0 1 8 4.5z"/></svg></button>
+        <button id="vtr-repeat" class="icon-button" type="button" aria-label="Repetir" aria-pressed="false" title="Repetir"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="off" fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="all" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><circle cx="8" cy="6.75" r="1.35"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" data-icon="one" hidden fill="currentColor"><path d="M0 4.75A3.75 3.75 0 0 1 3.75 1h8.5A3.75 3.75 0 0 1 16 4.75v5a3.75 3.75 0 0 1-3.75 3.75H9.81l1.018 1.018a.75.75 0 1 1-1.06 1.06L6.939 12.75l2.829-2.828a.75.75 0 1 1 1.06 1.06L9.811 12h2.439a2.25 2.25 0 0 0 2.25-2.25v-5a2.25 2.25 0 0 0-2.25-2.25h-8.5A2.25 2.25 0 0 0 1.5 4.75v5A2.25 2.25 0 0 0 3.75 12H5v1.5H3.75A3.75 3.75 0 0 1 0 9.75v-5z"/><path d="M9.2 9.6H7.85V5.5l-1.05.7-.55-.92 1.8-1.28h1.15V9.6Z"/></svg></button>
         <!-- **SEM divisor.** *O Spotify nao tem traco entre os grupos:* *o que
              separa e a COR (cinza no transporte, branco 70% nas ferramentas) e a
              posicao. **MEDIDO nos 13 controles dele, na `9222`.*** -->
         <button id="vtr-letra" class="icon-button" type="button" aria-label="Letra na vitrine" aria-pressed="false" title="Letra"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M13.426 2.574a2.831 2.831 0 0 0-4.797 1.55l3.247 3.247a2.831 2.831 0 0 0 1.55-4.797zM10.5 8.118l-2.619-2.62A63303.13 63303.13 0 0 0 4.74 9.075L2.065 12.12a1.287 1.287 0 0 0 1.816 1.816l3.06-2.688 3.56-3.129zM7.12 4.094a4.331 4.331 0 1 1 4.786 4.786l-3.974 3.493-3.06 2.689a2.787 2.787 0 0 1-3.933-3.933l2.676-3.045 3.505-3.99z"/></svg></button>
-        <button id="vtr-disco" class="icon-button" type="button" aria-label="Como desenhar o disco" aria-pressed="false" title="Disco: capa, quadrado ou redondo"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg></button>
+        <button id="vtr-disco" class="icon-button" type="button" aria-label="Como desenhar o disco" aria-pressed="false" title="Disco: capa quadrada, vinil liso ou vinil ondulado"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg></button>
       </div>
       <!-- **E a barra de tempo**, com os mesmos ids logicos — *o `app.js` a
            alimenta no `timeupdate`, que ja roda.* -->
@@ -1416,7 +1461,7 @@
     </div>
 
     <aside id="queue-panel" class="queue-panel" aria-labelledby="queue-title" hidden>
-      <header><div><small>Próximas</small><h2 id="queue-title">Fila</h2></div><div class="panel-actions"><button id="queue-clear" type="button" aria-label="Limpar fila" title="Limpar fila"><svg data-icon="limpar" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M6.5 1.5h5A2.5 2.5 0 0 1 14 4v8a2.5 2.5 0 0 1-2.5 2.5h-5a1.5 1.5 0 0 1-1.06-.44l-3.5-3.5a2.25 2.25 0 0 1 0-3.12l3.5-3.5A1.5 1.5 0 0 1 6.5 1.5zm0 1.5a.75.75 0 0 1 .53.22l3.5 3.5a.75.75 0 0 1 0 1.06l-3.5 3.5a.75.75 0 0 1-.53.22h5a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-5z" fill="currentColor"/><path d="M6.53 5.97a.75.75 0 0 1 0 1.06L5.56 8l.97.97a.75.75 0 1 1-1.06 1.06L4.5 9.06l-.97.97a.75.75 0 0 1-1.06-1.06L3.44 8l-.97-.97a.75.75 0 0 1 1.06-1.06l.97.97.97-.97a.75.75 0 0 1 1.06 0z" fill="currentColor"/></svg></button><button id="queue-close" type="button" aria-label="Fechar fila" title="Fechar fila"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div></header>
+      <header><div><small>Próximas</small><h2 id="queue-title">Fila</h2></div><div class="panel-actions"><button id="queue-save-playlist" type="button" aria-label="Salvar fila em playlist" title="Salvar fila em uma playlist"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 .5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zm0 1.5a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm.75 1.75v3.5h3.5v1.5h-3.5v3.5h-1.5v-3.5h-3.5v-1.5h3.5v-3.5h1.5z"/></svg></button><button id="queue-clear" type="button" aria-label="Limpar fila" title="Limpar fila"><svg data-icon="limpar" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button><button id="queue-close" type="button" aria-label="Fechar fila" title="Fechar fila"><svg data-icon="fechar" viewBox="0 0 256 256" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div></header>
       <!-- =================================================================
            2026-10-28 — O ROTULO PASSA A DIZER A VERDADE
            =================================================================
@@ -1436,7 +1481,7 @@
            ***O sub-linha diz o que a desligada faz*** *— *um interruptor que
            ninguem entende e o mesmo que um interruptor que nao existe.*
            ================================================================= -->
-      <label class="queue-autoplay"><input id="queue-autoplay" type="checkbox" checked />Continuar com músicas do mesmo artista ao terminar a fila
+      <label class="queue-autoplay"><input id="queue-autoplay" type="checkbox" checked /><span>Continuar com músicas do mesmo artista</span>
         <small class="queue-autoplay-nota">Desligado: músicas parecidas, com outros artistas</small>
       </label>
       <div class="queue-ordenar" role="group" aria-label="Ordenar a fila">
@@ -1453,7 +1498,7 @@
       <div id="queue-list" class="queue-list"></div>
     </aside>
     <aside id="eq-panel" class="eq-panel" aria-labelledby="eq-title" hidden>
-      <header><div><small>Ajuste de som</small><h2 id="eq-title">Equalizador</h2></div><button id="eq-close" type="button" aria-label="Fechar equalizador"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <header><div><small>Ajuste de som</small><h2 id="eq-title">Equalizador</h2></div><button id="eq-close" type="button" aria-label="Fechar equalizador"><svg data-icon="fechar" viewBox="0 0 256 256" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
       <label class="eq-ativo"><input id="eq-ativo" type="checkbox" />Ligar equalizador</label>
       <label class="compact-select eq-preset"><span>Preset</span><select id="eq-preset" aria-label="Preset do equalizador"></select></label>
       <div id="eq-bandas" class="eq-bandas" role="group" aria-label="Ganho por banda de frequência"></div>
@@ -1463,7 +1508,7 @@
       <button id="eq-reset" class="text-button" type="button">Voltar ao plano</button>
     </aside>
     <aside id="lyrics-panel" class="lyrics-panel" aria-labelledby="lyrics-title" hidden>
-      <header><div><small>Agora tocando</small><h2 id="lyrics-title">Letra</h2></div><button id="lyrics-close" type="button" aria-label="Fechar letra"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
+      <header><div><small>Agora tocando</small><h2 id="lyrics-title">Letra</h2></div><button id="lyrics-close" type="button" aria-label="Fechar letra"><svg data-icon="fechar" viewBox="0 0 256 256" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></header>
       <p id="lyrics-status" class="lyrics-status">Escolha uma faixa para procurar a letra.</p>
       <div class="lyrics-controls" aria-label="Ajustar sincronismo da letra">
         <button id="lyrics-delay" class="text-button" type="button" title="Atrasar letra em meio segundo">−0,5 s</button>
@@ -1472,8 +1517,24 @@
         <button id="lyrics-offset-reset" class="text-button" type="button">Zerar</button>
         <button id="lyrics-follow" class="text-button" type="button" aria-pressed="true">Seguindo letra</button>
         <button id="lyrics-copy" class="text-button" type="button" title="Copiar letra para a área de transferência">Copiar letra</button>
+        <button id="lyrics-import-lrc" class="text-button" type="button" title="Importar arquivo .lrc do computador">Importar .lrc</button>
+        <button id="lyrics-manual-toggle" class="text-button" type="button" aria-pressed="false" title="Buscar com outro título ou colar letra manualmente">Buscar / Colar</button>
         <button id="lyrics-export-lrc" class="text-button" type="button" hidden title="Baixar letra sincronizada em arquivo .lrc">Baixar .lrc</button>
       </div>
+      <section id="lyrics-rescue" class="lyrics-rescue" aria-label="Buscar ou colar letra manualmente" hidden>
+        <div class="lyrics-rescue-search">
+          <input id="lyrics-search-track" type="text" maxlength="160" autocomplete="off" placeholder="Título da música" aria-label="Título da música para buscar letra" />
+          <input id="lyrics-search-artist" type="text" maxlength="160" autocomplete="off" placeholder="Artista" aria-label="Artista para buscar letra" />
+          <button id="lyrics-search-submit" class="secondary-button" type="button">Buscar letra</button>
+        </div>
+        <div class="lyrics-rescue-paste">
+          <textarea id="lyrics-paste-text" rows="5" placeholder="Ou cole aqui a letra simples ou sincronizada no formato [00:12.50] verso…" aria-label="Colar letra ou LRC manualmente"></textarea>
+          <div class="lyrics-rescue-actions">
+            <button id="lyrics-paste-save" class="primary-button" type="button">Salvar nesta faixa</button>
+            <button id="lyrics-manual-clear" class="text-button" type="button" hidden>Remover letra salva</button>
+          </div>
+        </div>
+      </section>
       <div id="lyrics-content" class="lyrics-content" aria-live="polite"></div>
     </aside>
     <dialog id="source-dialog" class="source-dialog">
@@ -1965,11 +2026,28 @@
             <button id="downloads-abrir-pasta" class="secondary-button" type="button" hidden>Abrir a pasta de downloads</button>
             <small id="downloads-pasta-nota">Os arquivos ficam em <code>%APPDATA%\Roquetify\Downloads</code>, e continuam lá se desinstalar o app.</small>
           </fieldset>
+          <fieldset class="audio-desktop-preferences" id="pref-desktop-nativo">
+            <legend>Áudio e Windows</legend>
+            <label class="pref-liga" for="pref-normalizar-volume"><input id="pref-normalizar-volume" type="checkbox" checked />Normalizar volume entre músicas (LUFS)</label>
+            <label class="pref-liga" for="pref-minimizar-bandeja"><input id="pref-minimizar-bandeja" type="checkbox" />Minimizar para a bandeja do sistema ao fechar</label>
+            <label class="pref-liga" for="pref-discord-rpc"><input id="pref-discord-rpc" type="checkbox" />Mostrar música atual no Discord (Rich Presence)</label>
+            <label class="pref-liga" for="pref-atalhos-globais"><input id="pref-atalhos-globais" type="checkbox" />Atalhos globais de mídia no Windows (Ctrl+Alt+Espaço / ← / →)</label>
+            <p id="pref-desktop-status" class="pref-nota" role="status" aria-live="polite"></p>
+          </fieldset>
         </div><!-- /pref-aba="preferencias" -->
 
         <!-- ***E AQUI COMECAM AS CONFIGURACOES:*** *as chaves de API, o backup e o
              link do Spotify — *que estavam misturados com a aparencia.* -->
         <div class="pref-aba" data-aba="configuracoes" hidden>
+          <fieldset class="contas-conectadas-controls">
+            <legend>Contas e importação de playlists</legend>
+            <p id="config-contas-status" role="status" aria-live="polite">Conecte sua conta Google (YouTube) ou Spotify para listar e importar suas playlists, ou importe links públicos sem login.</p>
+            <div class="dialog-actions contas-conectadas-acoes">
+              <button id="config-abrir-google" class="google-button" type="button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="currentColor"><path d="M14.7 4.4a1.9 1.9 0 0 0-1.34-1.35C12.18 2.73 8 2.73 8 2.73s-4.18 0-5.36.32A1.9 1.9 0 0 0 1.3 4.4 19.8 19.8 0 0 0 1 8a19.8 19.8 0 0 0 .3 3.6 1.9 1.9 0 0 0 1.34 1.35c1.18.32 5.36.32 5.36.32s4.18 0 5.36-.32a1.9 1.9 0 0 0 1.34-1.35c.2-1.19.3-2.4.3-3.6 0-1.2-.1-2.41-.3-3.6ZM6.6 10.25v-4.5L10.5 8l-3.9 2.25Z"/></svg><span>Entrar com Google / YouTube</span></button>
+              <button id="config-abrir-spotify" class="spotify-button" type="button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.2 10.1a.55.55 0 0 1-.76.18c-2.08-1.27-4.7-1.56-7.79-.85a.55.55 0 1 1-.24-1.07c3.38-.77 6.27-.44 8.61.99.26.16.34.5.18.75Zm.85-1.9a.69.69 0 0 1-.95.23c-2.38-1.46-6.01-1.88-8.83-1.03a.69.69 0 1 1-.4-1.32c3.22-.98 7.22-.5 9.96 1.18.32.2.42.62.22.94Zm.07-1.98C9.27 5.53 4.56 5.37 1.84 6.2a.82.82 0 1 1-.48-1.57c3.13-.95 8.33-.76 11.61 1.18a.82.82 0 0 1-.85 1.41Z"/></svg><span>Conectar / Importar Spotify</span></button>
+              <button id="config-sincronizar-celular" class="secondary-button" type="button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 6.2a8.8 8.8 0 0 1 12.4 0"/><path d="M4.2 8.7a5.4 5.4 0 0 1 7.6 0"/><path d="M6.6 11.2a2.1 2.1 0 0 1 2.8 0"/><circle cx="8" cy="13.2" r="0.8" fill="currentColor" stroke="none"/></svg><span>Sincronizar PC ↔ Celular (Wi-Fi)</span></button>
+            </div>
+          </fieldset>
           <fieldset class="library-backup-controls">
             <legend>Backup da biblioteca</legend>
             <p id="library-backup-status" role="status" aria-live="polite">Exporte seus metadados antes de mudar de computador ou origem.</p>
@@ -2105,6 +2183,10 @@
         <div class="dialog-heading"><h2 id="playlist-rename-dialog-title">Renomear playlist</h2><button id="playlist-rename-close" type="button" aria-label="Fechar" value="cancelar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button></div>
         <label for="playlist-rename-input">Nome da playlist</label>
         <input id="playlist-rename-input" type="text" name="nome" maxlength="80" autocomplete="off" required />
+        <label for="playlist-rename-desc" id="playlist-rename-desc-label">Descrição <small>(opcional)</small></label>
+        <input id="playlist-rename-desc" type="text" name="descricao" maxlength="240" autocomplete="off" placeholder="Humor, gênero ou notas da playlist…" />
+        <label for="playlist-rename-folder" id="playlist-rename-folder-label" hidden>Pasta</label>
+        <select id="playlist-rename-folder" name="pasta" hidden></select>
         <p id="playlist-rename-status" role="status" aria-live="polite"></p>
         <div class="dialog-actions">
           <!-- =================================================================
@@ -2193,9 +2275,18 @@
       <p>Traga sua lista do YouTube, Spotify ou Deezer, ou um arquivo JSON/CSV. Você confere as faixas antes de salvar. O áudio é resolvido ao tocar.</p>
       <label for="playlist-import-input">Link da playlist ou conteúdo JSON/CSV</label>
       <textarea id="playlist-import-input" rows="3" spellcheck="false" placeholder="https://music.youtube.com/playlist?list=…"></textarea>
-      <section class="spotify-connect" aria-label="Conectar Spotify">
-        <p id="spotify-connect-status" role="status">Conecte o Spotify uma vez nesta sessão para importar e atualizar pelo link, sem copiar tokens.</p>
-        <div class="dialog-actions"><button id="spotify-connect" type="button" class="spotify-button">Conectar Spotify</button><button id="spotify-disconnect" type="button" class="text-button" hidden>Desconectar</button></div>
+      <section id="contas-rapidas-bar" class="contas-rapidas-bar" aria-label="Conexão rápida de contas">
+        <p class="contas-rapidas-texto">Conecte uma única vez e mantenha Google + Spotify conectados permanentemente neste computador.</p>
+        <button id="conectar-ambas-contas" type="button" class="primary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 9.6 9.6 6.4"/><path d="M4.6 11.4a2.6 2.6 0 0 1 0-3.68l1.62-1.62a2.6 2.6 0 0 1 3.68 0"/><path d="M11.4 4.6a2.6 2.6 0 0 1 0 3.68L9.78 9.9a2.6 2.6 0 0 1-3.68 0"/></svg><span>Conectar com a mesma conta (Google + Spotify)</span></button>
+      </section>
+      <section id="spotify-connect-box" class="spotify-connect" aria-label="Conectar Spotify">
+        <p id="spotify-connect-status" role="status">Conecte o Spotify uma vez para listar suas playlists e Músicas Curtidas, ou liste playlists públicas de qualquer @usuario sem login.</p>
+        <div class="dialog-actions"><button id="spotify-connect" type="button" class="spotify-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.2 10.1a.55.55 0 0 1-.76.18c-2.08-1.27-4.7-1.56-7.79-.85a.55.55 0 1 1-.24-1.07c3.38-.77 6.27-.44 8.61.99.26.16.34.5.18.75Zm.85-1.9a.69.69 0 0 1-.95.23c-2.38-1.46-6.01-1.88-8.83-1.03a.69.69 0 1 1-.4-1.32c3.22-.98 7.22-.5 9.96 1.18.32.2.42.62.22.94Zm.07-1.98C9.27 5.53 4.56 5.37 1.84 6.2a.82.82 0 1 1-.48-1.57c3.13-.95 8.33-.76 11.61 1.18a.82.82 0 0 1-.85 1.41Z"/></svg><span>Conectar Spotify</span></button><button id="spotify-playlists-load" type="button" class="secondary-button" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h5.5"/><path d="m11.5 9.2 3 1.8-3 1.8V9.2Z" fill="currentColor" stroke="none"/></svg><span>Minhas playlists</span></button><button id="spotify-import-liked" type="button" class="secondary-button" hidden><svg viewBox="0 0 512 512" aria-hidden="true" focusable="false" width="15" height="15" fill="currentColor"><path d="M47.6 300.4L228.3 469.1c7.5 7 17.4 10.9 27.7 10.9s20.2-3.9 27.7-10.9L464.4 300.4c30.4-28.3 47.6-68 47.6-109.5v-5.8c0-69.9-50.5-129.5-119.4-141C347 36.5 300.6 51.4 268 84L256 96 244 84c-32.6-32.6-79-47.5-124.6-39.9C50.5 55.6 0 115.2 0 185.1v5.8c0 41.5 17.2 81.2 47.6 109.5z"/></svg><span>Músicas Curtidas</span></button><button id="spotify-disconnect" type="button" class="text-button" hidden>Desconectar</button></div>
+        <div class="spotify-user-row youtube-channel-row">
+          <input id="spotify-user-handle" type="text" autocomplete="off" spellcheck="false" placeholder="Ou liste playlists públicas sem login: @usuario ou link de perfil Spotify" aria-label="Perfil público do Spotify para listar playlists" />
+          <button id="spotify-user-load" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Listar perfil</span></button>
+        </div>
+        <div id="spotify-playlists-picker" class="youtube-playlists-picker spotify-playlists-picker" hidden></div>
         <details><summary>Configuração inicial do aplicativo Spotify</summary>
           <!-- =================================================================
                O `(E)` DO OPERADOR — *«nao tem tutoriais de como obter essas
@@ -2270,25 +2361,39 @@
               chave nenhuma — para Spotify, Deezer e YouTube Music.
             </p>
           </div>
-          <p>Cadastre o endereço abaixo no painel Spotify for Developers e informe o Client ID público. Não informe Client Secret. O modo de desenvolvimento exige conta elegível/Premium do responsável e playlists próprias ou colaboradas.</p><label for="spotify-client-id">Client ID público</label><input id="spotify-client-id" autocomplete="off" spellcheck="false" maxlength="32" /><p>Endereço de retorno: <code id="spotify-redirect-uri"></code></p></details>
+          <p>Cadastre o endereço abaixo no painel Spotify for Developers e informe o Client ID público. Não informe Client Secret. O modo de desenvolvimento exige conta elegível/Premium do responsável e playlists próprias ou colaboradas.</p>
+          <label for="spotify-client-label">Rótulo do cliente no pool (opcional)</label>
+          <input id="spotify-client-label" type="text" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Ex.: Cliente #1 (100 usuários)" />
+          <label for="spotify-client-id">Client ID público</label>
+          <input id="spotify-client-id" autocomplete="off" spellcheck="false" maxlength="32" />
+          <div class="dialog-actions oauth-default-actions">
+            <button id="spotify-save-default" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg><span>Adicionar ao pool / Salvar padrão</span></button>
+          </div>
+          <div id="spotify-oauth-pool-list" class="oauth-pool-list"></div>
+          <p class="oauth-legal-nota">Páginas locais para publicação oficial: <a href="/politica-de-privacidade" target="_blank" rel="noopener noreferrer">Política de Privacidade</a> e <a href="/termos-de-uso" target="_blank" rel="noopener noreferrer">Termos de Uso</a>.</p>
+          <p>Endereço de retorno: <code id="spotify-redirect-uri"></code></p></details>
       </section>
       <section id="google-connect-box" class="spotify-connect google-connect" aria-label="Conectar conta Google para YouTube">
         <p id="youtube-connect-status" role="status">Conecte sua conta Google para listar e importar suas playlists pessoais, não listadas e do YouTube Music — ou busque playlists públicas de qualquer @canal sem login.</p>
         <div class="dialog-actions google-connect-actions">
-          <button id="youtube-connect" type="button" class="google-button">Entrar com Google (YouTube)</button>
-          <button id="youtube-playlists-load" type="button" class="secondary-button" hidden>Minhas playlists</button>
+          <button id="youtube-connect" type="button" class="google-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="16" height="16" fill="currentColor"><path d="M14.7 4.4a1.9 1.9 0 0 0-1.34-1.35C12.18 2.73 8 2.73 8 2.73s-4.18 0-5.36.32A1.9 1.9 0 0 0 1.3 4.4 19.8 19.8 0 0 0 1 8a19.8 19.8 0 0 0 .3 3.6 1.9 1.9 0 0 0 1.34 1.35c1.18.32 5.36.32 5.36.32s4.18 0 5.36-.32a1.9 1.9 0 0 0 1.34-1.35c.2-1.19.3-2.4.3-3.6 0-1.2-.1-2.41-.3-3.6ZM6.6 10.25v-4.5L10.5 8l-3.9 2.25Z"/></svg><span>Entrar com Google (YouTube)</span></button>
+          <button id="youtube-playlists-load" type="button" class="secondary-button" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h5.5"/><path d="m11.5 9.2 3 1.8-3 1.8V9.2Z" fill="currentColor" stroke="none"/></svg><span>Minhas playlists</span></button>
+          <button id="youtube-import-liked" type="button" class="secondary-button" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="currentColor"><path d="M8.864.046C7.908-.193 7.02.53 6.956 1.466c-.072 1.051-.23 2.016-.428 2.59-.125.36-.479 1.013-1.04 1.639-.557.623-1.282 1.178-2.131 1.41C2.685 7.288 2 7.87 2 8.72v4.001c0 .845.682 1.464 1.448 1.545 1.07.114 1.564.415 2.068.723l.048.03c.272.165.578.348.97.484.397.136.861.217 1.466.217h3.5c.937 0 1.599-.477 1.934-1.064a1.86 1.86 0 0 0 .254-.912c0-.152-.023-.312-.077-.464.201-.263.38-.578.488-.901.11-.33.172-.762.004-1.149.069-.13.12-.269.159-.403.077-.27.113-.568.113-.857 0-.288-.036-.585-.113-.856a2.144 2.144 0 0 0-.138-.362 1.9 1.9 0 0 0 .234-1.734c-.206-.592-.682-1.1-1.2-1.272-.847-.282-1.803-.276-2.516-.211a9.84 9.84 0 0 0-.443.05 9.365 9.365 0 0 0-.062-4.509A1.38 1.38 0 0 0 9.125.111L8.864.046z"/></svg><span>Vídeos/Músicas com Gostei</span></button>
           <button id="youtube-disconnect" type="button" class="text-button" hidden>Desconectar</button>
         </div>
         <div class="youtube-channel-row">
           <input id="youtube-channel-handle" type="text" autocomplete="off" spellcheck="false" placeholder="Ou liste playlists públicas sem login: @canal ou URL do canal" aria-label="Canal público do YouTube para listar playlists" />
-          <button id="youtube-channel-load" type="button" class="secondary-button">Listar canal</button>
+          <button id="youtube-channel-load" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Listar canal</span></button>
         </div>
         <div id="youtube-playlists-picker" class="youtube-playlists-picker" hidden></div>
         <details><summary>Configuração inicial da conta Google (YouTube)</summary>
           <div class="tutorial-corpo">
             <p class="tutorial-aviso">
+              <strong>Já tem Client ID salvo?</strong> Se o app já tiver um Client ID salvo neste PC, <strong>não precisa fazer nada</strong> — basta clicar em <em>Entrar com Google (YouTube)</em> acima.
+            </p>
+            <p class="tutorial-aviso">
               <strong>É gratuito</strong> e só pede permissão de <strong>leitura</strong> das suas playlists do YouTube
-              (<code>youtube.readonly</code>). O token fica apenas na memória local desta sessão e nunca sai do seu computador.
+              (<code>youtube.readonly</code>). Você pode adicionar múltiplos clientes no pool abaixo para superar o teto de 100 usuários em modo Testando.
             </p>
             <ol class="tutorial-passos">
               <li>
@@ -2297,29 +2402,38 @@
                 <small>Crie um projeto (por exemplo <em>Roquetify</em>) caso ainda não tenha um.</small>
               </li>
               <li>
-                <strong>Ative a YouTube Data API v3.</strong> Em <em>APIs e serviços → Biblioteca</em>, procure
+                <strong>Ative a YouTube Data API v3.</strong> Em <em>APIs e serviços / Biblioteca</em>, procure
                 <em>YouTube Data API v3</em> e clique em <em>Ativar</em>.
               </li>
               <li>
-                <strong>Configure a Tela de permissão OAuth.</strong> Escolha tipo <em>Externo</em>, dê um nome ao app e adicione seu e-mail em
-                <em>Usuários de teste</em>.
+                <strong>Configure a Tela de permissão OAuth (Branding).</strong> Escolha tipo <em>Externo</em>, dê um nome ao app e adicione seu e-mail em <em>Usuários de teste</em>.
+                <small><strong>Atenção no Branding:</strong> NÃO suba Logotipo e deixe <em>Página inicial</em>, <em>Política de privacidade</em>, <em>Termos de serviço</em> e <em>Domínios autorizados</em> <strong>EM BRANCO</strong> (isso evita o erro <code>Domínio ausente: github.com</code>).</small>
               </li>
               <li>
-                <strong>Crie um ID do cliente OAuth 2.0</strong> (<em>Aplicativo da Web</em> ou <em>Aplicativo para computador</em>) e cadastre em
-                <em>URIs de redirecionamento autorizados</em> exatamente o endereço abaixo em <em>«Endereço de retorno»</em>.
+                <strong>Crie um ID do cliente OAuth 2.0</strong> — recomendamos escolher <strong>Aplicativo para computador (Desktop app)</strong> (ou <em>Aplicativo da Web</em> cadastrando em <em>URIs de redirecionamento autorizados</em> exatamente o endereço abaixo em <em>«Endereço de retorno»</em>).
               </li>
               <li>
-                <strong>Cole o Client ID abaixo</strong> (e o Client Secret apenas se tiver criado cliente Web; ele é mantido somente na memória desta sessão).
+                <strong>Cole o Client ID abaixo</strong> e salve no pool padrão deste PC (informe o Client Secret apenas se tiver criado cliente Web).
               </li>
             </ol>
             <p class="tutorial-aviso">
               <strong>Não quer configurar OAuth?</strong> Cole um link público do YouTube / YouTube Music acima ou digite <code>@canal</code> no campo de canal público — funciona sem login.
             </p>
           </div>
+          <label for="youtube-client-label">Rótulo do cliente no pool (opcional)</label>
+          <input id="youtube-client-label" type="text" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Ex.: Cliente #1 (100 usuários)" />
           <label for="youtube-client-id">Client ID OAuth do Google</label>
           <input id="youtube-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="Seu Client ID (.apps.googleusercontent.com)" />
           <label for="youtube-client-secret">Client Secret OAuth (opcional — apenas para cliente Web)</label>
-          <input id="youtube-client-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Opcional (guardado só na memória da sessão)" />
+          <form id="youtube-oauth-secret-form">
+            <input type="text" name="username" autocomplete="username" value="" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" />
+            <input id="youtube-client-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Opcional (guardado só na memória da sessão)" />
+          </form>
+          <div class="dialog-actions oauth-default-actions">
+            <button id="youtube-save-default" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg><span>Adicionar ao pool / Salvar padrão</span></button>
+          </div>
+          <div id="google-oauth-pool-list" class="oauth-pool-list"></div>
+          <p class="oauth-legal-nota">Para publicar o app como Aprovado no Google Cloud: <a href="/politica-de-privacidade" target="_blank" rel="noopener noreferrer">Política de Privacidade</a> e <a href="/termos-de-uso" target="_blank" rel="noopener noreferrer">Termos de Uso</a>.</p>
           <p>Endereço de retorno: <code id="youtube-redirect-uri"></code></p>
         </details>
       </section>
@@ -2378,7 +2492,7 @@
 
            > *Aplicar o padrão que já existe custa menos do que inventar um
            > segundo — e o segundo divergiria na primeira mudança de estilo.* -->
-      <input id="playlist-import-file" type="file" accept=".json,.csv,application/json,text/csv" hidden />
+      <input id="playlist-import-file" type="file" accept=".json,.csv,.m3u,.m3u8,application/json,text/csv,audio/x-mpegurl,application/vnd.apple.mpegurl" hidden />
       <label for="playlist-import-file" class="file-picker" id="playlist-import-file-label">
         <span class="file-picker-icon" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor"><path d="M8 2.6a.9.9 0 0 1 .9.9V7.1h3.6a.9.9 0 0 1 0 1.8H8.9v3.6a.9.9 0 0 1-1.8 0V8.9H3.5a.9.9 0 0 1 0-1.8h3.6V3.5A.9.9 0 0 1 8 2.6z"/></svg></span>
         <span class="file-picker-texto">Escolher arquivo…</span>
@@ -2495,22 +2609,57 @@
   <div class="dialog-heading">
     <strong id="seletor-titulo">Adicionar a uma playlist</strong>
     <button type="button" class="seletor-fechar" id="seletor-fechar"
-            aria-label="Fechar">&times;</button>
+            aria-label="Fechar"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button>
   </div>
-  <input type="search" id="seletor-busca" placeholder="Procurar uma playlist"
+  <div id="seletor-faixa-resumo" class="seletor-faixa-resumo" hidden></div>
+  <input type="search" id="seletor-busca" placeholder="Procurar ou criar playlist…"
          aria-label="Procurar uma playlist" autocomplete="off" spellcheck="false">
   <button type="button" class="seletor-criar" id="seletor-criar">
-    <span class="seletor-mais" aria-hidden="true">+</span> Nova playlist
+    <span class="seletor-mais" aria-hidden="true"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10"/></svg></span> <span id="seletor-criar-texto">Nova playlist</span>
   </button>
   <div class="seletor-lista" id="seletor-lista" role="listbox"
        aria-label="Playlists"></div>
+</dialog>
+
+<dialog id="lan-sync-dialog" class="source-dialog lan-sync-dialog" aria-labelledby="lan-sync-title">
+  <div class="dialog-heading">
+    <div><small>Rede local (Wi-Fi)</small><h2 id="lan-sync-title">Sincronizar PC e Celular</h2></div>
+    <button id="lan-sync-close" type="button" aria-label="Fechar sincronização"><svg data-icon="fechar" viewBox="0 0 256 256" aria-hidden="true" focusable="false" fill="currentColor"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg></button>
+  </div>
+  <p class="lan-sync-intro">Mescle curtidas, playlists e configurações diretamente pela mesma rede Wi-Fi, sem nuvem e sem login.</p>
+  <section class="lan-sync-card" aria-label="Compartilhar deste aparelho">
+    <h3>Compartilhar deste aparelho (Host)</h3>
+    <div class="dialog-actions lan-sync-actions">
+      <button id="lan-sync-start-host" type="button" class="primary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="4.5" height="4.5" rx="0.8"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="0.8"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="0.8"/><path d="M9.5 9.5h1.8v1.8H9.5zM12.2 12.2H14V14h-1.8zM12.2 9.5H14M9.5 12.2V14"/></svg><span>Gerar QR Code e PIN neste aparelho</span></button>
+      <button id="lan-sync-stop-host" type="button" class="text-button" hidden>Encerrar sessão Wi-Fi</button>
+    </div>
+    <div id="lan-sync-host-box" class="lan-sync-host-box" hidden>
+      <div id="lan-sync-qr" class="lan-sync-qr"></div>
+      <p>Endereço: <code id="lan-sync-url"></code></p>
+      <p>PIN (6 dígitos): <strong id="lan-sync-pin"></strong></p>
+      <div class="dialog-actions lan-sync-actions">
+        <button id="lan-sync-copy-btn" type="button" class="secondary-button">Copiar link e PIN de pareamento</button>
+      </div>
+    </div>
+  </section>
+  <section class="lan-sync-card" aria-label="Sincronizar de outro dispositivo">
+    <h3>Receber de outro dispositivo (Cliente)</h3>
+    <label for="lan-sync-peer-url">Endereço do outro dispositivo</label>
+    <input id="lan-sync-peer-url" type="text" placeholder="192.168.1.10:54321 ou cole o link do QR Code" autocomplete="off" spellcheck="false" />
+    <label for="lan-sync-peer-pin">PIN de 6 dígitos</label>
+    <input id="lan-sync-peer-pin" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off" />
+    <div class="dialog-actions lan-sync-actions">
+      <button id="lan-sync-pull-btn" type="button" class="secondary-button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.8M2.5 8a5.5 5.5 0 0 1 9.4-3.8"/><path d="M12.3 2.5v2.4H9.9M3.7 13.5v-2.4h2.4"/></svg><span>Sincronizar agora (mesclar biblioteca)</span></button>
+    </div>
+  </section>
+  <p id="lan-sync-status" role="status" aria-live="polite"></p>
 </dialog>
 
 <dialog id="command-palette" class="command-palette-dialog" aria-label="Paleta de comandos"></dialog>
 <div id="track-context-menu" class="track-context-menu" role="menu" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script type="module" src="./src/app.js?v=195"></script>
+<script type="module" src="./src/app.js?v=197"></script>
 
     <!-- =======================================================================
          2026-10-25 — O PAINEL DE AJUDA SAIU DO #player-dock

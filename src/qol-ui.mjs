@@ -7,6 +7,11 @@ import { montarPreset, lerPreset, serializarPreset, nomeDoArquivo, tagsDoVisual 
 import { desenharCapa, desenharTags } from './preset-capa.mjs?v=79';
 import { lerVisuais, guardarVisual, removerVisual, visuaisProntos, CHAVE_DOS_VISUAIS } from './galeria-de-visuais.mjs?v=79';
 import { PALETAS_PEDRAO, razaoDeContraste } from './pedraotify-core.mjs';
+import { calcularHeadroomEQ, carregarEQ } from './equalizador.mjs?v=70';
+import { formatarHeadroomDb, vincularResetDuploCliqueEQ, zerarBandaSliderEQ } from './vitrine-estudio.mjs';
+import { registrarAcoesPaletaOnda12 } from './paleta-de-comandos.mjs';
+
+const JANELAS_COM_DND_GLOBAL = new WeakSet();
 
 export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylist, currentPlaylist, youtubeKey, notify }) {
   setupLibraryBackup({ notify });
@@ -555,14 +560,87 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     personalizado?.classList.toggle('pref-preset-ativo', sozinho);
   }
 
+  // =========================================================================
+  // ONDA 12 — CHIPS RÁPIDOS DO MODO DO DISCO EM `#vtr-disco-e-eq`
+  // =========================================================================
+  const CHIPS_MODO_DISCO = new Map();
+  const OPCOES_CHIPS_DISCO = [
+    { modo: 'capa', rotulo: 'Capa' },
+    { modo: 'liso', rotulo: 'Vinil Liso' },
+    { modo: 'serra', rotulo: 'Vinil Ondulado' },
+  ];
+  const TITULO_MODO_DISCO = {
+    capa: 'Disco: Capa — clique para alternar',
+    liso: 'Disco: Vinil liso — clique para alternar',
+    serra: 'Disco: Vinil ondulado — clique para alternar',
+  };
+
+  function aplicarModoDiscoRapido(modo) {
+    if (modo === 'capa') {
+      if (temOEqualizador) {
+        const atualEq = globalThis.lerOEqualizador?.();
+        if (atualEq?.ligado && atualEq?.estilo === 'circular') {
+          globalThis.definirOEqualizador?.({ estilo: 'normal' });
+        }
+      }
+      globalThis.definirODisco?.('capa');
+    } else if (modo === 'liso') {
+      globalThis.definirODisco?.('redondo');
+      globalThis.definirOEqualizador?.({ corte: 'liso' });
+    } else if (modo === 'serra') {
+      globalThis.definirODisco?.('redondo');
+      globalThis.definirOEqualizador?.({ corte: 'serra' });
+    } else {
+      return;
+    }
+    refletirDiscoEEqualizador();
+  }
+
+  const vtrDiscoNota = byId('vtr-disco-nota');
+  const vtrDiscoEEq = byId('vtr-disco-e-eq');
+  if (!byId('vtr-disco-chips') && (typeof vtrDiscoNota?.after === 'function' || typeof vtrDiscoEEq?.append === 'function')) {
+    const grupoChips = criarElemento('div');
+    if (grupoChips) {
+      grupoChips.id = 'vtr-disco-chips';
+      grupoChips.className = 'vtr-disco-chips';
+      grupoChips.setAttribute('role', 'radiogroup');
+      grupoChips.setAttribute('aria-label', 'Modo do disco');
+      for (const { modo, rotulo } of OPCOES_CHIPS_DISCO) {
+        const chip = criarElemento('button');
+        if (!chip) continue;
+        chip.type = 'button';
+        chip.className = 'vtr-disco-chip';
+        chip.setAttribute('role', 'radio');
+        chip.dataset.discoModo = modo;
+        chip.setAttribute('aria-checked', 'false');
+        chip.textContent = rotulo;
+        chip.addEventListener?.('click', () => aplicarModoDiscoRapido(modo));
+        grupoChips.appendChild?.(chip);
+        CHIPS_MODO_DISCO.set(modo, chip);
+      }
+      if (CHIPS_MODO_DISCO.size > 0) {
+        if (typeof vtrDiscoNota?.after === 'function') vtrDiscoNota.after(grupoChips);
+        else vtrDiscoEEq?.append?.(grupoChips);
+      }
+    }
+  } else if (byId('vtr-disco-chips')?.querySelectorAll) {
+    for (const chip of byId('vtr-disco-chips').querySelectorAll('[data-disco-modo]')) {
+      const modo = chip.dataset?.discoModo;
+      if (modo) CHIPS_MODO_DISCO.set(modo, chip);
+    }
+  }
+
   /** **Pinta o painel com o que o app diz** — *e nao com o que ele guardou.* */
   function refletirDiscoEEqualizador() {
     if (prefBloco && !temODisco && !temOEqualizador) {
       prefBloco.hidden = true;
       return;
     }
+    let dAtual = null;
+    let eAtual = null;
     if (temODisco) {
       const d = globalThis.lerODisco();
+      dAtual = d;
       if (prefDisco) prefDisco.value = d.escolhido;
       // =====================================================================
       // ***E A NOTA QUE DIZ A VERDADE***
@@ -586,6 +664,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     }
     if (temOEqualizador) {
       const e = globalThis.lerOEqualizador();
+      eAtual = e;
       if (prefEqLigado) prefEqLigado.checked = e.ligado === true;
       if (prefEqEstilo) prefEqEstilo.value = e.estilo;
       if (prefEqForma) prefEqForma.value = e.forma;
@@ -740,6 +819,21 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       // ***§12.6: *e o preset, que o modulo DERIVA dos cinco campos acima.***
       refletirOPreset(e);
     }
+    if (dAtual || eAtual) {
+      const efetivo = dAtual?.efetivo || dAtual?.escolhido || 'capa';
+      const corte = eAtual?.corte === 'liso' ? 'liso' : 'serra';
+      const modoChipAtivo = efetivo === 'redondo' ? corte : 'capa';
+      for (const [modo, chip] of CHIPS_MODO_DISCO) {
+        const marcado = modo === modoChipAtivo;
+        chip.setAttribute('aria-checked', marcado ? 'true' : 'false');
+        chip.classList?.toggle?.('is-ativo', marcado);
+      }
+      const tituloAtual = TITULO_MODO_DISCO[modoChipAtivo] ?? TITULO_MODO_DISCO.capa;
+      for (const idBtn of ['vtr-disco', 'disco-toggle']) {
+        const btnDisco = byId(idBtn);
+        if (btnDisco) btnDisco.title = tituloAtual;
+      }
+    }
   }
 
   if (temODisco && prefDisco) {
@@ -817,6 +911,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     // *O `corte` avisa pela mesma porta que os outros campos.*
   prefEqCorte?.addEventListener('change', () => {
     globalThis.definirOEqualizador({ corte: prefEqCorte.value });
+    refletirDiscoEEqualizador();
   });
 
   prefEqModo?.addEventListener('change', () => {
@@ -853,6 +948,28 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     });
   }
   refletirDiscoEEqualizador();
+
+  if (temODisco || temOEqualizador) {
+    const agendarRefletirDisco = () => {
+      queueMicrotask(() => queueMicrotask(refletirDiscoEEqualizador));
+    };
+    for (const idGatilho of ['vtr-disco', 'disco-toggle', 'vtr-visual-ligar']) {
+      byId(idGatilho)?.addEventListener?.('click', agendarRefletirDisco);
+    }
+    if (document.body && typeof globalThis.MutationObserver === 'function') {
+      try {
+        const obsDisco = new globalThis.MutationObserver(() => {
+          refletirDiscoEEqualizador();
+        });
+        obsDisco.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-disco', 'data-visualizador', 'data-estilo-visual'],
+        });
+      } catch {
+        // ambiente sem suporte completo ao MutationObserver
+      }
+    }
+  }
 
   // =========================================================================
   // O PRESET DE VISUAL — exportar e importar
@@ -1108,70 +1225,142 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   file.addEventListener('change', mostrarArquivoEscolhido);
   const syncAck = byId('playlist-sync-ack'), syncGroup = byId('playlist-sync-ack-group');
   const connectStatus = byId('spotify-connect-status'), clientId = byId('spotify-client-id');
+  const spLoadBtn = byId('spotify-playlists-load'), spPicker = byId('spotify-playlists-picker');
+  const spImportLikedBtn = byId('spotify-import-liked');
+  const spUserInput = byId('spotify-user-handle'), spUserBtn = byId('spotify-user-load');
+  const spClientLabel = byId('spotify-client-label'), spSaveDefaultBtn = byId('spotify-save-default');
+  const spPoolList = byId('spotify-oauth-pool-list');
+  const conectarAmbasBtn = byId('conectar-ambas-contas');
+  const topbarContasDot = byId('topbar-contas-dot'), configContasStatus = byId('config-contas-status');
   let controller, generation = 0, prepared = null, updatePlan = null, preferredId = null;
+  let spotifyConectado = false, youtubeConectado = false, youtubeCanalTitulo = '';
+  let spotifyHasDefault = false, spotifyPoolSize = 0, googleHasDefault = false, googlePoolSize = 0;
+  let encadearSpotifyAposGoogle = false;
+  let oauthPollTimer = null, oauthPollToken = 0;
   const pendingKey = 'roquetify:pending-playlist';
+  const chainSpotifyKey = 'roquetify:chain-spotify-after-google';
   try { clientId.value = localStorage.getItem('roquetify:spotify-client-id') || ''; } catch {}
   byId('spotify-redirect-uri').textContent = (globalThis.location?.origin || '') + '/api/spotify/callback';
-  async function refreshConnection() {
+  function pararPollingOAuth() {
+    oauthPollToken += 1;
+    if (oauthPollTimer !== null) {
+      clearTimeout(oauthPollTimer);
+      oauthPollTimer = null;
+    }
+  }
+  function atualizarIndicadoresContas() {
+    if (topbarContasDot) topbarContasDot.hidden = !(spotifyConectado || youtubeConectado);
+    if (conectarAmbasBtn) {
+      conectarAmbasBtn.textContent = (youtubeConectado && spotifyConectado)
+        ? 'Google e Spotify conectados'
+        : youtubeConectado
+          ? 'Conectar Spotify (2/2)'
+          : 'Conectar Google + Spotify (1 clique)';
+    }
+    if (!configContasStatus) return;
+    if (youtubeConectado && spotifyConectado) {
+      configContasStatus.textContent = `Contas conectadas: Google${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''} e Spotify. Clique abaixo para abrir e importar suas playlists.`;
+    } else if (youtubeConectado) {
+      configContasStatus.textContent = `Conta Google conectada${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''}. Conecte também o Spotify ou importe links públicos sem login.`;
+    } else if (spotifyConectado) {
+      configContasStatus.textContent = 'Conta Spotify conectada nesta sessão. Conecte também sua conta Google (YouTube) ou importe links públicos sem login.';
+    } else {
+      configContasStatus.textContent = 'Conecte sua conta Google (YouTube) ou Spotify para listar e importar suas playlists, ou importe links públicos sem login.';
+    }
+  }
+  function renderPoolOAuth(container, provider, items, activeIndex) {
+    if (!container) return;
+    const lista = Array.isArray(items) ? items : [];
+    if (!lista.length) {
+      container.hidden = true;
+      container.replaceChildren();
+      return;
+    }
+    container.hidden = false;
+    const nodes = lista.map((entry, idx) => {
+      const row = document.createElement('div');
+      row.className = idx === activeIndex ? 'oauth-pool-item is-ativo' : 'oauth-pool-item';
+      const info = document.createElement('span');
+      info.className = 'oauth-pool-info';
+      const nome = document.createElement('strong');
+      nome.textContent = entry.label || (provider === 'google' ? 'Google Padrão' : 'Spotify Padrão');
+      const idCurto = String(entry.clientId || '');
+      const prefixo = document.createElement('small');
+      prefixo.textContent = `${idCurto.length > 18 ? `${idCurto.slice(0, 14)}…` : idCurto}${idx === activeIndex ? ' · Ativo' : ''}`;
+      info.append(nome, prefixo);
+      const acoes = document.createElement('span');
+      acoes.className = 'oauth-pool-acoes';
+      if (idx !== activeIndex) {
+        const usarBtn = document.createElement('button');
+        usarBtn.type = 'button';
+        usarBtn.className = 'text-button';
+        usarBtn.textContent = 'Usar ativo';
+        usarBtn.addEventListener('click', () => { void mutarPoolOAuth({ action: 'select', provider, id: entry.id }); });
+        acoes.append(usarBtn);
+      }
+      const remBtn = document.createElement('button');
+      remBtn.type = 'button';
+      remBtn.className = 'text-button';
+      remBtn.textContent = 'Remover';
+      remBtn.setAttribute('aria-label', `Remover credencial ${entry.label || idCurto}`);
+      remBtn.addEventListener('click', () => { void mutarPoolOAuth({ action: 'remove', provider, id: entry.id }); });
+      acoes.append(remBtn);
+      row.append(info, acoes);
+      return row;
+    });
+    container.replaceChildren(...nodes);
+  }
+  async function carregarConfigOAuth() {
+    if (typeof globalThis.fetch !== 'function') return null;
     try {
-      const response = await fetch('/api/spotify/auth/status', { cache: 'no-store' });
-      const data = await response.json();
-      const connected = response.ok && data.connected === true;
-      byId('spotify-disconnect').hidden = !connected;
-      byId('spotify-connect').hidden = connected;
-      connectStatus.textContent = connected ? 'Spotify conectado. Cole o link e confira todas as páginas antes de salvar. O acesso é renovado automaticamente durante esta sessão.' : 'Conecte o Spotify para importar a lista completa pelo link, sem copiar tokens. A configuração inicial usa um Client ID público.';
-      return connected;
-    } catch { connectStatus.textContent = 'Não foi possível verificar a conexão Spotify.'; return false; }
+      const resp = await fetch('/api/oauth/config', { cache: 'no-store' });
+      if (!resp.ok) return null;
+      const cfg = await resp.json().catch(() => null);
+      if (!cfg) return null;
+      googleHasDefault = Boolean(cfg.hasGoogleDefault);
+      spotifyHasDefault = Boolean(cfg.hasSpotifyDefault);
+      googlePoolSize = Number(cfg.googlePoolSize) || (Array.isArray(cfg.googleClients) ? cfg.googleClients.length : 0);
+      spotifyPoolSize = Number(cfg.spotifyPoolSize) || (Array.isArray(cfg.spotifyClients) ? cfg.spotifyClients.length : 0);
+      renderPoolOAuth(byId('google-oauth-pool-list'), 'google', cfg.googleClients, Number(cfg.activeGoogleIndex) || 0);
+      renderPoolOAuth(spPoolList, 'spotify', cfg.spotifyClients, Number(cfg.activeSpotifyIndex) || 0);
+      return cfg;
+    } catch {
+      return null;
+    }
   }
-  byId('spotify-connect').addEventListener('click', async () => {
-    cancel(); clearPreview();
-    const button = byId('spotify-connect'); button.disabled = true;
+  async function mutarPoolOAuth(payload) {
     try {
-      const reference = parsePlaylistReference(input.value.trim());
-      if (reference?.provider === 'spotify') sessionStorage.setItem(pendingKey, reference.url);
-      const id = clientId.value.trim();
-      if (id) { if (!/^[a-f0-9]{32}$/i.test(id)) throw Error('Informe o Client ID público de 32 caracteres, não uma chave ou Client Secret.'); localStorage.setItem('roquetify:spotify-client-id', id); }
-      const response = await fetch('/api/spotify/auth/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(id ? { clientId: id } : {}) });
-      const data = await response.json();
-      if (!response.ok) throw Error(data.error || 'Não foi possível iniciar a conexão.');
-      const destination = new URL(data.url);
-      if (destination.origin !== 'https://accounts.spotify.com' || destination.pathname !== '/authorize') throw Error('Endereço de autorização inválido.');
-      location.assign(destination.href);
-    } catch (error) { connectStatus.textContent = error.message || 'Não foi possível conectar.'; button.disabled = false; }
-  });
-  byId('spotify-disconnect').addEventListener('click', async () => {
-    cancel(); clearPreview();
-    try { const response = await fetch('/api/spotify/auth/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); if (!response.ok) throw Error(); await refreshConnection(); }
-    catch { connectStatus.textContent = 'Não foi possível desconectar. Tente novamente.'; }
-  });
-
-  // =========================================================================
-  // ONDA 5 — CONEXAO GOOGLE / YOUTUBE OAUTH PKCE + PICKER VISUAL + @CANAL
-  // =========================================================================
-  const ytStatus = byId('youtube-connect-status');
-  const ytConnectBtn = byId('youtube-connect');
-  const ytDisconnectBtn = byId('youtube-disconnect');
-  const ytLoadBtn = byId('youtube-playlists-load');
-  const ytClientId = byId('youtube-client-id');
-  const ytClientSecret = byId('youtube-client-secret');
-  const ytRedirectUri = byId('youtube-redirect-uri');
-  const ytChannelInput = byId('youtube-channel-handle');
-  const ytChannelBtn = byId('youtube-channel-load');
-  const ytPicker = byId('youtube-playlists-picker');
-  if (ytClientId) {
-    try { ytClientId.value = localStorage.getItem('roquetify:youtube-client-id') || ''; } catch {}
+      const resp = await fetch('/api/oauth/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw Error(data.error || 'Não foi possível atualizar a configuração OAuth.');
+      await carregarConfigOAuth();
+      if (payload.provider === 'google') await refreshYouTubeConnection();
+      else await refreshConnection();
+      notify(
+        payload.action === 'add'
+          ? 'Credencial OAuth salva no pool padrão do servidor.'
+          : payload.action === 'select'
+            ? 'Credencial OAuth ativa atualizada.'
+            : 'Credencial removida do pool.'
+      );
+      return data;
+    } catch (erro) {
+      notify(erro.message || 'Falha ao salvar configuração OAuth.', true);
+      return null;
+    }
   }
-  if (ytRedirectUri) {
-    ytRedirectUri.textContent = (globalThis.location?.origin || '') + '/api/youtube/callback';
-  }
-  function renderYouTubePlaylistPicker(items, tituloCabecalho) {
-    if (!ytPicker) return;
+  function renderPlaylistPicker(container, items, tituloCabecalho, { fallbackTitle, urlDeItem }) {
+    if (!container) return;
     if (!Array.isArray(items) || !items.length) {
-      ytPicker.hidden = false;
+      container.hidden = false;
       const vazio = document.createElement('p');
       vazio.className = 'youtube-picker-vazio';
       vazio.textContent = 'Nenhuma playlist encontrada.';
-      ytPicker.replaceChildren(vazio);
+      container.replaceChildren(vazio);
       return;
     }
     const header = document.createElement('p');
@@ -1190,22 +1379,244 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       const info = document.createElement('span');
       info.className = 'youtube-picker-info';
       const nomePl = document.createElement('strong');
-      nomePl.textContent = pl.title || 'Playlist do YouTube';
+      nomePl.textContent = pl.title || fallbackTitle;
       const metaPl = document.createElement('small');
       const qtd = Number.isFinite(pl.itemCount) && pl.itemCount > 0 ? `${pl.itemCount} faixas` : 'Playlist';
-      const priv = pl.privacy === 'private' ? ' · Privada' : pl.privacy === 'unlisted' ? ' · Não listada' : '';
-      metaPl.textContent = `${qtd}${priv}`;
+      const priv = pl.privacy === 'private' ? ' · Privada'
+        : pl.privacy === 'collaborative' ? ' · Colaborativa'
+        : pl.privacy === 'unlisted' ? ' · Não listada' : '';
+      const dono = pl.owner ? ` · ${pl.owner}` : '';
+      metaPl.textContent = `${qtd}${priv}${dono}`;
       info.append(nomePl, metaPl);
       btn.append(thumb, info);
       btn.addEventListener('click', () => {
-        input.value = pl.url || `https://www.youtube.com/playlist?list=${encodeURIComponent(pl.id)}`;
+        input.value = pl.url || urlDeItem(pl);
         file.value = '';
         inspect.click();
       });
       lista.append(btn);
     }
-    ytPicker.hidden = false;
-    ytPicker.replaceChildren(header, lista);
+    container.hidden = false;
+    container.replaceChildren(header, lista);
+  }
+  function iniciarPollingOAuth(provedor) {
+    pararPollingOAuth();
+    const tokenAtual = oauthPollToken;
+    let tentativas = 0;
+    const verificar = async () => {
+      if (tokenAtual !== oauthPollToken) return;
+      tentativas += 1;
+      const conectado = provedor === 'youtube' ? await refreshYouTubeConnection() : await refreshConnection();
+      if (tokenAtual !== oauthPollToken) return;
+      if (conectado) {
+        pararPollingOAuth();
+        try { void globalThis.roquetifyDesktop?.focarJanela?.(); } catch {}
+        if (provedor === 'youtube') {
+          notify('Conta Google conectada ao YouTube!');
+          void carregarPlaylistsYouTube();
+          if (encadearSpotifyAposGoogle && !spotifyConectado) {
+            encadearSpotifyAposGoogle = false;
+            try { sessionStorage.removeItem(chainSpotifyKey); } catch {}
+            if (connectStatus) {
+              connectStatus.textContent = 'Google conectado! Abrindo o login do Spotify (você pode usar "Continuar com Google")…';
+            }
+            setTimeout(() => { byId('spotify-connect')?.click(); }, 350);
+          }
+        } else {
+          encadearSpotifyAposGoogle = false;
+          try { sessionStorage.removeItem(chainSpotifyKey); } catch {}
+          notify('Conta Spotify conectada!');
+          void carregarPlaylistsSpotify();
+        }
+        return;
+      }
+      if (tentativas >= 120) {
+        pararPollingOAuth();
+        if (provedor === 'youtube') {
+          if (ytStatus) ytStatus.textContent = 'Tempo de espera da autorização Google expirado. Tente conectar novamente.';
+        } else if (connectStatus) {
+          connectStatus.textContent = 'Tempo de espera da autorização Spotify expirado. Tente conectar novamente.';
+        }
+        return;
+      }
+      oauthPollTimer = setTimeout(() => { void verificar(); }, 1500);
+    };
+    oauthPollTimer = setTimeout(() => { void verificar(); }, 1500);
+  }
+  async function refreshConnection() {
+    try {
+      const response = await fetch('/api/spotify/auth/status', { cache: 'no-store' });
+      const data = await response.json();
+      const connected = response.ok && data.connected === true;
+      spotifyConectado = connected;
+      spotifyHasDefault = Boolean(data?.hasDefaultClientId);
+      spotifyPoolSize = Number(data?.poolSize) || (spotifyHasDefault ? 1 : 0);
+      if (data?.redirectUri && byId('spotify-redirect-uri')) byId('spotify-redirect-uri').textContent = data.redirectUri;
+      byId('spotify-disconnect').hidden = !connected;
+      byId('spotify-connect').hidden = connected;
+      if (spLoadBtn) spLoadBtn.hidden = !connected;
+      if (spImportLikedBtn) spImportLikedBtn.hidden = !connected;
+      if (!connected && spPicker) { spPicker.hidden = true; spPicker.replaceChildren?.(); }
+      const etiquetaPool = data?.activeClientLabel ? ` (${data.activeClientLabel})` : '';
+      connectStatus.textContent = connected
+        ? 'Spotify conectado. Clique em "Minhas playlists", "Músicas curtidas" ou cole qualquer link do Spotify.'
+        : (spotifyHasDefault || spotifyPoolSize > 0)
+          ? `Pronto para conectar em 1 clique${etiquetaPool} — ou busque playlists públicas por @usuário abaixo sem login.`
+          : 'Conecte o Spotify para listar suas playlists e importar pelo link, sem copiar tokens — ou cole um link público acima sem login.';
+      atualizarIndicadoresContas();
+      return connected;
+    } catch {
+      spotifyConectado = false;
+      atualizarIndicadoresContas();
+      connectStatus.textContent = 'Não foi possível verificar a conexão Spotify.';
+      return false;
+    }
+  }
+  async function carregarPlaylistsSpotify() {
+    if (!connectStatus) return;
+    if (spLoadBtn) spLoadBtn.disabled = true;
+    connectStatus.textContent = 'Carregando suas playlists do Spotify…';
+    try {
+      const response = await fetch('/api/spotify/playlists', {
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Error(data.error || 'Não foi possível listar suas playlists do Spotify.');
+      const items = Array.isArray(data.items) ? data.items : [];
+      renderPlaylistPicker(spPicker, items, 'Suas playlists do Spotify', {
+        fallbackTitle: 'Playlist do Spotify',
+        urlDeItem: (pl) => `https://open.spotify.com/playlist/${encodeURIComponent(pl.id)}`,
+      });
+      connectStatus.textContent = items.length
+        ? `${items.length} playlist(s) do Spotify encontrada(s). Clique em uma para abrir a prévia e importar.`
+        : 'Nenhuma playlist encontrada nesta conta Spotify.';
+    } catch (error) {
+      connectStatus.textContent = error.message || 'Não foi possível listar suas playlists do Spotify.';
+    } finally {
+      if (spLoadBtn) spLoadBtn.disabled = false;
+    }
+  }
+  byId('spotify-connect').addEventListener('click', async () => {
+    pararPollingOAuth(); cancel(); clearPreview();
+    const button = byId('spotify-connect'); button.disabled = true;
+    try {
+      const reference = parsePlaylistReference(input.value.trim());
+      if (reference?.provider === 'spotify') sessionStorage.setItem(pendingKey, reference.url);
+      const id = clientId.value.trim();
+      if (id) { if (!/^[a-f0-9]{32}$/i.test(id)) throw Error('Informe o Client ID público de 32 caracteres, não uma chave ou Client Secret.'); localStorage.setItem('roquetify:spotify-client-id', id); }
+      const usarNavegadorExterno = typeof globalThis.roquetifyDesktop?.abrirUrlExterna === 'function';
+      const payload = { ...(id ? { clientId: id } : {}), ...(usarNavegadorExterno ? { externalBrowser: true } : {}) };
+      const response = await fetch('/api/spotify/auth/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.error || 'Não foi possível iniciar a conexão.');
+      const destination = new URL(data.url || data.authorizeUrl);
+      if (destination.origin !== 'https://accounts.spotify.com' || destination.pathname !== '/authorize') throw Error('Endereço de autorização inválido.');
+      if (usarNavegadorExterno) {
+        const aberto = await globalThis.roquetifyDesktop.abrirUrlExterna(destination.href);
+        if (aberto && aberto.ok === false) throw Error(aberto.erro || 'Não foi possível abrir o navegador externo.');
+        button.disabled = false;
+        connectStatus.textContent = 'Autorize no navegador aberto… O Roquetify detectará automaticamente quando você concluir.';
+        iniciarPollingOAuth('spotify');
+      } else {
+        location.assign(destination.href);
+      }
+    } catch (error) { connectStatus.textContent = error.message || 'Não foi possível conectar.'; button.disabled = false; }
+  });
+  byId('spotify-disconnect').addEventListener('click', async () => {
+    pararPollingOAuth(); cancel(); clearPreview();
+    try {
+      const response = await fetch('/api/spotify/auth/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      if (!response.ok) throw Error();
+      if (spPicker) { spPicker.hidden = true; spPicker.replaceChildren?.(); }
+      await refreshConnection();
+    } catch { connectStatus.textContent = 'Não foi possível desconectar. Tente novamente.'; }
+  });
+  spLoadBtn?.addEventListener('click', () => { void carregarPlaylistsSpotify(); });
+  spImportLikedBtn?.addEventListener('click', () => {
+    const pubCb = byId('playlist-import-public');
+    if (pubCb) pubCb.checked = false;
+    input.value = 'https://open.spotify.com/collection/tracks';
+    file.value = '';
+    inspect.click();
+  });
+  async function carregarPlaylistsUsuarioSpotify() {
+    const handle = spUserInput?.value?.trim() || '';
+    if (!handle) {
+      if (connectStatus) connectStatus.textContent = 'Digite o nome de usuário ou link de perfil do Spotify.';
+      spUserInput?.focus();
+      return;
+    }
+    if (spUserBtn) spUserBtn.disabled = true;
+    if (connectStatus) connectStatus.textContent = `Buscando playlists públicas de ${handle}…`;
+    try {
+      const resp = await fetch(`/api/spotify/user-playlists?user=${encodeURIComponent(handle)}`, {
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw Error(data.error || 'Não foi possível listar playlists públicas desse perfil Spotify.');
+      const items = Array.isArray(data.items) ? data.items : [];
+      renderPlaylistPicker(spPicker, items, `Playlists públicas de ${data.displayName || handle}`, {
+        fallbackTitle: 'Playlist do Spotify',
+        urlDeItem: (pl) => pl.url || `https://open.spotify.com/playlist/${encodeURIComponent(pl.id)}`,
+      });
+      if (connectStatus) {
+        connectStatus.textContent = items.length
+          ? `${items.length} playlist(s) pública(s) encontrada(s). Clique em uma para abrir a prévia e importar.`
+          : 'Nenhuma playlist pública encontrada para esse perfil.';
+      }
+    } catch (erro) {
+      if (connectStatus) connectStatus.textContent = erro.message || 'Não foi possível buscar playlists desse perfil.';
+    } finally {
+      if (spUserBtn) spUserBtn.disabled = false;
+    }
+  }
+  spUserBtn?.addEventListener('click', () => { void carregarPlaylistsUsuarioSpotify(); });
+  spUserInput?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); spUserBtn?.click(); }
+  });
+  spSaveDefaultBtn?.addEventListener('click', async () => {
+    const id = clientId?.value?.trim() || '';
+    const label = spClientLabel?.value?.trim() || '';
+    if (!/^[a-f0-9]{32}$/i.test(id)) {
+      if (connectStatus) connectStatus.textContent = 'Informe um Client ID do Spotify válido (32 caracteres hexadecimais) antes de salvar.';
+      clientId?.focus();
+      return;
+    }
+    try { localStorage.setItem('roquetify:spotify-client-id', id); } catch {}
+    const res = await mutarPoolOAuth({ action: 'add', provider: 'spotify', clientId: id, ...(label ? { label } : {}) });
+    if (res && spClientLabel) spClientLabel.value = '';
+  });
+
+  // =========================================================================
+  // ONDA 5 — CONEXAO GOOGLE / YOUTUBE OAUTH PKCE + PICKER VISUAL + @CANAL
+  // =========================================================================
+  const ytStatus = byId('youtube-connect-status');
+  const ytConnectBtn = byId('youtube-connect');
+  const ytDisconnectBtn = byId('youtube-disconnect');
+  const ytLoadBtn = byId('youtube-playlists-load');
+  const ytImportLikedBtn = byId('youtube-import-liked');
+  const ytClientLabel = byId('youtube-client-label');
+  const ytSaveDefaultBtn = byId('youtube-save-default');
+  const ytClientId = byId('youtube-client-id');
+  const ytClientSecret = byId('youtube-client-secret');
+  byId('youtube-oauth-secret-form')?.addEventListener('submit', (ev) => ev.preventDefault());
+  const ytRedirectUri = byId('youtube-redirect-uri');
+  const ytChannelInput = byId('youtube-channel-handle');
+  const ytChannelBtn = byId('youtube-channel-load');
+  const ytPicker = byId('youtube-playlists-picker');
+  if (ytClientId) {
+    try { ytClientId.value = localStorage.getItem('roquetify:youtube-client-id') || ''; } catch {}
+  }
+  if (ytRedirectUri) {
+    ytRedirectUri.textContent = (globalThis.location?.origin || '') + '/api/youtube/callback';
+  }
+  function renderYouTubePlaylistPicker(items, tituloCabecalho) {
+    renderPlaylistPicker(ytPicker, items, tituloCabecalho, {
+      fallbackTitle: 'Playlist do YouTube',
+      urlDeItem: (pl) => `https://www.youtube.com/playlist?list=${encodeURIComponent(pl.id)}`,
+    });
   }
   async function refreshYouTubeConnection() {
     if (!ytStatus || !ytConnectBtn) return false;
@@ -1213,15 +1624,27 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       const response = await fetch('/api/youtube/auth/status', { cache: 'no-store' });
       const data = await response.json();
       const connected = response.ok && data.connected === true;
+      youtubeConectado = connected;
+      youtubeCanalTitulo = connected ? String(data?.channelTitle || '') : '';
+      googleHasDefault = Boolean(data?.hasDefaultClientId);
+      googlePoolSize = Number(data?.poolSize) || (googleHasDefault ? 1 : 0);
       if (ytRedirectUri && data?.redirectUri) ytRedirectUri.textContent = data.redirectUri;
       if (ytDisconnectBtn) ytDisconnectBtn.hidden = !connected;
       if (ytLoadBtn) ytLoadBtn.hidden = !connected;
+      if (ytImportLikedBtn) ytImportLikedBtn.hidden = !connected;
       ytConnectBtn.hidden = connected;
+      const etiquetaPoolYt = data?.activeClientLabel ? ` (${data.activeClientLabel})` : '';
       ytStatus.textContent = connected
-        ? `Conta Google conectada${data.channelTitle ? ` (${data.channelTitle})` : ''}. Clique em "Minhas playlists" para escolher ou cole qualquer link do YouTube.`
-        : 'Conecte sua conta Google para importar suas playlists pessoais, não listadas e do YouTube Music — ou liste playlists públicas de qualquer @canal abaixo sem login.';
+        ? `Conta Google conectada${data.channelTitle ? ` (${data.channelTitle})` : ''}. Clique em "Minhas playlists", "Vídeos curtidos" ou cole qualquer link do YouTube.`
+        : (googleHasDefault || googlePoolSize > 0)
+          ? `Pronto para entrar com Google em 1 clique${etiquetaPoolYt} — ou liste playlists públicas de qualquer @canal abaixo sem login.`
+          : 'Conecte sua conta Google para importar suas playlists pessoais, não listadas e do YouTube Music — ou liste playlists públicas de qualquer @canal abaixo sem login.';
+      atualizarIndicadoresContas();
       return connected;
     } catch {
+      youtubeConectado = false;
+      youtubeCanalTitulo = '';
+      atualizarIndicadoresContas();
       ytStatus.textContent = 'Não foi possível verificar a conexão Google/YouTube.';
       return false;
     }
@@ -1252,41 +1675,106 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     }
   }
   ytConnectBtn?.addEventListener('click', async () => {
-    cancel(); clearPreview();
+    pararPollingOAuth(); cancel(); clearPreview();
     ytConnectBtn.disabled = true;
     try {
       const id = ytClientId?.value?.trim() || '';
       const secret = ytClientSecret?.value?.trim() || '';
-      if (!id) throw Error('Abra "Configuração inicial da conta Google (YouTube)" abaixo e informe o Client ID OAuth.');
-      try { localStorage.setItem('roquetify:youtube-client-id', id); } catch {}
+      if (!id && !googleHasDefault && googlePoolSize <= 0) {
+        throw Error('Abra "Configuração inicial da conta Google (YouTube)" abaixo e informe o Client ID OAuth.');
+      }
+      if (id) {
+        try { localStorage.setItem('roquetify:youtube-client-id', id); } catch {}
+      }
+      const usarNavegadorExterno = typeof globalThis.roquetifyDesktop?.abrirUrlExterna === 'function';
+      const payloadYt = {
+        ...(id ? { clientId: id } : {}),
+        ...(secret ? { clientSecret: secret } : {}),
+        ...(usarNavegadorExterno ? { externalBrowser: true } : {}),
+      };
       const response = await fetch('/api/youtube/auth/start', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ clientId: id, ...(secret ? { clientSecret: secret } : {}) }),
+        body: JSON.stringify(payloadYt),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw Error(data.error || 'Não foi possível iniciar o login com Google.');
-      const destination = new URL(data.url);
+      const destination = new URL(data.url || data.authorizeUrl);
       if (destination.origin !== 'https://accounts.google.com') throw Error('Endereço de autorização Google inválido.');
       if (ytClientSecret) ytClientSecret.value = '';
-      location.assign(destination.href);
+      if (usarNavegadorExterno) {
+        const aberto = await globalThis.roquetifyDesktop.abrirUrlExterna(destination.href);
+        if (aberto && aberto.ok === false) throw Error(aberto.erro || 'Não foi possível abrir o navegador externo.');
+        ytConnectBtn.disabled = false;
+        if (ytStatus) ytStatus.textContent = 'Autorize no navegador aberto… O Roquetify detectará automaticamente quando você concluir.';
+        iniciarPollingOAuth('youtube');
+      } else {
+        location.assign(destination.href);
+      }
     } catch (error) {
       if (ytStatus) ytStatus.textContent = error.message || 'Não foi possível conectar a conta Google.';
       ytConnectBtn.disabled = false;
     }
   });
   ytDisconnectBtn?.addEventListener('click', async () => {
-    cancel(); clearPreview();
+    pararPollingOAuth(); cancel(); clearPreview();
     try {
       const response = await fetch('/api/youtube/auth/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       if (!response.ok) throw Error();
-      if (ytPicker) { ytPicker.hidden = true; ytPicker.replaceChildren(); }
+      if (ytPicker) { ytPicker.hidden = true; ytPicker.replaceChildren?.(); }
       await refreshYouTubeConnection();
     } catch {
       if (ytStatus) ytStatus.textContent = 'Não foi possível desconectar a conta Google.';
     }
   });
   ytLoadBtn?.addEventListener('click', () => { void carregarPlaylistsYouTube(); });
+  ytImportLikedBtn?.addEventListener('click', () => {
+    input.value = 'https://www.youtube.com/playlist?list=LL';
+    file.value = '';
+    inspect.click();
+  });
+  ytSaveDefaultBtn?.addEventListener('click', async () => {
+    const id = ytClientId?.value?.trim() || '';
+    const secret = ytClientSecret?.value?.trim() || '';
+    const label = ytClientLabel?.value?.trim() || '';
+    if (!id) {
+      if (ytStatus) ytStatus.textContent = 'Informe o Client ID OAuth do Google antes de salvar no pool.';
+      ytClientId?.focus();
+      return;
+    }
+    try { localStorage.setItem('roquetify:youtube-client-id', id); } catch {}
+    const res = await mutarPoolOAuth({
+      action: 'add',
+      provider: 'google',
+      clientId: id,
+      ...(label ? { label } : {}),
+      ...(secret ? { clientSecret: secret } : {}),
+    });
+    if (res) {
+      if (ytClientLabel) ytClientLabel.value = '';
+      if (ytClientSecret) ytClientSecret.value = '';
+    }
+  });
+  conectarAmbasBtn?.addEventListener('click', async () => {
+    const [spOk, ytOk] = await Promise.all([refreshConnection(), refreshYouTubeConnection()]);
+    if (ytOk && spOk) {
+      notify('Google e Spotify já estão conectados!');
+      void carregarPlaylistsYouTube();
+      void carregarPlaylistsSpotify();
+      return;
+    }
+    if (!ytOk) {
+      encadearSpotifyAposGoogle = !spOk;
+      if (!spOk) {
+        try { sessionStorage.setItem(chainSpotifyKey, '1'); } catch {}
+      }
+      ytConnectBtn?.click();
+      return;
+    }
+    if (!spOk) {
+      byId('spotify-connect')?.click();
+    }
+  });
   ytChannelBtn?.addEventListener('click', () => {
     const canal = ytChannelInput?.value?.trim() || '';
     if (!canal) {
@@ -1301,12 +1789,33 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   });
   function cancel(clearToken = true) { generation++; controller?.abort(); controller = null; revokePlaylistSyncImport(prepared?.verification); if (clearToken) token.value = ''; inspect.disabled = false; }
   function clearPreview() { revokePlaylistSyncImport(prepared?.verification); prepared = null; updatePlan = null; syncAck.checked = false; syncGroup.hidden = true; preview.replaceChildren(); confirm.disabled = true; confirm.textContent = 'Importar para biblioteca'; name.value = ''; }
-  function openImport(reference = null, targetId = null) {
+  function openImport(reference = null, targetId = null, { foco = '' } = {}) {
+    const sourceDlg = byId('source-dialog');
+    if (sourceDlg?.open) sourceDlg.close();
     cancel(); clearPreview(); preferredId = targetId; input.value = reference?.url || ''; file.value = '';
     status.textContent = 'Cole um link de playlist ou selecione um arquivo JSON/CSV.';
-    if (!dialog.open) dialog.showModal(); input.focus(); void refreshConnection(); void refreshYouTubeConnection();
+    if (!dialog.open) dialog.showModal();
+    void refreshConnection();
+    void refreshYouTubeConnection();
+    void carregarConfigOAuth();
+    if (foco === 'google') {
+      byId('google-connect-box')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      const alvo = (!ytConnectBtn?.hidden && ytConnectBtn) || (!ytLoadBtn?.hidden && ytLoadBtn) || ytChannelInput || input;
+      alvo?.focus?.();
+    } else if (foco === 'spotify') {
+      byId('spotify-connect-box')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      const spBtn = byId('spotify-connect');
+      const alvo = (!spBtn?.hidden && spBtn) || (!spLoadBtn?.hidden && spLoadBtn) || input;
+      alvo?.focus?.();
+    } else {
+      input.focus();
+    }
   }
-  byId('playlist-import-open').addEventListener('click', () => openImport());
+  byId('playlist-import-open')?.addEventListener('click', () => openImport());
+  byId('topbar-contas-importar')?.addEventListener('click', () => openImport());
+  byId('sidebar-importar-playlist')?.addEventListener('click', () => openImport());
+  byId('config-abrir-google')?.addEventListener('click', () => openImport(null, null, { foco: 'google' }));
+  byId('config-abrir-spotify')?.addEventListener('click', () => openImport(null, null, { foco: 'spotify' }));
   byId('playlist-sync').addEventListener('click', () => {
     const playlist = currentPlaylist();
     if (playlist?.origin) openImport(playlist.origin, playlist.id);
@@ -1319,22 +1828,49 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     let pending = null;
     try { pending = parsePlaylistReference(sessionStorage.getItem(pendingKey)); sessionStorage.removeItem(pendingKey); } catch {}
     openImport(pending);
-    if (callback !== 'connected') status.textContent = 'A autorização Spotify não foi concluída. Confira o Client ID e o endereço de retorno e tente novamente.';
+    if (callback === 'connected') {
+      notify('Conta Spotify conectada!');
+      void carregarPlaylistsSpotify();
+    } else {
+      status.textContent = 'A autorização Spotify não foi concluída. Confira o Client ID e o endereço de retorno e tente novamente.';
+    }
   } else if (ytCallback) {
     history.replaceState(null, '', location.pathname + location.hash);
     openImport();
     if (ytCallback === 'connected') {
       notify('Conta Google conectada ao YouTube!');
       void carregarPlaylistsYouTube();
+      let encadear = false;
+      try {
+        encadear = sessionStorage.getItem(chainSpotifyKey) === '1';
+        sessionStorage.removeItem(chainSpotifyKey);
+      } catch {}
+      if (encadear) {
+        void refreshConnection().then((spOk) => {
+          if (!spOk) {
+            if (connectStatus) connectStatus.textContent = 'Google conectado! Conectando Spotify em seguida…';
+            setTimeout(() => { byId('spotify-connect')?.click(); }, 350);
+          }
+        });
+      }
     } else if (ytStatus) {
+      try { sessionStorage.removeItem(chainSpotifyKey); } catch {}
       ytStatus.textContent = 'A autorização Google não foi concluída. Confira o Client ID e o endereço de retorno no Google Cloud Console.';
     }
+  } else if (typeof globalThis.fetch === 'function') {
+    refreshConnection().catch(() => {});
+    refreshYouTubeConnection().catch(() => {});
   }
   byId('playlist-import-close').addEventListener('click', () => dialog.close());
   byId('playlist-import-cancel').addEventListener('click', () => {
     cancel(); clearPreview(); status.textContent = 'Importação cancelada. Nenhuma playlist foi gravada.';
   });
-  dialog.addEventListener('close', () => { cancel(); clearPreview(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.dataset?.fechadoPorBlur === '1') return;
+    pararPollingOAuth();
+    cancel();
+    clearPreview();
+  });
   input.addEventListener('input', () => { cancel(); file.value = ''; clearPreview(); });
   file.addEventListener('change', () => { cancel(); input.value = ''; clearPreview(); });
   byId('playlist-import-public').addEventListener('change', () => { cancel(); clearPreview(); });
@@ -1359,35 +1895,43 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
         const headers = { 'content-type': 'application/json' };
         const key = youtubeKey();
         if (reference.provider === 'youtube' && key) headers['x-roquetify-youtube-key'] = key;
+        let publicPreview = false;
         if (reference.provider === 'spotify') {
-          // =================================================================
-          // A MENSAGEM QUE MANDAVA PARA O CAMINHO DIFICIL
-          // =================================================================
-          // **MEDIDO** (`sondas/medir-a-importacao-por-link.py`, 21/10/2026):
-          //
-          //     Spotify SEM token e SEM a caixa publica:
-          //       'Clique Conectar Spotify para ler a lista completa pelo link,
-          //        sem copiar token.'
-          //
-          //     Spotify COM a caixa publica:
-          //       '50 faixas. Confira antes de importar...'  -> 40 na previa ✅
-          //
-          // > *A caixa "Importar uma lista publica do Spotify" FUNCIONA sem login
-          // > nenhum - e a mensagem de erro nao a mencionava.*
-          //
-          // **O app estava certo em recusar.** *O que faltava era dizer que existia
-          // um caminho mais facil - e que ele resolve a maioria dos casos.*
-          //
-          // *E a mensagem antiga e a que o operador viu: "Necessario fazer login".*
-          if (!spotifyAccessToken && !byId('playlist-import-public').checked && !await refreshConnection()) {
-            throw new Error('Esta playlist precisa de acesso. Duas saídas: marque "Importar uma lista pública do Spotify" acima — funciona sem login, e basta para playlists públicas — ou clique "Conectar Spotify" para a lista completa e a sincronização.');
+          const publicCheckbox = byId('playlist-import-public');
+          if (spotifyAccessToken) {
+            headers.authorization = `Bearer ${spotifyAccessToken}`;
+          } else if (publicCheckbox?.checked) {
+            publicPreview = true;
+          } else if (!await refreshConnection()) {
+            // Auto-detecção zero-login: tenta a visão pública antes de pedir login.
+            publicPreview = true;
+            if (publicCheckbox) publicCheckbox.checked = true;
           }
-          if (spotifyAccessToken) headers.authorization = `Bearer ${spotifyAccessToken}`;
         }
-        const publicPreview = reference.provider === 'spotify' && !spotifyAccessToken && byId('playlist-import-public').checked;
+        if (reference.provider === 'youtube' && !key && reference.id !== 'LL') {
+          status.textContent = 'Lendo a visão pública do YouTube sem login… Você pode cancelar.';
+        }
         if (publicPreview) status.textContent = 'Lendo a visão pública do Spotify. Ela pode não conter toda a playlist.';
         if (current !== generation) return;
-        result = await fetchPlaylistSyncImport(reference, { headers, signal: requestController.signal, publicPreview });
+        try {
+          result = await fetchPlaylistSyncImport(reference, { headers, signal: requestController.signal, publicPreview });
+        } catch (fetchError) {
+          const msg = String(fetchError?.message || '');
+          const parecePrivadaOu404 = fetchError?.code === 'PLAYLIST_NOT_FOUND'
+            || fetchError?.httpStatus === 404
+            || fetchError?.status === 404
+            || /\b404\b|PLAYLIST_NOT_FOUND|vis[aã]o p[úu]blica.*n[aã]o est[aá] dispon[ií]vel|n[aã]o encontrada/i.test(msg);
+          if (reference.provider === 'spotify' && publicPreview && parecePrivadaOu404) {
+            throw new Error('Esta playlist parece privada ou indisponível publicamente. Conecte sua conta Spotify acima para importá-la.');
+          }
+          if (reference.provider === 'youtube' && reference.id === 'LL' && (fetchError?.code === 'ACCESS_TOKEN_REQUIRED' || fetchError?.httpStatus === 401 || fetchError?.status === 401 || /Conecte sua conta|ACCESS_TOKEN_REQUIRED|401/i.test(msg))) {
+            throw new Error('A lista "Gostei" (LL) do YouTube é privada. Conecte sua conta do YouTube para importá-la.');
+          }
+          if (reference.provider === 'youtube' && !key && parecePrivadaOu404) {
+            throw new Error('Esta playlist do YouTube parece privada ou indisponível publicamente. Conecte sua conta YouTube acima ou configure uma chave da YouTube Data API.');
+          }
+          throw fetchError;
+        }
       } else {
         if (!selected && /^(?:https?:|spotify:)/i.test(text)) throw new Error('Use um link de playlist do YouTube, Spotify, Deezer, SoundCloud ou Bandcamp. Links de faixas e de perfis não são playlists.');
         result = parsePlaylistImport(text, { filename: selected?.name });
@@ -1675,4 +2219,652 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       ultimaBiblioteca = null;
     }, 9000);
   }
+
+  // =========================================================================
+  // ONDA 12 — GUIAS UNIFICADAS DA VITRINE, UPGRADES DE EQ, MINI-PLAYER E D&D
+  // =========================================================================
+
+  function criarSvgIcone(caminhos, { dataIcon = '', hidden = false, viewBox = '0 0 16 16' } = {}) {
+    if (typeof document?.createElementNS !== 'function') return null;
+    try {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', viewBox);
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('focusable', 'false');
+      svg.setAttribute('fill', 'currentColor');
+      if (dataIcon) svg.setAttribute('data-icon', dataIcon);
+      if (hidden) svg.hidden = true;
+      for (const d of caminhos) {
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+      }
+      return svg;
+    } catch {
+      return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. Guias unificadas da Vitrine (#vtr-guias)
+  // -------------------------------------------------------------------------
+  const CHAVE_CENA_VITRINE = 'roquetify:vitrine-cena';
+  const ROTULOS_CENA = {
+    padrao: 'Cena: Padrão',
+    cinema: 'Cena: Cinema',
+    vinil: 'Cena: Vinil',
+  };
+  const vitrineEl = byId('vitrine');
+  const vtrCenaToggle = byId('vtr-cena-toggle');
+  const vtrEstudioToggle = byId('vtr-estudio-toggle');
+  const vtrEstudioCard = byId('vtr-estudio-card');
+  const vtrLetraBtn = byId('vtr-letra');
+  const PILLS_GUIA_VITRINE = new Map();
+
+  function estudioEstaAberto() {
+    if (vitrineEl?.dataset?.estudio === 'aberto') return true;
+    if (vtrEstudioToggle?.getAttribute?.('aria-pressed') === 'true') return true;
+    if (vtrEstudioCard && vtrEstudioCard.hidden === false && vitrineEl?.dataset?.estudio !== 'fechado') {
+      // Só considera card visível se dataset não contradiz (em mocks simples hidden default é false)
+      return typeof document?.querySelector === 'function';
+    }
+    return false;
+  }
+
+  function fecharEstudioSeAberto() {
+    if (!estudioEstaAberto()) return;
+    if (vtrEstudioToggle?.getAttribute?.('aria-pressed') === 'true' && typeof vtrEstudioToggle.click === 'function') {
+      vtrEstudioToggle.click();
+    }
+    if (estudioEstaAberto()) {
+      if (vtrEstudioCard) vtrEstudioCard.hidden = true;
+      if (vitrineEl?.dataset) vitrineEl.dataset.estudio = 'fechado';
+      vtrEstudioToggle?.setAttribute?.('aria-pressed', 'false');
+    }
+  }
+
+  function abrirEstudioSeFechado() {
+    if (estudioEstaAberto()) return;
+    if (vtrEstudioToggle?.getAttribute?.('aria-pressed') !== 'true' && typeof vtrEstudioToggle?.click === 'function') {
+      vtrEstudioToggle.click();
+    }
+    if (!estudioEstaAberto()) {
+      if (vtrEstudioCard) vtrEstudioCard.hidden = false;
+      if (vitrineEl?.dataset) vitrineEl.dataset.estudio = 'aberto';
+      vtrEstudioToggle?.setAttribute?.('aria-pressed', 'true');
+    }
+  }
+
+  function definirCenaVitrine(cenaAlvo) {
+    if (!ROTULOS_CENA[cenaAlvo]) return;
+    if (vitrineEl?.dataset?.vitrineCena !== cenaAlvo && typeof vtrCenaToggle?.click === 'function') {
+      for (let i = 0; i < 3 && vitrineEl?.dataset?.vitrineCena !== cenaAlvo; i += 1) {
+        const antes = vitrineEl?.dataset?.vitrineCena;
+        vtrCenaToggle.click();
+        if (vitrineEl?.dataset?.vitrineCena === antes) break;
+      }
+    }
+    if (vitrineEl?.dataset) vitrineEl.dataset.vitrineCena = cenaAlvo;
+    if (vtrCenaToggle) vtrCenaToggle.textContent = ROTULOS_CENA[cenaAlvo];
+    try { globalThis.localStorage?.setItem?.(CHAVE_CENA_VITRINE, cenaAlvo); } catch {}
+  }
+
+  function garantirLetraVisivelNaVitrine() {
+    if (vtrLetraBtn?.getAttribute?.('aria-pressed') === 'false') {
+      if (typeof vtrLetraBtn.click === 'function') {
+        vtrLetraBtn.click();
+      } else if (typeof globalThis.__roquetifyAbrirLetra === 'function') {
+        globalThis.__roquetifyAbrirLetra();
+      }
+    } else if (typeof globalThis.__roquetifyAbrirLetra === 'function' && vtrLetraBtn?.getAttribute?.('aria-pressed') !== 'true') {
+      globalThis.__roquetifyAbrirLetra();
+    }
+  }
+
+  function sincronizarGuiasVitrine() {
+    if (!PILLS_GUIA_VITRINE.size) return;
+    let ativa = 'letra';
+    if (estudioEstaAberto()) {
+      ativa = 'estudio';
+    } else {
+      let cena = vitrineEl?.dataset?.vitrineCena;
+      if (!cena) {
+        try { cena = globalThis.localStorage?.getItem?.(CHAVE_CENA_VITRINE) || 'padrao'; } catch { cena = 'padrao'; }
+      }
+      if (cena === 'cinema') ativa = 'cinema';
+      else if (cena === 'vinil') ativa = 'vinil';
+      else ativa = 'letra';
+    }
+    for (const [guia, pill] of PILLS_GUIA_VITRINE) {
+      const selecionada = guia === ativa;
+      pill.setAttribute('aria-selected', selecionada ? 'true' : 'false');
+      pill.classList?.toggle?.('is-ativa', selecionada);
+    }
+  }
+
+  function ativarGuiaVitrine(guia, { alternarEstudioSeAberto = true } = {}) {
+    if (guia === 'letra') {
+      fecharEstudioSeAberto();
+      definirCenaVitrine('padrao');
+      garantirLetraVisivelNaVitrine();
+    } else if (guia === 'cinema') {
+      fecharEstudioSeAberto();
+      definirCenaVitrine('cinema');
+      garantirLetraVisivelNaVitrine();
+    } else if (guia === 'vinil') {
+      fecharEstudioSeAberto();
+      definirCenaVitrine('vinil');
+    } else if (guia === 'estudio') {
+      if (estudioEstaAberto()) {
+        if (alternarEstudioSeAberto) fecharEstudioSeAberto();
+      } else {
+        abrirEstudioSeFechado();
+      }
+    }
+    sincronizarGuiasVitrine();
+  }
+
+  const vtrAcoes = document.querySelector?.('.vitrine-acoes');
+  if (!byId('vtr-guias') && (vtrAcoes || typeof vtrCenaToggle?.before === 'function')) {
+    const barraGuias = criarElemento('div');
+    if (barraGuias) {
+      barraGuias.id = 'vtr-guias';
+      barraGuias.className = 'vtr-guias-bar';
+      barraGuias.setAttribute('role', 'tablist');
+      barraGuias.setAttribute('aria-label', 'Guias da vitrine');
+      const definicoesGuias = [
+        { id: 'letra', rotulo: 'Letra' },
+        { id: 'cinema', rotulo: 'Cinema' },
+        { id: 'vinil', rotulo: 'Vinil' },
+        { id: 'estudio', rotulo: 'Estúdio & EQ' },
+      ];
+      for (const { id, rotulo } of definicoesGuias) {
+        const pill = criarElemento('button');
+        if (!pill) continue;
+        pill.type = 'button';
+        pill.className = 'vtr-guia-pill';
+        pill.setAttribute('role', 'tab');
+        pill.dataset.vtrGuia = id;
+        pill.setAttribute('aria-selected', 'false');
+        pill.textContent = rotulo;
+        pill.addEventListener?.('click', () => ativarGuiaVitrine(id, { alternarEstudioSeAberto: true }));
+        barraGuias.appendChild?.(pill);
+        PILLS_GUIA_VITRINE.set(id, pill);
+      }
+      if (PILLS_GUIA_VITRINE.size > 0) {
+        if (typeof vtrCenaToggle?.before === 'function') vtrCenaToggle.before(barraGuias);
+        else if (typeof vtrAcoes?.prepend === 'function') vtrAcoes.prepend(barraGuias);
+      }
+    }
+  } else if (byId('vtr-guias')?.querySelectorAll) {
+    for (const pill of byId('vtr-guias').querySelectorAll('[data-vtr-guia]')) {
+      const id = pill.dataset?.vtrGuia;
+      if (id) PILLS_GUIA_VITRINE.set(id, pill);
+    }
+  }
+
+  vtrLetraBtn?.addEventListener?.('click', () => {
+    if (estudioEstaAberto()) fecharEstudioSeAberto();
+    if (vitrineEl?.dataset?.vitrineCena === 'vinil') definirCenaVitrine('padrao');
+    queueMicrotask(sincronizarGuiasVitrine);
+  });
+  vtrCenaToggle?.addEventListener?.('click', () => queueMicrotask(sincronizarGuiasVitrine));
+  vtrEstudioToggle?.addEventListener?.('click', () => queueMicrotask(sincronizarGuiasVitrine));
+
+  if (vitrineEl && typeof globalThis.MutationObserver === 'function') {
+    try {
+      const obsVitrineGuias = new globalThis.MutationObserver(() => {
+        sincronizarGuiasVitrine();
+      });
+      obsVitrineGuias.observe(vitrineEl, {
+        attributes: true,
+        attributeFilter: ['data-vitrine-cena', 'data-estudio'],
+      });
+    } catch {
+      // segue sem MutationObserver em ambientes limitados
+    }
+  }
+  sincronizarGuiasVitrine();
+  if (PILLS_GUIA_VITRINE.size > 0) queueMicrotask(sincronizarGuiasVitrine);
+
+  // -------------------------------------------------------------------------
+  // 2. Upgrades do Equalizador: duplo clique 0 dB, headroom e botão Plano
+  // -------------------------------------------------------------------------
+  const vtrEqBands = byId('vtr-eq-bands');
+  const eqBandas = byId('eq-bandas');
+  const vtrEqPower = byId('vtr-eq-power');
+  const vtrEqPreset = byId('vtr-eq-preset');
+  const eqAtivoEl = byId('eq-ativo');
+  const eqPresetEl = byId('eq-preset');
+  const eqResetEl = byId('eq-reset');
+  const vtrEqControles = document.querySelector?.('.vtr-eq-panel .vtr-panel-controles')
+    ?? vtrEqPower?.parentElement
+    ?? null;
+
+  let vtrEqHeadroom = byId('vtr-eq-headroom');
+  let vtrEqReset = byId('vtr-eq-reset');
+
+  if (vtrEqControles && typeof vtrEqControles.append === 'function') {
+    if (!vtrEqHeadroom) {
+      const badge = criarElemento('span');
+      if (badge) {
+        badge.id = 'vtr-eq-headroom';
+        badge.className = 'vtr-headroom-badge';
+        badge.setAttribute('aria-live', 'polite');
+        badge.title = 'Compensação anti-clipping (headroom)';
+        badge.textContent = '0,0 dB';
+        if (typeof vtrEqPower?.before === 'function') vtrEqPower.before(badge);
+        else vtrEqControles.append(badge);
+        vtrEqHeadroom = badge;
+      }
+    }
+    if (!vtrEqReset) {
+      const btnPlano = criarElemento('button');
+      if (btnPlano) {
+        btnPlano.id = 'vtr-eq-reset';
+        btnPlano.className = 'text-button vtr-eq-reset';
+        btnPlano.type = 'button';
+        btnPlano.title = 'Zerar todas as 10 bandas para Plano (0 dB)';
+        btnPlano.textContent = 'Plano';
+        if (typeof vtrEqPower?.before === 'function') vtrEqPower.before(btnPlano);
+        else vtrEqControles.append(btnPlano);
+        vtrEqReset = btnPlano;
+      }
+    }
+  }
+
+  function lerGanhosEQAtuais() {
+    const lerDe = (container) => {
+      if (!container || typeof container.querySelectorAll !== 'function') return null;
+      const sliders = [...container.querySelectorAll('input[type="range"]')];
+      return sliders.length ? sliders.map((s) => Number(s.value) || 0) : null;
+    };
+    return lerDe(vtrEqBands)
+      ?? lerDe(eqBandas)
+      ?? carregarEQ(globalThis.localStorage).ganhos;
+  }
+
+  function eqEstaAtivo() {
+    const pressed = vtrEqPower?.getAttribute?.('aria-pressed');
+    if (pressed === 'true' || pressed === 'false') return pressed === 'true';
+    if (typeof eqAtivoEl?.checked === 'boolean') return eqAtivoEl.checked;
+    return carregarEQ(globalThis.localStorage).ativo === true;
+  }
+
+  function atualizarHeadroomEQ() {
+    if (!vtrEqHeadroom) return;
+    const ativo = eqEstaAtivo();
+    const ganhos = lerGanhosEQAtuais();
+    const hr = ativo ? calcularHeadroomEQ(ganhos) : { preampDb: 0 };
+    const texto = formatarHeadroomDb(hr.preampDb);
+    vtrEqHeadroom.textContent = texto;
+    if (vtrEqHeadroom.dataset) {
+      vtrEqHeadroom.dataset.ativo = hr.preampDb < 0 ? 'true' : 'false';
+    }
+    vtrEqHeadroom.classList?.toggle?.('is-atenuando', hr.preampDb < 0);
+    vtrEqHeadroom.title = hr.preampDb < 0
+      ? `Compensação anti-clipping ativa (${texto})`
+      : 'Compensação anti-clipping (headroom)';
+  }
+
+  function resetarEqParaPlano() {
+    if (eqResetEl && typeof eqResetEl.click === 'function') {
+      eqResetEl.click();
+    }
+    // Se algum slider ainda não zerou (ex.: sem listener de #eq-reset), zera e dispara eventos.
+    let zerouManual = false;
+    for (const host of [vtrEqBands, eqBandas]) {
+      if (!host || typeof host.querySelectorAll !== 'function') continue;
+      for (const slider of host.querySelectorAll('input[type="range"]')) {
+        if (Number(slider.value) !== 0) {
+          zerarBandaSliderEQ(slider);
+          zerouManual = true;
+        }
+      }
+    }
+    if (zerouManual && vtrEqPreset && vtrEqPreset.value !== 'plano') {
+      vtrEqPreset.value = 'plano';
+      vtrEqPreset.dispatchEvent?.(new Event('change', { bubbles: true }));
+    }
+    atualizarHeadroomEQ();
+    queueMicrotask(atualizarHeadroomEQ);
+  }
+
+  const agendarHeadroom = () => queueMicrotask(atualizarHeadroomEQ);
+  vincularResetDuploCliqueEQ(vtrEqBands, agendarHeadroom);
+  vincularResetDuploCliqueEQ(eqBandas, agendarHeadroom);
+  vtrEqBands?.addEventListener?.('input', agendarHeadroom);
+  vtrEqBands?.addEventListener?.('change', agendarHeadroom);
+  eqBandas?.addEventListener?.('input', agendarHeadroom);
+  eqBandas?.addEventListener?.('change', agendarHeadroom);
+  vtrEqPreset?.addEventListener?.('change', agendarHeadroom);
+  eqPresetEl?.addEventListener?.('change', agendarHeadroom);
+  vtrEqPower?.addEventListener?.('click', agendarHeadroom);
+  eqAtivoEl?.addEventListener?.('change', agendarHeadroom);
+  eqResetEl?.addEventListener?.('click', agendarHeadroom);
+  vtrEstudioToggle?.addEventListener?.('click', agendarHeadroom);
+  vtrEqReset?.addEventListener?.('click', resetarEqParaPlano);
+  atualizarHeadroomEQ();
+  if (vtrEqControles) queueMicrotask(atualizarHeadroomEQ);
+
+  // -------------------------------------------------------------------------
+  // 3. Ferramentas extras do Mini-Player (#mini-extra-tools) + roda do mouse
+  // -------------------------------------------------------------------------
+  const playerVolume = byId('player-volume');
+  const miniPlayerToggle = byId('mini-player-toggle');
+  const playerTools = document.querySelector?.('.player-tools') ?? miniPlayerToggle?.parentElement ?? null;
+  const playerDockEl = byId('player-dock') ?? document.querySelector?.('.player-dock') ?? null;
+
+  let ultimoVolumeNaoZero = (() => {
+    const v = Number(playerVolume?.value);
+    return Number.isFinite(v) && v > 0.001 ? Math.min(1, v) : 0.8;
+  })();
+
+  let miniMuteToggle = null;
+  let miniVolumeSlider = null;
+  let miniPinToggle = null;
+  let miniFixado = true;
+
+  const obterSetAlwaysOnTop = () => {
+    const ponte = globalThis.window?.roquetifyDesktop ?? globalThis.roquetifyDesktop;
+    return typeof ponte?.setAlwaysOnTop === 'function' ? ponte.setAlwaysOnTop : null;
+  };
+
+  function sincronizarVolumeMini() {
+    if (!playerVolume) return;
+    const bruto = playerVolume.value === '' ? 0.8 : Number(playerVolume.value);
+    const vol = Number.isFinite(bruto) ? Math.max(0, Math.min(1, Math.round(bruto * 100) / 100)) : 0.8;
+    if (vol > 0.001) ultimoVolumeNaoZero = vol;
+    if (miniVolumeSlider && Number(miniVolumeSlider.value) !== vol) {
+      miniVolumeSlider.value = String(vol);
+    }
+    if (miniMuteToggle) {
+      const mudo = vol <= 0.001;
+      miniMuteToggle.setAttribute('aria-pressed', String(mudo));
+      miniMuteToggle.setAttribute('aria-label', mudo ? 'Restaurar som no mini-player' : 'Silenciar no mini-player');
+      miniMuteToggle.title = mudo ? 'Restaurar som (M)' : 'Silenciar / restaurar som (M)';
+      const svgSom = miniMuteToggle.querySelector?.('[data-icon="som"]');
+      const svgMudo = miniMuteToggle.querySelector?.('[data-icon="mudo"]');
+      if (svgSom) svgSom.hidden = mudo;
+      if (svgMudo) svgMudo.hidden = !mudo;
+    }
+  }
+
+  function aplicarVolumeViaDock(novoValor) {
+    if (!playerVolume) return;
+    const clamped = Math.max(0, Math.min(1, Math.round(Number(novoValor) * 100) / 100));
+    if (!Number.isFinite(clamped)) return;
+    playerVolume.value = String(clamped);
+    if (typeof playerVolume.dispatchEvent === 'function') {
+      playerVolume.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    sincronizarVolumeMini();
+  }
+
+  if (!byId('mini-extra-tools') && (playerTools || typeof miniPlayerToggle?.before === 'function')) {
+    const miniExtraTools = criarElemento('div');
+    if (miniExtraTools) {
+      miniExtraTools.id = 'mini-extra-tools';
+      miniExtraTools.className = 'mini-only-tools';
+
+      const muteBtn = criarElemento('button');
+      if (muteBtn) {
+        muteBtn.id = 'mini-mute-toggle';
+        muteBtn.className = 'icon-button mini-tool-btn';
+        muteBtn.type = 'button';
+        muteBtn.setAttribute('aria-label', 'Silenciar no mini-player');
+        muteBtn.setAttribute('aria-pressed', 'false');
+        muteBtn.title = 'Silenciar / restaurar som (M)';
+        const iconeSom = criarSvgIcone([
+          'M9.741.85a.75.75 0 0 1 .375.65v13a.75.75 0 0 1-1.125.65l-6.925-4a3.642 3.642 0 0 1-1.33-4.967 3.639 3.639 0 0 1 1.33-1.332l6.925-4a.75.75 0 0 1 .75 0zm-6.924 5.3a2.139 2.139 0 0 0 0 3.7l5.8 3.35V2.8l-5.8 3.35zm8.683 4.29V5.56a2.75 2.75 0 0 1 0 4.88z',
+          'M11.5 13.614a5.752 5.752 0 0 0 0-11.228v1.55a4.252 4.252 0 0 1 0 8.127v1.55z',
+        ], { dataIcon: 'som', hidden: false });
+        const iconeMudo = criarSvgIcone([
+          'M13.86 5.47a.75.75 0 0 0-1.061 0l-1.47 1.47-1.47-1.47A.75.75 0 0 0 8.8 6.53L10.269 8l-1.47 1.47a.75.75 0 1 0 1.06 1.06l1.47-1.47 1.47 1.47a.75.75 0 0 0 1.06-1.06L12.39 8l1.47-1.47a.75.75 0 0 0 0-1.06z',
+          'M10.116 1.5A.75.75 0 0 0 8.991.85l-6.925 4a3.642 3.642 0 0 0-1.33 4.967 3.639 3.639 0 0 0 1.33 1.332l6.925 4a.75.75 0 0 0 1.125-.649v-1.906a4.73 4.73 0 0 1-1.5-.694v1.3L2.817 9.852a2.141 2.141 0 0 1-.781-2.92c.187-.324.456-.594.78-.782l5.8-3.35v1.3c.45-.313.956-.55 1.5-.694V1.5z',
+        ], { dataIcon: 'mudo', hidden: true });
+        if (iconeSom) muteBtn.appendChild?.(iconeSom);
+        if (iconeMudo) muteBtn.appendChild?.(iconeMudo);
+        muteBtn.addEventListener?.('click', () => {
+          const atual = Number(playerVolume?.value);
+          if (Number.isFinite(atual) && atual > 0.001) {
+            ultimoVolumeNaoZero = atual;
+            aplicarVolumeViaDock(0);
+          } else {
+            aplicarVolumeViaDock(ultimoVolumeNaoZero > 0.001 ? ultimoVolumeNaoZero : 0.8);
+          }
+        });
+        miniExtraTools.appendChild?.(muteBtn);
+        miniMuteToggle = muteBtn;
+      }
+
+      const volSlider = criarElemento('input');
+      if (volSlider) {
+        volSlider.id = 'mini-volume-slider';
+        volSlider.className = 'mini-volume-slider';
+        volSlider.type = 'range';
+        volSlider.min = '0';
+        volSlider.max = '1';
+        volSlider.step = '0.05';
+        volSlider.value = playerVolume?.value || '0.8';
+        volSlider.setAttribute('aria-label', 'Volume no mini-player');
+        volSlider.addEventListener?.('input', () => {
+          aplicarVolumeViaDock(Number(volSlider.value));
+        });
+        miniExtraTools.appendChild?.(volSlider);
+        miniVolumeSlider = volSlider;
+      }
+
+      const pinBtn = criarElemento('button');
+      if (pinBtn) {
+        pinBtn.id = 'mini-pin-toggle';
+        pinBtn.className = 'icon-button mini-tool-btn';
+        pinBtn.type = 'button';
+        pinBtn.setAttribute('aria-label', 'Fixar mini-player no topo');
+        pinBtn.setAttribute('aria-pressed', 'true');
+        pinBtn.title = 'Fixar / desafixar no topo';
+        pinBtn.hidden = !obterSetAlwaysOnTop();
+        const iconePin = criarSvgIcone([
+          'M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a5.927 5.927 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707-.195-.195.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a5.922 5.922 0 0 1 1.013.16l3.134-3.133a2.772 2.772 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z',
+        ], { dataIcon: 'pin' });
+        if (iconePin) pinBtn.appendChild?.(iconePin);
+        pinBtn.addEventListener?.('click', async () => {
+          const fn = obterSetAlwaysOnTop();
+          if (!fn) {
+            pinBtn.hidden = true;
+            return;
+          }
+          const proximo = !miniFixado;
+          try {
+            const resp = await fn(proximo);
+            miniFixado = resp && typeof resp === 'object' && typeof resp.alwaysOnTop === 'boolean'
+              ? resp.alwaysOnTop
+              : proximo;
+            pinBtn.setAttribute('aria-pressed', String(miniFixado));
+            pinBtn.setAttribute('aria-label', miniFixado ? 'Desafixar mini-player do topo' : 'Fixar mini-player no topo');
+            pinBtn.title = miniFixado ? 'Fixado no topo — clique para desafixar' : 'Fixar / desafixar no topo';
+          } catch {
+            notify?.('Não foi possível alterar a fixação no topo.', true);
+          }
+        });
+        miniExtraTools.appendChild?.(pinBtn);
+        miniPinToggle = pinBtn;
+      }
+
+      if (typeof miniPlayerToggle?.before === 'function') {
+        miniPlayerToggle.before(miniExtraTools);
+      } else if (typeof playerTools?.prepend === 'function') {
+        playerTools.prepend(miniExtraTools);
+      }
+    }
+  }
+
+  playerVolume?.addEventListener?.('input', sincronizarVolumeMini);
+  byId('vtr-volume')?.addEventListener?.('input', sincronizarVolumeMini);
+  byId('audio-player')?.addEventListener?.('volumechange', sincronizarVolumeMini);
+  miniPlayerToggle?.addEventListener?.('click', () => {
+    if (miniPinToggle) miniPinToggle.hidden = !obterSetAlwaysOnTop();
+    queueMicrotask(sincronizarVolumeMini);
+  });
+  document.addEventListener?.('keydown', (ev) => {
+    const k = String(ev?.key ?? '').toLowerCase();
+    if (k === 'm' || k === '+' || k === '=' || k === '-' || k === 'arrowup' || k === 'arrowdown') {
+      queueMicrotask(sincronizarVolumeMini);
+    }
+  });
+  sincronizarVolumeMini();
+
+  playerDockEl?.addEventListener?.('wheel', (ev) => {
+    if (!document.body?.classList?.contains?.('is-mini-player')) return;
+    if (!playerVolume || playerVolume.disabled) return;
+    const dy = Number(ev?.deltaY);
+    if (!Number.isFinite(dy) || dy === 0) return;
+    ev.preventDefault?.();
+    const passo = dy < 0 ? 0.05 : -0.05;
+    const atual = Number(playerVolume.value);
+    const base = Number.isFinite(atual) ? atual : 0.8;
+    aplicarVolumeViaDock(base + passo);
+  }, { passive: false });
+
+  // -------------------------------------------------------------------------
+  // 4. Drag & Drop Global (.json, .csv, .m3u, .m3u8, .lrc)
+  // -------------------------------------------------------------------------
+  function temArquivosNoArrasto(ev) {
+    const dt = ev?.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    const tipos = dt.types ? [...dt.types] : [];
+    return tipos.includes('Files');
+  }
+
+  function anexarArquivoNoInput(inputEl, arquivo) {
+    if (!inputEl || !arquivo) return false;
+    try {
+      if (typeof globalThis.DataTransfer === 'function') {
+        const dt = new globalThis.DataTransfer();
+        dt.items.add(arquivo);
+        inputEl.files = dt.files;
+        return true;
+      }
+    } catch {
+      // fallback tratado pelo chamador
+    }
+    return false;
+  }
+
+  if (typeof globalThis.window?.addEventListener === 'function' && !JANELAS_COM_DND_GLOBAL.has(globalThis.window)) {
+    JANELAS_COM_DND_GLOBAL.add(globalThis.window);
+
+    globalThis.window.addEventListener('dragover', (ev) => {
+      if (!temArquivosNoArrasto(ev)) return;
+      ev.preventDefault?.();
+      if (ev.dataTransfer) {
+        try { ev.dataTransfer.dropEffect = 'copy'; } catch {}
+      }
+      document.body?.classList?.add?.('is-arrastando-arquivo');
+    });
+
+    globalThis.window.addEventListener('dragleave', (ev) => {
+      if (ev?.relatedTarget === null) {
+        document.body?.classList?.remove?.('is-arrastando-arquivo');
+      }
+    });
+
+    globalThis.window.addEventListener('drop', async (ev) => {
+      document.body?.classList?.remove?.('is-arrastando-arquivo');
+      if (!temArquivosNoArrasto(ev)) return;
+      const arquivos = [...(ev.dataTransfer?.files ?? [])];
+      if (!arquivos.length) return;
+
+      const arquivoLrc = arquivos.find((f) => /\.lrc$/i.test(String(f?.name ?? '')));
+      const arquivoPlaylist = arquivos.find((f) => /\.(json|csv|m3u8?)$/i.test(String(f?.name ?? '')));
+      if (!arquivoLrc && !arquivoPlaylist) return;
+
+      ev.preventDefault?.();
+
+      if (arquivoLrc) {
+        const lrcInput = byId('vtr-lyric-lrc-file');
+        if (!lrcInput) return;
+        if (playerDockEl?.hidden === true) {
+          notify?.('Toque uma faixa primeiro para vincular o arquivo .LRC.', true);
+          return;
+        }
+        const anexou = anexarArquivoNoInput(lrcInput, arquivoLrc);
+        if (!anexou) {
+          try {
+            Object.defineProperty(lrcInput, 'files', { value: [arquivoLrc], configurable: true });
+          } catch {
+            notify?.('Use "Importar .LRC" na Vitrine para anexar este arquivo.', true);
+            return;
+          }
+        }
+        lrcInput.dispatchEvent?.(new Event('change', { bubbles: true }));
+        return;
+      }
+
+      if (arquivoPlaylist) {
+        openImport();
+        const anexou = anexarArquivoNoInput(file, arquivoPlaylist);
+        if (anexou) {
+          file?.dispatchEvent?.(new Event('change', { bubbles: true }));
+        } else if (typeof arquivoPlaylist.text === 'function' && input) {
+          try {
+            input.value = await arquivoPlaylist.text();
+            input.dispatchEvent?.(new Event('input', { bubbles: true }));
+          } catch {
+            notify?.('Não foi possível ler o arquivo arrastado.', true);
+            return;
+          }
+        }
+        inspect?.click?.();
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. Registro das ações da Onda 12 na Paleta de Comandos (Ctrl+K)
+  // -------------------------------------------------------------------------
+  registrarAcoesPaletaOnda12({
+    alternarMiniPlayer: () => {
+      byId('mini-player-toggle')?.click?.();
+    },
+    abrirGuiaVitrine: (guia) => {
+      const vtr = byId('vitrine');
+      if (vtr && vtr.hidden) {
+        byId('vitrine-toggle')?.click?.();
+      }
+      ativarGuiaVitrine(guia, { alternarEstudioSeAberto: false });
+    },
+    definirModoDisco: (modo) => {
+      aplicarModoDiscoRapido(modo);
+    },
+    resetarEqPlano: () => {
+      resetarEqParaPlano();
+    },
+    criarNovaPlaylist: () => {
+      if (typeof globalThis.__roquetifyCriarPlaylist === 'function') {
+        globalThis.__roquetifyCriarPlaylist();
+      } else {
+        byId('sidebar-nova-playlist')?.click?.();
+      }
+    },
+    adicionarFaixaAtualPlaylist: () => {
+      if (typeof globalThis.__roquetifyAdicionarFaixaAtualPlaylist === 'function') {
+        globalThis.__roquetifyAdicionarFaixaAtualPlaylist();
+      } else {
+        byId('player-add-playlist')?.click?.();
+      }
+    },
+    buscarOuColarLetra: () => {
+      globalThis.__roquetifyAbrirBuscaManualLetra?.();
+    },
+    alternarBuscaExpandida: () => {
+      if (typeof globalThis.__roquetifyAlternarBuscaExpandida === 'function') {
+        globalThis.__roquetifyAlternarBuscaExpandida();
+      } else {
+        byId('busca-expandida')?.click?.();
+      }
+    },
+  });
 }

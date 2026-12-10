@@ -68,7 +68,7 @@ import { criarAnalisador, criarDetetorDeBatida, BANDAS, faseDoGiro } from './vis
 //
 // ***A regra: o MESMO modulo tem UMA versao, em TODOS os sitios que o citam.***
 // ===========================================================================
-import { desenhar, desenharOHalo, INTERVALO_MS } from './visualizador-desenho.mjs?v=50';
+import { desenhar, desenharOHalo, resetarPicosDoVisualizador, INTERVALO_MS } from './visualizador-desenho.mjs?v=50';
 
 
 /**
@@ -174,6 +174,7 @@ export function criarOLaco({ deveRodar, medir, pintar, agendar, cancelar } = {})
   // quem chama pode injectar.* *O que muda e' so' o que se injecta quando
   // ninguem injecta nada.*
   // =========================================================================
+  const usandoSetInterval = !agendar && !globalThis.requestAnimationFrame;
   const pedirQuadro = agendar
     ?? globalThis.requestAnimationFrame?.bind(globalThis)
     ?? ((f) => setInterval(f, INTERVALO_MS));
@@ -203,9 +204,9 @@ export function criarOLaco({ deveRodar, medir, pintar, agendar, cancelar } = {})
       parar();
       return;
     }
-    // ***E so' AQUI ele pede o proximo.*** *Parado, nao pede — e por isso o
-    // `estaRodando()` continua a dizer a verdade.*
-    if (rodando) id = pedirQuadro(passo);
+    // ***E so' AQUI ele pede o proximo.*** *Parado, nao pede — e quando o fallback
+    // e' `setInterval`, ele ja' e' periodico e nao deve multiplicar timers a cada tick.*
+    if (rodando && !usandoSetInterval) id = pedirQuadro(passo);
   }
 
   function comecar() {
@@ -329,6 +330,12 @@ export function criarVisualizador({
    */
   let detetor = null;
   let nBanda = BANDAS;
+  /** Cache dos ultimos valores de estilo escritos no DOM (evita style recalc redundante). */
+  let ultimoDom = null;
+  let ultimoDiscoDom = null;
+  let ultimoPulso = -1;
+  let ultimoBrilhoBatida = -1;
+  let ultimoAgudos = -1;
   /** O inicio da contagem, para a fase do `squiggle`. *Uma volta por minuto.* */
   const nascimento = agora();
   /** Quando a pagina/Activity vai para segundo plano (Android onStop / document.hidden), o rAF pausa a 0 FPS. */
@@ -513,7 +520,11 @@ export function criarVisualizador({
     // **O fluxo espectral mede a MUDANCA** — *e so' as subidas:* *e' isso que
     // distingue o ATAQUE da CAUDA.*
     // =====================================================================
-    const batida = garantirBatida().atualizar(quadro, dt ?? 1 / 30);
+    const passoDt = dt ?? 1 / 30;
+    const det = garantirBatida();
+    const batida = det.atualizar(quadro, passoDt);
+    const choque = det.choque ?? 0;
+    const agudos = det.agudos ?? 0;
 
     const fase = faseDoGiro((agora() - nascimento) / 1000, 0);
     // =====================================================================
@@ -671,14 +682,44 @@ export function criarVisualizador({
     // *E os dois usam a MESMA fonte: o `batida`, o detetor de ataque.*
     // *O `graves` (a media) respira; o `batida` bate.*
     // =====================================================================
-    if (alvo.dom && alvo.dom.style) {
-      // ***O Bass Shake*** — *o golpe manda, a sustentacao e' o piso.*
-      const golpe = Math.max(0, Math.min(1, Math.max(batida, graves)));
-      const pulso = 1 + 0.10 * golpe;
-      const anterior = alvo.pulsoAnterior ?? 0;
-      if (Math.abs(pulso - anterior) > 0.001) {
+    if (alvo.dom && alvo.dom.style && typeof alvo.dom.style.setProperty === 'function') {
+      const discoDom = alvo.dom.parentElement?.classList?.contains?.('vitrine-disco')
+        && alvo.dom.parentElement.style
+        && typeof alvo.dom.parentElement.style.setProperty === 'function'
+        ? alvo.dom.parentElement
+        : null;
+      if (alvo.dom !== ultimoDom) {
+        ultimoDom = alvo.dom;
+        ultimoDiscoDom = discoDom;
+        ultimoPulso = alvo.pulsoAnterior ?? -1;
+        ultimoBrilhoBatida = -1;
+        ultimoAgudos = -1;
+      }
+      // ***Separacao Respiracao de Grave vs Pancada do Kick***
+      const gravesClamped = Math.max(0, Math.min(1, graves));
+      const batidaClamped = Math.max(0, Math.min(1, batida));
+      const escalaSens = Math.min(1.45, (pref.sensibilidade ?? 1.2) / 1.2);
+      const pulso = 1 + Math.min(0.13, 0.026 * gravesClamped + 0.092 * batidaClamped * escalaSens);
+      if (Math.abs(pulso - ultimoPulso) > 0.001) {
         alvo.dom.style.setProperty('--pulso', pulso.toFixed(4));
+        ultimoPulso = pulso;
         alvo.pulsoAnterior = pulso;
+      }
+
+      const brilhoBatida = Math.max(0, Math.min(1, batidaClamped * 0.85 + gravesClamped * 0.15));
+      if (Math.abs(brilhoBatida - ultimoBrilhoBatida) > 0.008) {
+        const valorBrilho = brilhoBatida.toFixed(3);
+        alvo.dom.style.setProperty('--brilho-batida', valorBrilho);
+        if (discoDom) discoDom.style.setProperty('--brilho-batida', valorBrilho);
+        ultimoBrilhoBatida = brilhoBatida;
+      }
+
+      const agudosClamped = Math.max(0, Math.min(1, agudos));
+      if (Math.abs(agudosClamped - ultimoAgudos) > 0.008) {
+        const valorAgudos = agudosClamped.toFixed(3);
+        alvo.dom.style.setProperty('--agudos', valorAgudos);
+        if (discoDom) discoDom.style.setProperty('--agudos', valorAgudos);
+        ultimoAgudos = agudosClamped;
       }
     }
     // -----------------------------------------------------------------------
@@ -841,6 +882,8 @@ export function criarVisualizador({
         // anel a `139..145`.*
         ladoDoAro: alvo.ladoDoAro ?? null,
         forma: pref.forma,
+        choque,
+        agudos,
       });
     }
 
@@ -892,6 +935,9 @@ export function criarVisualizador({
       // =====================================================================
       batida,
       bater: tocando * graves,
+      choque,
+      agudos,
+      dtMs: passoDt * 1000,
     });
     return alturas;
   }
@@ -906,6 +952,21 @@ export function criarVisualizador({
     ...(cancelar ? { cancelar } : {}),
   });
 
+  function limparEstilosReativos() {
+    if (ultimoDom?.style && typeof ultimoDom.style.setProperty === 'function') {
+      ultimoDom.style.setProperty('--pulso', '1');
+      ultimoDom.style.setProperty('--brilho-batida', '0');
+      ultimoDom.style.setProperty('--agudos', '0');
+    }
+    if (ultimoDiscoDom?.style && typeof ultimoDiscoDom.style.setProperty === 'function') {
+      ultimoDiscoDom.style.setProperty('--brilho-batida', '0');
+      ultimoDiscoDom.style.setProperty('--agudos', '0');
+    }
+    ultimoPulso = -1;
+    ultimoBrilhoBatida = -1;
+    ultimoAgudos = -1;
+  }
+
   function sincronizar() {
     if (deveRodar()) {
       const pref = p();
@@ -916,6 +977,9 @@ export function criarVisualizador({
       laco.parar();
       // **Ao parar, ele ZERA** — *para nao voltar com as barras do quadro antigo.*
       analise?.zerar();
+      detetor?.zerar();
+      resetarPicosDoVisualizador();
+      limparEstilosReativos();
     }
   }
 
@@ -943,6 +1007,11 @@ export function criarVisualizador({
   function destruir() {
     laco.parar();
     analise?.zerar();
+    detetor?.zerar();
+    resetarPicosDoVisualizador();
+    limparEstilosReativos();
+    ultimoDom = null;
+    ultimoDiscoDom = null;
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("roquetify:visibilidade", aoVisibilidadeNativa);
     }

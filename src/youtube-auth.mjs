@@ -2,8 +2,12 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
 const COOKIE_NAME = 'roquetify_yt_session';
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const SESSION_MAX_AGE_SECONDS = 2592000; // 30 dias
+const SESSION_PERSISTENT_TTL_MS = SESSION_MAX_AGE_SECONDS * 1000;
 const MAX_ACTIVE_ENTRIES = 32;
 const MAX_PLAYLISTS = 50;
+const MAX_PLAYLIST_PAGES = 4;
+const MAX_LIKED_PAGES = 10;
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_WALK_NODES = 25000;
 const FETCH_TIMEOUT_MS = 8000;
@@ -23,9 +27,16 @@ function readSessionCookie(cookieHeader) {
   return '';
 }
 
-function buildCookie(value, expired = false) {
+function buildCookie(value, expired = false, persistent = false) {
   const base = `${COOKIE_NAME}=${value}; HttpOnly; SameSite=Lax; Path=/`;
-  return expired ? `${base}; Max-Age=0` : base;
+  if (expired) return `${base}; Max-Age=0`;
+  return persistent ? `${base}; Max-Age=${SESSION_MAX_AGE_SECONDS}` : base;
+}
+
+function parseIsoDurationSeconds(raw) {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(String(raw ?? '').trim());
+  if (!m) return 0;
+  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
 }
 
 function safeEqual(a, b) {
@@ -420,20 +431,86 @@ function extractPlaylistsFromYtInitialData(data) {
   return { channelTitle, items };
 }
 
-// Tokens and client secrets live strictly in server RAM for the active session
-// or pending PKCE exchange and are never persisted to disk or exposed to JS.
-export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now = () => Date.now() } = {}) {
+// Tokens and client secrets live strictly in server RAM (and optional encrypted local sessionStore)
+// for the active session or pending PKCE exchange and are never exposed to client JS.
+export function createYouTubeAuth({
+  fetchImpl = (...args) => fetch(...args),
+  now = () => Date.now(),
+  sessionStore = null,
+  offline: defaultOffline = Boolean(sessionStore),
+} = {}) {
   const pending = new Map();
   const sessions = new Map();
 
+  function persistSessions() {
+    if (!sessionStore || typeof sessionStore.save !== 'function') return;
+    try {
+      const entries = [];
+      for (const [sessionId, session] of sessions) {
+        if (!session || !session.accessToken) continue;
+        entries.push({
+          sessionId,
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken || '',
+          clientId: session.clientId || '',
+          clientSecret: session.clientSecret || '',
+          expiresAt: session.expiresAt,
+          sessionExpiresAt: session.sessionExpiresAt,
+          channelTitle: session.channelTitle ?? null,
+        });
+      }
+      sessionStore.save(entries);
+    } catch {
+      // Persistence failure never breaks live OAuth operations.
+    }
+  }
+
+  function hydrateSessions() {
+    if (!sessionStore || typeof sessionStore.load !== 'function') return;
+    try {
+      const loaded = sessionStore.load();
+      if (!Array.isArray(loaded)) return;
+      const current = now();
+      for (const raw of loaded) {
+        if (sessions.size >= MAX_ACTIVE_ENTRIES) break;
+        if (!raw || typeof raw.sessionId !== 'string' || !raw.sessionId) continue;
+        if (typeof raw.accessToken !== 'string' || !raw.accessToken) continue;
+        const refreshToken = typeof raw.refreshToken === 'string' ? raw.refreshToken : '';
+        const expiresAt = Number(raw.expiresAt);
+        const sessionExpiresAt = Number(raw.sessionExpiresAt ?? (refreshToken ? current + SESSION_PERSISTENT_TTL_MS : expiresAt));
+        if (!refreshToken && (!Number.isFinite(expiresAt) || expiresAt <= current)) continue;
+        if (Number.isFinite(sessionExpiresAt) && sessionExpiresAt <= current) continue;
+        sessions.set(raw.sessionId, {
+          accessToken: raw.accessToken,
+          refreshToken,
+          clientId: typeof raw.clientId === 'string' ? raw.clientId : '',
+          clientSecret: typeof raw.clientSecret === 'string' ? raw.clientSecret : '',
+          expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
+          sessionExpiresAt: Number.isFinite(sessionExpiresAt) ? sessionExpiresAt : current + SESSION_PERSISTENT_TTL_MS,
+          channelTitle: typeof raw.channelTitle === 'string' && raw.channelTitle ? raw.channelTitle : null,
+        });
+      }
+    } catch {
+      // Corrupted or unavailable store starts empty cleanly.
+    }
+  }
+  hydrateSessions();
+
   function sweep() {
     const current = now();
+    let changed = false;
     for (const [stateKey, entry] of pending) {
       if (entry.expiresAt < current) pending.delete(stateKey);
     }
     for (const [sessionId, session] of sessions) {
-      if (session.expiresAt <= current) sessions.delete(sessionId);
+      const hardExpired = Number.isFinite(session.sessionExpiresAt) && session.sessionExpiresAt <= current;
+      const accessOnlyExpired = !session.refreshToken && session.expiresAt <= current;
+      if (hardExpired || accessOnlyExpired) {
+        sessions.delete(sessionId);
+        changed = true;
+      }
     }
+    if (changed) persistSessions();
   }
 
   function getActiveSession(cookieHeader) {
@@ -442,11 +519,101 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
     if (!sessionId) return null;
     const session = sessions.get(sessionId);
     if (!session) return null;
-    if (session.expiresAt <= now()) {
+    const current = now();
+    if (!session.refreshToken && session.expiresAt <= current) {
       sessions.delete(sessionId);
+      persistSessions();
+      return null;
+    }
+    if (Number.isFinite(session.sessionExpiresAt) && session.sessionExpiresAt <= current) {
+      sessions.delete(sessionId);
+      persistSessions();
       return null;
     }
     return session;
+  }
+
+  async function refreshSession(sessionId, session) {
+    if (!session?.refreshToken || !session?.clientId) return null;
+    session.refreshing ??= (async () => {
+      const bodyParams = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: session.refreshToken,
+        client_id: session.clientId,
+      });
+      if (session.clientSecret) {
+        bodyParams.set('client_secret', session.clientSecret);
+      }
+      let response;
+      try {
+        response = await fetchImpl('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            accept: 'application/json',
+          },
+          body: bodyParams,
+          redirect: 'error',
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+      } catch {
+        return null;
+      }
+      if (!response.ok) {
+        if (response.status === 400 || response.status === 401) {
+          if (sessions.get(sessionId) === session) {
+            sessions.delete(sessionId);
+            persistSessions();
+          }
+        }
+        return null;
+      }
+      let tokenData;
+      try {
+        tokenData = await response.json();
+      } catch {
+        return null;
+      }
+      const expiresIn = Number(tokenData?.expires_in);
+      if (
+        typeof tokenData?.access_token !== 'string'
+        || !tokenData.access_token
+        || /[\r\n]/.test(tokenData.access_token)
+        || !Number.isFinite(expiresIn)
+        || expiresIn <= 0
+      ) {
+        return null;
+      }
+      if (sessions.get(sessionId) !== session) return null;
+      const current = now();
+      session.accessToken = tokenData.access_token;
+      session.expiresAt = current + Math.max(30, expiresIn - 60) * 1000;
+      session.sessionExpiresAt = current + SESSION_PERSISTENT_TTL_MS;
+      if (typeof tokenData.refresh_token === 'string' && tokenData.refresh_token && !/[\r\n]/.test(tokenData.refresh_token)) {
+        session.refreshToken = tokenData.refresh_token;
+      }
+      persistSessions();
+      return session;
+    })().finally(() => {
+      session.refreshing = null;
+    });
+    return session.refreshing;
+  }
+
+  async function getActiveSessionAsync(cookieHeader) {
+    sweep();
+    const sessionId = readSessionCookie(cookieHeader);
+    if (!sessionId) return null;
+    const session = sessions.get(sessionId);
+    if (!session) return null;
+    const current = now();
+    if (session.expiresAt > current) return session;
+    if (!session.refreshToken) {
+      sessions.delete(sessionId);
+      persistSessions();
+      return null;
+    }
+    return refreshSession(sessionId, session);
   }
 
   function status(cookieHeader, origin = '') {
@@ -459,7 +626,14 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
     };
   }
 
-  function start({ clientId, clientSecret = '', origin } = {}) {
+  function start({
+    clientId,
+    clientSecret = '',
+    origin,
+    externalBrowser = false,
+    offline = Boolean(defaultOffline || sessionStore),
+    cookieHeader = '',
+  } = {}) {
     const validOrigin = validateLoopbackOrigin(origin);
     sweep();
 
@@ -480,6 +654,10 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
       throw fail('Há conexões demais em andamento. Desconecte uma sessão ou tente mais tarde.', 429, 'TOO_MANY_SESSIONS');
     }
 
+    const useOffline = Boolean(offline);
+    const existingSession = cookieHeader ? getActiveSession(cookieHeader) : null;
+    const alreadyHasRefresh = Boolean(existingSession?.refreshToken);
+
     const codeVerifier = randomBytes(32).toString('base64url');
     const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
     const state = randomBytes(18).toString('base64url');
@@ -492,6 +670,8 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
       clientId: cleanClientId,
       clientSecret: cleanClientSecret,
       redirectUri,
+      externalBrowser: Boolean(externalBrowser),
+      offline: useOffline,
       expiresAt: now() + PENDING_TTL_MS
     });
 
@@ -503,38 +683,41 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
       code_challenge_method: 'S256',
       code_challenge: codeChallenge,
       state,
-      access_type: 'online',
-      prompt: 'select_account'
+      access_type: useOffline ? 'offline' : 'online',
+      prompt: useOffline ? (alreadyHasRefresh ? 'select_account' : 'select_account consent') : 'select_account'
     });
 
     return {
       authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params}`,
-      cookie: buildCookie(sessionId)
+      cookie: buildCookie(sessionId, false, useOffline)
     };
   }
 
   async function callback({ code, state, error, cookieHeader } = {}) {
-    sweep();
-
     const stateKey = typeof state === 'string' ? state : '';
     const entry = stateKey ? pending.get(stateKey) : undefined;
     if (stateKey) pending.delete(stateKey); // Single-use: never retain verifier or secret after callback.
+    sweep();
+
+    const isExternal = entry?.externalBrowser === true;
+    const failCallback = (message, httpStatus = 401, errorCode = 'YOUTUBE_AUTH_ERROR') =>
+      Object.assign(fail(message, httpStatus, errorCode), isExternal ? { externalBrowser: true } : {});
 
     if (error) {
-      throw fail('Autorização do Google cancelada ou recusada.', 401, 'OAUTH_DENIED');
+      throw failCallback('Autorização do Google cancelada ou recusada.', 401, 'OAUTH_DENIED');
     }
 
     const cookieSessionId = readSessionCookie(cookieHeader);
+    const cookieOk = isExternal || (Boolean(cookieSessionId) && safeEqual(entry?.sessionId, cookieSessionId));
     if (
       !entry
       || entry.expiresAt < now()
-      || !cookieSessionId
-      || !safeEqual(entry.sessionId, cookieSessionId)
+      || !cookieOk
       || typeof code !== 'string'
       || !code.trim()
       || code.length > 2048
     ) {
-      throw fail('Autorização do YouTube inválida ou expirada. Inicie a conexão novamente.', 401, 'INVALID_CALLBACK');
+      throw failCallback('Autorização do YouTube inválida ou expirada. Inicie a conexão novamente.', 401, 'INVALID_CALLBACK');
     }
 
     const bodyParams = new URLSearchParams({
@@ -573,7 +756,7 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
         throw new Error();
       }
     } catch {
-      throw fail(
+      throw failCallback(
         'Não foi possível autorizar o YouTube. Confira o Client ID, o endereço de retorno e tente novamente.',
         401,
         'TOKEN_EXCHANGE_FAILED'
@@ -581,7 +764,12 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
     }
 
     const accessToken = tokenData.access_token;
-    const expiresAt = now() + (Number(tokenData.expires_in) - 60) * 1000;
+    const refreshToken = typeof tokenData.refresh_token === 'string' && !/[\r\n]/.test(tokenData.refresh_token)
+      ? tokenData.refresh_token
+      : '';
+    const current = now();
+    const expiresAt = current + (Number(tokenData.expires_in) - 60) * 1000;
+    const sessionExpiresAt = refreshToken ? current + SESSION_PERSISTENT_TTL_MS : expiresAt;
 
     let channelTitle = null;
     try {
@@ -606,19 +794,41 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
       // Best-effort profile lookup: failure must not break OAuth login.
     }
 
-    sessions.set(entry.sessionId, { accessToken, expiresAt, channelTitle });
-    return { ok: true, channelTitle };
+    sessions.set(entry.sessionId, {
+      accessToken,
+      refreshToken,
+      clientId: entry.clientId,
+      clientSecret: entry.clientSecret,
+      expiresAt,
+      sessionExpiresAt,
+      channelTitle,
+    });
+    persistSessions();
+
+    if (entry.offline) {
+      const persistentCookie = buildCookie(entry.sessionId, false, true);
+      return isExternal
+        ? { ok: true, channelTitle, cookie: persistentCookie, externalBrowser: true }
+        : { ok: true, channelTitle, cookie: persistentCookie };
+    }
+    return isExternal ? { ok: true, channelTitle, externalBrowser: true } : { ok: true, channelTitle };
   }
 
   function token(cookieHeader) {
     const session = getActiveSession(cookieHeader);
+    if (!session || session.expiresAt <= now()) return null;
+    return session.accessToken;
+  }
+
+  async function tokenAsync(cookieHeader) {
+    const session = await getActiveSessionAsync(cookieHeader);
     return session ? session.accessToken : null;
   }
 
   function disconnect(cookieHeader) {
     const sessionId = readSessionCookie(cookieHeader);
     if (sessionId) {
-      sessions.delete(sessionId);
+      if (sessions.delete(sessionId)) persistSessions();
       for (const [stateKey, entry] of pending) {
         if (safeEqual(entry.sessionId, sessionId)) pending.delete(stateKey);
       }
@@ -661,16 +871,16 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
     }
   }
 
-  async function listPlaylists({ cookieHeader = '', apiKey = '', channelQuery = '' } = {}) {
+  async function listPlaylists({ cookieHeader = '', apiKey = '', channelQuery = '', includeLiked = false } = {}) {
     const cleanQuery = typeof channelQuery === 'string' ? channelQuery.trim() : '';
     const cleanApiKey = typeof apiKey === 'string' ? apiKey.trim() : '';
     if (/[\r\n]/.test(cleanApiKey)) {
       throw fail('A chave da API do YouTube contém caracteres inválidos.', 400, 'INVALID_API_KEY');
     }
 
-    // Path A: authenticated OAuth user playlists (`mine=true`)
+    // Path A: authenticated OAuth user playlists (`mine=true`), paginated up to 4 pages (200 playlists)
     if (!cleanQuery) {
-      const session = getActiveSession(cookieHeader);
+      const session = await getActiveSessionAsync(cookieHeader);
       if (!session) {
         throw fail(
           'Conecte sua conta do YouTube ou informe um canal público (@handle, ID UC... ou link) para listar playlists.',
@@ -678,15 +888,45 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
           'AUTH_OR_CHANNEL_REQUIRED'
         );
       }
-      const url = new URL('https://www.googleapis.com/youtube/v3/playlists');
-      url.search = new URLSearchParams({
-        part: 'snippet,contentDetails,status',
-        mine: 'true',
-        maxResults: String(MAX_PLAYLISTS)
-      });
-      const data = await fetchYouTubeApiJson(url, { authorization: `Bearer ${session.accessToken}` });
-      const rawItems = Array.isArray(data.items) ? data.items : [];
-      const items = rawItems.map(mapApiPlaylist).filter(Boolean).slice(0, MAX_PLAYLISTS);
+      const items = [];
+      const seenIds = new Set();
+      const seenTokens = new Set();
+      let pageToken = '';
+      for (let page = 0; page < MAX_PLAYLIST_PAGES; page += 1) {
+        const url = new URL('https://www.googleapis.com/youtube/v3/playlists');
+        const params = {
+          part: 'snippet,contentDetails,status',
+          mine: 'true',
+          maxResults: String(MAX_PLAYLISTS),
+        };
+        if (pageToken) params.pageToken = pageToken;
+        url.search = new URLSearchParams(params);
+        const data = await fetchYouTubeApiJson(url, { authorization: `Bearer ${session.accessToken}` });
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        const mappedPage = rawItems.map(mapApiPlaylist).filter(Boolean).slice(0, MAX_PLAYLISTS);
+        for (const pl of mappedPage) {
+          if (seenIds.has(pl.id)) continue;
+          seenIds.add(pl.id);
+          items.push(pl);
+        }
+        const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+        if (!nextToken || seenTokens.has(nextToken)) break;
+        seenTokens.add(nextToken);
+        pageToken = nextToken;
+      }
+
+      if (includeLiked && !seenIds.has('LL')) {
+        items.unshift({
+          id: 'LL',
+          title: 'Músicas / Vídeos com Gostei',
+          itemCount: 0,
+          thumbnailUrl: '',
+          privacy: 'private',
+          isLikedCollection: true,
+          url: 'https://www.youtube.com/playlist?list=LL',
+        });
+      }
+
       return {
         mode: 'oauth',
         channelTitle: session.channelTitle,
@@ -797,5 +1037,90 @@ export function createYouTubeAuth({ fetchImpl = (...args) => fetch(...args), now
     };
   }
 
-  return { status, start, callback, token, disconnect, listPlaylists };
+  async function listLikedVideos(cookieHeader = '') {
+    const session = await getActiveSessionAsync(cookieHeader);
+    if (!session) {
+      throw fail('Conecte sua conta do YouTube para listar suas músicas e vídeos marcados com Gostei.', 401, 'AUTH_REQUIRED');
+    }
+    const items = [];
+    const seenVideoIds = new Set();
+    const seenTokens = new Set();
+    let pageToken = '';
+    let total = null;
+
+    for (let page = 0; page < MAX_LIKED_PAGES; page += 1) {
+      const url = new URL('https://www.googleapis.com/youtube/v3/videos');
+      const params = {
+        part: 'snippet,contentDetails',
+        myRating: 'like',
+        maxResults: String(MAX_PLAYLISTS),
+      };
+      if (pageToken) params.pageToken = pageToken;
+      url.search = new URLSearchParams(params);
+      const data = await fetchYouTubeApiJson(url, { authorization: `Bearer ${session.accessToken}` });
+      if (total === null && Number.isSafeInteger(data?.pageInfo?.totalResults) && data.pageInfo.totalResults >= 0) {
+        total = data.pageInfo.totalResults;
+      }
+      const rawItems = Array.isArray(data.items) ? data.items : [];
+      for (const video of rawItems) {
+        const videoId = typeof video?.id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(video.id) ? video.id : '';
+        if (!videoId || seenVideoIds.has(videoId)) continue;
+        seenVideoIds.add(videoId);
+        const snippet = video.snippet ?? {};
+        const thumbs = snippet.thumbnails ?? {};
+        const artworkUrl = safeHttpsUrl(
+          thumbs.maxres?.url ?? thumbs.standard?.url ?? thumbs.high?.url ?? thumbs.medium?.url ?? thumbs.default?.url ?? ''
+        ) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+        const name = String(snippet.title ?? '').trim() || 'Vídeo do YouTube';
+        const creator = String(snippet.channelTitle ?? '').trim();
+        const durationSeconds = parseIsoDurationSeconds(video?.contentDetails?.duration);
+        const position = items.length;
+        items.push({
+          id: `youtube:${videoId}`,
+          remoteId: videoId,
+          videoId,
+          type: 'tracks',
+          name,
+          creator,
+          durationSeconds,
+          source: 'youtube',
+          catalogSource: 'youtube',
+          sourceLabel: 'YouTube · Vídeos com Gostei',
+          artworkUrl,
+          externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          position,
+          streamUrl: `ytmusic:${videoId}`,
+          playbackType: 'audio',
+          playbackSource: 'youtube-music',
+          fullOnly: true,
+        });
+      }
+      const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+      if (!nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
+      pageToken = nextToken;
+    }
+
+    return {
+      name: 'Músicas / Vídeos com Gostei',
+      provider: 'youtube',
+      id: 'LL',
+      channelTitle: session.channelTitle,
+      total: total ?? items.length,
+      items,
+      tracks: items,
+    };
+  }
+
+  return {
+    status,
+    start,
+    callback,
+    token,
+    tokenAsync,
+    getActiveSessionAsync,
+    disconnect,
+    listPlaylists,
+    listLikedVideos,
+  };
 }

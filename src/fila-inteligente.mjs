@@ -43,10 +43,19 @@ const PALAVRAS_CANAL_EXATAS = new Set([
   "uploads",
   "upload",
   "canal",
+  "channel",
+  "vevo",
   "reupload",
   "reuploads",
+  "divulgacao",
+  "divulgacoes",
+  "playlists",
+  "legendado",
   "ost"
 ]);
+
+const FRASES_CANAL_COMPILACAO_RE =
+  /^(?:ex[eé]rcito|central|canal|mundo|portal|acervo|arquivos?|divulga[çc][aã]o|divulga[çc][oõ]es|lan[çc]amentos?|playlist|playlists|conex[aã]o|fam[ií]lia|tropa|casa|point|ba[uú]|rel[ií]quias?)\s+(?:d[aoe]s?\s+)?(?:rap|funk|trap|hip\s*hop|sertanejo|pagode|samba|forr[oó]|piseiro|arrocha|rock|pop|mpb|gospel|reggae|eletr[oô]nica|m[uú]sica|musicas|hits|ost|brasil|br)\b/i;
 
 const SUFIXOS_CANAL_COLADOS = [
   "musicbr",
@@ -195,6 +204,9 @@ export function ehProvavelUploaderHandle(artista, item = null) {
   // Handle explícito de rede social (`@usuario`)
   if (/^@[^\s]+$/.test(raw)) return true;
 
+  // Canais de compilação / divulgação de gênero (ex.: `Exército do RAP`, `Central do Funk`)
+  if (FRASES_CANAL_COMPILACAO_RE.test(raw)) return true;
+
   const temMaiuscula = /\p{Lu}/u.test(raw);
   const temEspaco = /\s/.test(raw);
 
@@ -237,6 +249,62 @@ export function ehProvavelUploaderHandle(artista, item = null) {
   }
 
   return false;
+}
+
+/**
+ * Extrai artista e título reais quando o título traz prefixo numérico e/ou padrão
+ * `"07 - Filipe Ret - Libertários Não Morrem"` (comum em reuploads/canais de compilação).
+ */
+export function extrairArtistaETituloEmbutidos(titulo, artista = "", item = null) {
+  const bruto = String(titulo ?? "")
+    .replace(CARACTERES_INVISIVEIS_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const artistaBruto = String(artista ?? "")
+    .replace(CARACTERES_INVISIVEIS_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!bruto) {
+    return { artistaExtraido: "", tituloExtraido: "" };
+  }
+
+  const semNumero = bruto
+    .replace(/^\s*(?:faixa\s*|track\s*)?\d{1,3}\s*(?:[-–—.)]\s+|\s+[-–—]\s*)/i, "")
+    .trim();
+  const base = semNumero || bruto;
+
+  const match = /^([^-\u2013\u2014|]{2,60}?)\s+[-–—]\s+(.{2,160})$/.exec(base);
+  if (match) {
+    const esquerda = match[1].trim();
+    const direita = match[2].trim();
+    const direitaNorm = semAcentoMinusculo(direita).trim();
+    const direitaSemRuido = limparColchetesRuidosos(direita);
+    const direitaEhApenasVersaoOuRuido =
+      !direitaSemRuido
+      || /^(?:ao\s+vivo|live|acustic[oa]|acoustic|unplugged|remix|slowed|reverb|sped\s*up|speed\s*up|nightcore|instrumental|versao|version|karaoke|mashup|medley|cover|8d|bass\s*boost(?:ed)?)\b/i.test(direitaNorm)
+      || ehRuidoDeTitulo(direitaSemRuido);
+
+    if (!direitaEhApenasVersaoOuRuido && !/^\d+$/.test(esquerda)) {
+      const artistaNorm = normalizarTextoMusical(artistaBruto);
+      const esquerdaNorm = normalizarTextoMusical(esquerda);
+      const podeExtrair =
+        !artistaNorm
+        || ehProvavelUploaderHandle(artistaBruto, item)
+        || (Boolean(esquerdaNorm) && esquerdaNorm === artistaNorm);
+
+      if (podeExtrair && esquerdaNorm) {
+        return {
+          artistaExtraido: esquerda,
+          tituloExtraido: limparTituloCanonica(direita)
+        };
+      }
+    }
+  }
+
+  return {
+    artistaExtraido: "",
+    tituloExtraido: limparTituloCanonica(base)
+  };
 }
 
 function temCapaValida(item) {
