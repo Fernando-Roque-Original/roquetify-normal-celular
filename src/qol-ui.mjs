@@ -10,6 +10,7 @@ import { PALETAS_PEDRAO, razaoDeContraste } from './pedraotify-core.mjs';
 import { calcularHeadroomEQ, carregarEQ } from './equalizador.mjs?v=70';
 import { formatarHeadroomDb, vincularResetDuploCliqueEQ, zerarBandaSliderEQ } from './vitrine-estudio.mjs';
 import { registrarAcoesPaletaOnda12 } from './paleta-de-comandos.mjs';
+import { setupMiniPlayerMotion } from './mini-player-motion.mjs?v=1';
 
 const JANELAS_COM_DND_GLOBAL = new WeakSet();
 
@@ -2699,6 +2700,8 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       }
     }
   }
+
+  setupMiniPlayerMotion({ notify });
 
   playerVolume?.addEventListener?.('input', sincronizarVolumeMini);
   byId('vtr-volume')?.addEventListener?.('input', sincronizarVolumeMini);

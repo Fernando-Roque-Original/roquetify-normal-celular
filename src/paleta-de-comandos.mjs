@@ -383,6 +383,7 @@ export function criarComandosRapidosOnda8(acoes = {}) {
   const {
     alternarTelaCheiaVitrine,
     abrirSyncWifiLan,
+    verificarAtualizacoesApp,
     adicionarPastaMusicasPc,
     alternarModoKaraoke,
     conectarGoogleESpotify,
@@ -405,6 +406,15 @@ export function criarComandosRapidosOnda8(acoes = {}) {
       titulo: "Sincronizar PC ↔ Celular (Wi-Fi / QR)",
       palavrasChave: ["wifi", "lan", "qr", "celular", "pc", "sincronizar", "sync"],
       executar: abrirSyncWifiLan,
+    });
+  }
+  if (typeof verificarAtualizacoesApp === "function") {
+    comandos.push({
+      id: "acao:verificar-atualizacoes",
+      categoria: "Aplicativo",
+      titulo: "Verificar se há atualizações do Roquetify",
+      palavrasChave: ["atualizar", "atualizacao", "update", "versao", "github", "apk", "nova versao"],
+      executar: verificarAtualizacoesApp,
     });
   }
   if (typeof adicionarPastaMusicasPc === "function") {

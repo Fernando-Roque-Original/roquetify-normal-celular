@@ -179,7 +179,7 @@ import {
   parseSyncedLyrics, parseWordSyncedLyrics, progressoDaLinha, ehLinhaInstrumental,
   limparArtistaParaLetra, limparTituloParaLetra
 } from "./lyrics.mjs?v=70";
-import { setupQoL } from "./qol-ui.mjs?v=86";
+import { setupQoL } from "./qol-ui.mjs?v=87";
 import { loadLyricsOffset, saveLyricsOffset } from "./lyrics-preferences.mjs?v=70";
 import { createPlaybackRequestGate, createSeekController, clampSeekTarget, activeTimedLineIndex } from "./playback-control.mjs?v=70";
 import { createDownloadQueue } from "./download-queue.mjs?v=70";
@@ -11597,7 +11597,12 @@ async function toggleMiniPlayer(force) {
   aplicarFaixaDoMini();
   miniPlayerToggle.setAttribute("aria-pressed", String(miniPlayerEnabled));
   mostrarIcone(miniPlayerToggle, miniPlayerEnabled ? "on" : "off");
-  try { await window.roquetifyDesktop?.setMiniPlayer?.(miniPlayerEnabled); }
+  try {
+    await window.roquetifyDesktop?.setMiniPlayer?.(miniPlayerEnabled);
+    if (miniPlayerEnabled && document.body.dataset.miniLayout && document.body.dataset.miniLayout !== "card") {
+      await window.roquetifyDesktop?.janelaAcao?.("mini-dimensao", document.body.dataset.miniLayout);
+    }
+  }
   catch { notify("Não foi possível redimensionar a janela."); }
 }
 
@@ -12607,21 +12612,25 @@ function atualizarUiTelaCheia(ativa) {
 async function alternarTelaCheiaReal() {
   try {
     const ponte = globalThis.roquetifyDesktop;
+    const jaEsta = document.body.dataset.telaCheia === "true";
     if (ponte?.janelaAcao) {
-      const resp = await ponte.janelaAcao("tela-cheia");
+      const resp = await ponte.janelaAcao("tela-cheia", !jaEsta);
       if (resp && typeof resp === "object" && "telaCheia" in resp) {
         atualizarUiTelaCheia(resp.telaCheia);
+        if ("maximizada" in resp) pintarOEstadoDaJanela(resp);
       } else {
         const est = await (ponte.janelaEstado?.() ?? ponte.estadoJanela?.());
         atualizarUiTelaCheia(Boolean(est?.telaCheia));
+        if (est && typeof est === "object") pintarOEstadoDaJanela(est);
       }
       return;
     }
-    if (document.fullscreenElement) {
-      await document.exitFullscreen?.();
+    const fsAtual = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsAtual) {
+      await (document.exitFullscreen?.() ?? document.webkitExitFullscreen?.());
       atualizarUiTelaCheia(false);
-    } else if (document.documentElement?.requestFullscreen) {
-      await document.documentElement.requestFullscreen();
+    } else if (document.documentElement?.requestFullscreen || document.documentElement?.webkitRequestFullscreen) {
+      await (document.documentElement.requestFullscreen?.() ?? document.documentElement.webkitRequestFullscreen?.());
       atualizarUiTelaCheia(true);
     }
   } catch {
@@ -16596,6 +16605,7 @@ function pintarOEstadoDaJanela(estado) {
   //     normal .......... `maximizar` *(*um quadrado so)*
   // =========================================================================
   mostrarIcone(janelaMaximizar, maximizada ? "restaurar" : "maximizar");
+  document.body.dataset.janelaMaximizada = maximizada ? "true" : "false";
   if (typeof estado?.telaCheia === "boolean") {
     atualizarUiTelaCheia(estado.telaCheia);
   }
@@ -17346,6 +17356,190 @@ async function sincronizarEstadoHostLan({ aplicarMergeSeNovo = true, iniciarPoll
       if (lanStatus) lanStatus.textContent = erro?.message || "Falha ao receber dados pela rede Wi-Fi.";
     } finally {
       lanPullBtn.disabled = false;
+    }
+  });
+}
+
+function rotuloEdicaoAtualizacao(ed) {
+  if (ed === "android-lite") return "Android Lite";
+  if (ed === "android-normal") return "Android Normal";
+  return "PC Windows";
+}
+
+function formatarMbAtualizacao(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "0 MB";
+  return `${(n / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+}
+
+let verificarAtualizacoesDoApp = async () => {};
+
+{
+  const updCheckBtn = byId("config-verificar-atualizacoes");
+  const updOtaBtn = byId("app-update-apply-ota");
+  const updBinBtn = byId("app-update-download-binary");
+  const updResetBtn = byId("app-update-reset-ota");
+  const updStatus = byId("app-update-status");
+  let updPollTimer = null;
+
+  const pararPollAtualizacao = () => {
+    if (updPollTimer) {
+      clearInterval(updPollTimer);
+      updPollTimer = null;
+    }
+  };
+
+  const iniciarPollProgressoAtualizacao = (rotuloBase) => {
+    pararPollAtualizacao();
+    updPollTimer = setInterval(async () => {
+      try {
+        const r = await fetch("/api/app-update/status", { headers: { accept: "application/json" } });
+        const st = await r.json().catch(() => null);
+        if (!st?.ok || !st.downloading) return;
+        const pct = Number(st.percent) || 0;
+        const det = st.totalBytes > 0
+          ? `${formatarMbAtualizacao(st.receivedBytes)} / ${formatarMbAtualizacao(st.totalBytes)}`
+          : formatarMbAtualizacao(st.receivedBytes);
+        if (updStatus) updStatus.textContent = `${rotuloBase} ${pct}% (${det})…`;
+      } catch { /* segue */ }
+    }, 700);
+  };
+
+  verificarAtualizacoesDoApp = async ({ abrirDialogo = false } = {}) => {
+    if (abrirDialogo && sourceDialog && !sourceDialog.open) {
+      try { sourceDialog.showModal(); } catch { sourceDialog.setAttribute("open", ""); }
+      try { byId("config-verificar-atualizacoes")?.scrollIntoView?.({ block: "center" }); } catch { /* segue */ }
+    }
+    if (!updCheckBtn) return;
+    updCheckBtn.disabled = true;
+    if (updStatus) updStatus.textContent = "Verificando atualizações no GitHub…";
+    try {
+      const resp = await fetch("/api/app-update/check", { headers: { accept: "application/json" } });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || "Não foi possível verificar atualizações agora.");
+      }
+      const ed = rotuloEdicaoAtualizacao(data.edition);
+      if (updOtaBtn) updOtaBtn.hidden = !data.hasOtaUpdate;
+      if (updBinBtn) {
+        updBinBtn.hidden = !data.hasBinaryUpdate;
+        if (data.hasBinaryUpdate && data.release?.version) {
+          updBinBtn.textContent = data.edition?.startsWith("android")
+            ? `Baixar e instalar APK v${data.release.version}`
+            : `Baixar e abrir instalador v${data.release.version}`;
+        }
+      }
+      if (updResetBtn) updResetBtn.hidden = !data.otaApplied;
+
+      if (data.hasBinaryUpdate && data.release) {
+        const tam = data.release.assetSize ? ` (${formatarMbAtualizacao(data.release.assetSize)})` : "";
+        const msg = `Nova versão v${data.release.version} disponível para ${ed}${tam}! Você pode baixar e instalar direto por aqui.`;
+        if (updStatus) updStatus.textContent = msg;
+        notify(`Nova versão v${data.release.version} disponível!`);
+      } else if (data.hasOtaUpdate && data.latestCommit) {
+        const resumo = data.latestCommit.message ? ` — "${data.latestCommit.message}"` : "";
+        const msg = `Nova atualização disponível para ${ed} (commit ${data.latestCommit.shortSha}${resumo}). Toque em "Atualizar agora pelo app" para aplicar sem baixar pelo navegador.`;
+        if (updStatus) updStatus.textContent = msg;
+        notify(`Atualização disponível (${data.latestCommit.shortSha}).`);
+      } else {
+        const sufixoOta = data.otaApplied && data.activeCommit ? ` · atualização ${data.activeCommit} ativa` : "";
+        const msg = `Seu Roquetify já está atualizado (v${data.currentVersion} · ${ed}${sufixoOta}).`;
+        if (updStatus) updStatus.textContent = msg;
+        notify("Roquetify já está atualizado.");
+      }
+    } catch (erro) {
+      if (updStatus) updStatus.textContent = erro?.message || "Erro ao verificar atualizações.";
+    } finally {
+      updCheckBtn.disabled = false;
+    }
+  };
+
+  updCheckBtn?.addEventListener("click", () => { void verificarAtualizacoesDoApp(); });
+
+  updOtaBtn?.addEventListener("click", async () => {
+    updOtaBtn.disabled = true;
+    if (updCheckBtn) updCheckBtn.disabled = true;
+    if (updStatus) updStatus.textContent = "Baixando e aplicando atualização pelo app…";
+    iniciarPollProgressoAtualizacao("Aplicando atualização");
+    try {
+      const resp = await fetch("/api/app-update/apply-ota", {
+        method: "POST",
+        headers: { accept: "application/json" },
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || "Não foi possível aplicar a atualização.");
+      }
+      pararPollAtualizacao();
+      await limparCacheShellParaAtualizacao();
+      if (updStatus) updStatus.textContent = `Atualização ${data.appliedCommit || ""} aplicada (${data.filesUpdated || 0} arquivos)! Recarregando…`;
+      notify("Atualização aplicada! Recarregando o Roquetify…");
+      setTimeout(() => { location.reload(); }, 900);
+    } catch (erro) {
+      pararPollAtualizacao();
+      if (updStatus) updStatus.textContent = erro?.message || "Falha ao aplicar atualização.";
+      updOtaBtn.disabled = false;
+      if (updCheckBtn) updCheckBtn.disabled = false;
+    }
+  });
+
+  updBinBtn?.addEventListener("click", async () => {
+    updBinBtn.disabled = true;
+    if (updCheckBtn) updCheckBtn.disabled = true;
+    if (updStatus) updStatus.textContent = "Baixando pacote de instalação do GitHub…";
+    iniciarPollProgressoAtualizacao("Baixando nova versão");
+    try {
+      const resp = await fetch("/api/app-update/download-binary", {
+        method: "POST",
+        headers: { accept: "application/json" },
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || "Falha ao baixar a nova versão.");
+      }
+      pararPollAtualizacao();
+      if (typeof globalThis.RoquetifyNativo?.instalarAtualizacaoApk === "function") {
+        if (updStatus) updStatus.textContent = `APK baixado (${formatarMbAtualizacao(data.bytes)}). Abrindo instalador do Android…`;
+        const instRaw = globalThis.RoquetifyNativo.instalarAtualizacaoApk();
+        const inst = typeof instRaw === "string" ? JSON.parse(instRaw) : instRaw;
+        if (!inst?.ok) {
+          if (updStatus) updStatus.textContent = inst?.erro || "Autorize a instalação de apps desconhecidos e toque novamente.";
+        } else {
+          notify("Instalador do Android aberto para atualizar o Roquetify.");
+        }
+      } else if (typeof globalThis.roquetifyDesktop?.janelaAcao === "function") {
+        if (updStatus) updStatus.textContent = `Nova versão baixada (${formatarMbAtualizacao(data.bytes)}). Abrindo executável…`;
+        const abriu = await globalThis.roquetifyDesktop.janelaAcao("executar-atualizacao");
+        if (!abriu?.ok) {
+          if (updStatus) updStatus.textContent = abriu?.erro || `Salvo em: ${data.savedPath || data.fileName}`;
+        } else {
+          notify("Nova versão iniciada!");
+        }
+      } else {
+        if (updStatus) updStatus.textContent = `Pacote baixado em ${data.savedPath || data.fileName}.`;
+      }
+    } catch (erro) {
+      pararPollAtualizacao();
+      if (updStatus) updStatus.textContent = erro?.message || "Falha ao baixar o pacote de atualização.";
+    } finally {
+      updBinBtn.disabled = false;
+      if (updCheckBtn) updCheckBtn.disabled = false;
+    }
+  });
+
+  updResetBtn?.addEventListener("click", async () => {
+    updResetBtn.disabled = true;
+    try {
+      const resp = await fetch("/api/app-update/reset-ota", { method: "POST" });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) throw new Error(data?.error || "Não foi possível restaurar.");
+      await limparCacheShellParaAtualizacao();
+      if (updStatus) updStatus.textContent = "Versão base restaurada. Recarregando…";
+      notify("Versão base restaurada.");
+      setTimeout(() => { location.reload(); }, 700);
+    } catch (erro) {
+      if (updStatus) updStatus.textContent = erro?.message || "Erro ao restaurar versão base.";
+      updResetBtn.disabled = false;
     }
   });
 }
@@ -18134,6 +18328,24 @@ if (window.roquetifyDesktop) {
 if ("serviceWorker" in navigator && !window.roquetifyDesktop) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js"));
 }
+async function limparCacheShellParaAtualizacao() {
+  try {
+    if ("caches" in globalThis && typeof caches.keys === "function") {
+      const nomes = await caches.keys();
+      await Promise.all(
+        nomes
+          .filter((n) => !/audio|offline|track/i.test(String(n)))
+          .map((n) => caches.delete(n).catch(() => false))
+      );
+    }
+  } catch { /* segue */ }
+  try {
+    if (navigator.serviceWorker?.getRegistrations) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch { /* segue */ }
+}
 montarAGaleriaDeTemas();
 setupQoL({
   getLibrary: readPlaylists, saveLibrary: writePlaylists, newPlaylist: criarPlaylist,
@@ -18781,6 +18993,7 @@ function construirCatalogoDeComandos() {
         void alternarTelaCheiaReal();
       },
       abrirSyncWifiLan: () => abrirDialogoLanSync(),
+      verificarAtualizacoesApp: () => { void verificarAtualizacoesDoApp({ abrirDialogo: true }); },
       adicionarPastaMusicasPc: () => {
         if (activeState.view !== "library") location.hash = "#/library";
         void acionarAdicionarPastaLocalPC();

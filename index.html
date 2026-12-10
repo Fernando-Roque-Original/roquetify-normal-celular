@@ -56,7 +56,7 @@
     <link rel="apple-touch-icon" href="./icons/roquetify-180.png" />
   <script src="./src/theme-bootstrap.js?v=75"></script>
   <link rel="stylesheet" href="./styles.css?v=275" />
-  <link rel="stylesheet" href="./src/theme.css?v=74" />
+  <link rel="stylesheet" href="./src/theme.css?v=75" />
   <link rel="stylesheet" href="./mobile.css?v=420" />
   </head>
   <body>
@@ -2066,6 +2066,16 @@
             <label class="library-backup-ack"><input id="library-backup-ack" type="checkbox" />Fechei as outras abas, tenho uma cópia atual e aceito substituir a biblioteca e a aparência incluída.</label>
             <button id="library-backup-restore" class="secondary-button" type="button" disabled>Restaurar e recarregar</button>
           </fieldset>
+          <fieldset class="app-update-controls">
+            <legend>Atualizações do aplicativo</legend>
+            <p id="app-update-status" role="status" aria-live="polite">Verifique se há uma nova versão no GitHub sem precisar baixar manualmente pelo navegador.</p>
+            <div class="app-update-actions">
+              <button id="config-verificar-atualizacoes" class="primary-button" type="button"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.8M2.5 8a5.5 5.5 0 0 1 9.4-3.8"/><path d="M12.3 2.5v2.4H9.9M3.7 13.5v-2.4h2.4"/></svg><span>Verificar atualizações</span></button>
+              <button id="app-update-apply-ota" class="secondary-button" type="button" hidden>Atualizar agora (instantâneo)</button>
+              <button id="app-update-download-binary" class="secondary-button" type="button" hidden>Baixar e instalar nova versão</button>
+              <button id="app-update-reset-ota" class="secondary-button" type="button" hidden>Restaurar versão base</button>
+            </div>
+          </fieldset>
         <button id="recording-choose-mobile" class="secondary-button" type="button" disabled>Escolher gravação da faixa atual</button>
         <p>MusicBrainz amplia os metadados sem chave. Para pesquisar e tocar pelo player oficial do YouTube, use sua própria chave da YouTube Data API v3.</p>
         <label for="youtube-api-key">Chave da YouTube Data API</label>
@@ -2659,7 +2669,7 @@
 <div id="track-context-menu" class="track-context-menu" role="menu" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-<script type="module" src="./src/app.js?v=197"></script>
+<script type="module" src="./src/app.js?v=199"></script>
 
     <!-- =======================================================================
          2026-10-25 — O PAINEL DE AJUDA SAIU DO #player-dock

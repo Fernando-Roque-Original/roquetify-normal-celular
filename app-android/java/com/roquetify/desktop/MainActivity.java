@@ -730,6 +730,52 @@ public class MainActivity extends Activity {
                         + "\",\"erro\":\"" + ServidorLocal.escaparJson(msg) + "\"}";
             }
         }
+
+        @android.webkit.JavascriptInterface
+        public String instalarAtualizacaoApk() {
+            try {
+                java.io.File apk = AtualizacaoApkProvider.arquivoApkAtualizacao(MainActivity.this);
+                if (!apk.isFile() || apk.length() < 512 * 1024L) {
+                    return "{\"ok\":false,\"erro\":\"Nenhum APK de atualizacao baixado foi encontrado.\"}";
+                }
+                if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                    runOnUiThread(() -> {
+                        try {
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    "Autorize 'Instalar apps desconhecidos' para atualizar o Roquetify e toque novamente em Instalar.",
+                                    Toast.LENGTH_LONG
+                            ).show();
+                            Intent perm = new Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:" + getPackageName())
+                            );
+                            perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(perm);
+                        } catch (Throwable ignored) { }
+                    });
+                    return "{\"ok\":false,\"precisaPermissao\":true,\"erro\":\"Autorize a instalacao de apps desconhecidos nas configuracoes do Android e tente novamente.\"}";
+                }
+                final android.net.Uri contentUri = android.net.Uri.parse(
+                        "content://" + getPackageName() + ".apkprovider/" + AtualizacaoApkProvider.NOME_APK
+                );
+                runOnUiThread(() -> {
+                    try {
+                        Intent install = new Intent(Intent.ACTION_VIEW);
+                        install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(install);
+                    } catch (Throwable ex) {
+                        android.util.Log.w("Roquetify", "instalarAtualizacaoApk falhou: " + ex);
+                        Toast.makeText(MainActivity.this, "Nao foi possivel abrir o instalador do APK.", Toast.LENGTH_LONG).show();
+                    }
+                });
+                return "{\"ok\":true}";
+            } catch (Throwable t) {
+                android.util.Log.w("Roquetify", "instalarAtualizacaoApk erro: " + t);
+                return "{\"ok\":false,\"erro\":\"" + ServidorLocal.escaparJson(t.getMessage() == null ? t.toString() : t.getMessage()) + "\"}";
+            }
+        }
     }
 
     /**

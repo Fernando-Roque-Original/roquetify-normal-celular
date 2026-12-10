@@ -51,6 +51,7 @@ import { createYouTubeAuth } from "./src/youtube-auth.mjs";
 import { createOAuthDefaults } from "./src/oauth-defaults.mjs";
 import { createLocalLibrary } from "./src/biblioteca-local-node.mjs";
 import { createLanSyncManager } from "./src/lan-sync.mjs";
+import { createAppUpdater } from "./src/app-updater.mjs";
 import { comTagId3 } from "./src/tags-de-audio.mjs";
 import { createRecordingCandidates, recordingDurationMatches, recordingIdentityMatches } from "./src/recording-candidates.mjs";
 import { limparTituloParaFingerprint, limparArtistaParaFingerprint, normalizarCanonico } from "./src/track-fingerprint.mjs";
@@ -5609,6 +5610,7 @@ export function createRoquetifyServer({
   youtubeAuth = createYouTubeAuth({ sessionStore: oauthVault?.youtube ?? null, offline: true }),
   localLibrary = createLocalLibrary({ dataDir }),
   lanSync = createLanSyncManager(),
+  appUpdater = createAppUpdater({ dataDir }),
   recordingCandidates = createRecordingCandidates({ search: searchYouTubeMusic, resolveAudio: resolveYouTubeAudio })
 } = {}) {
   const server = createServer(async (request, response) => {
@@ -6055,6 +6057,33 @@ export function createRoquetifyServer({
         return sendJson(response, status, { error: error?.message || 'Erro na biblioteca local.' });
       }
     }
+    if (url.pathname.startsWith('/api/app-update/')) {
+      const path = url.pathname;
+      try {
+        if (path === '/api/app-update/check' && (request.method === 'GET' || request.method === 'POST')) {
+          return sendJson(response, 200, await appUpdater.check());
+        }
+        if (path === '/api/app-update/status' && request.method === 'GET') {
+          return sendJson(response, 200, appUpdater.status());
+        }
+        if (request.method !== 'POST') {
+          return sendJson(response, 405, { error: 'Use POST para executar esta ação de atualização.' });
+        }
+        if (path === '/api/app-update/apply-ota') {
+          return sendJson(response, 200, await appUpdater.applyOta());
+        }
+        if (path === '/api/app-update/download-binary') {
+          return sendJson(response, 200, await appUpdater.downloadBinary());
+        }
+        if (path === '/api/app-update/reset-ota') {
+          return sendJson(response, 200, appUpdater.resetOta());
+        }
+        return sendJson(response, 404, { error: 'Operação de atualização desconhecida.' });
+      } catch (error) {
+        const status = [400, 403, 404, 409, 413, 502].includes(error?.httpStatus) ? error.httpStatus : 500;
+        return sendJson(response, status, { ok: false, error: error?.message || 'Falha ao verificar atualizações.' });
+      }
+    }
     if (url.pathname.startsWith('/api/lan-sync/')) {
       const path = url.pathname;
       try {
@@ -6256,8 +6285,10 @@ export function createRoquetifyServer({
       return;
     }
     const requested = normalize(pathname).replace(/^(\.\.[/\\])+/, "");
-    let file = join(root, requested === "/" ? "index.html" : requested);
-    if (!file.startsWith(root)) { response.writeHead(403).end("Acesso negado"); return; }
+    const relStatic = (pathname === "/" || requested === "/" || requested === "\\") ? "index.html" : requested;
+    const otaCandidate = appUpdater.resolveOtaStaticFile(relStatic);
+    let file = otaCandidate || join(root, relStatic);
+    if (!otaCandidate && !file.startsWith(root)) { response.writeHead(403).end("Acesso negado"); return; }
     try {
       if (statSync(file).isDirectory()) file = join(file, "index.html");
       const extension = extname(file);

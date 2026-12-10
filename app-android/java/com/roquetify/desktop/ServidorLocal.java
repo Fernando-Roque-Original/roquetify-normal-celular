@@ -414,18 +414,32 @@ final class ServidorLocal {
         int ih = semQuery.indexOf('#');
         if (ih >= 0) semQuery = semQuery.substring(0, ih);
         String limpo = semQuery.replace("..", "").replace("\\", "/");
-        byte[] corpo;
-        // *O `aapt2 -A assets` poe o CONTEUDO da pasta `assets` na raiz do
+        while (limpo.startsWith("/")) limpo = limpo.substring(1);
+        if (limpo.isEmpty()) limpo = "index.html";
+        byte[] corpo = null;
+        boolean veioDoOta = false;
+        java.io.File arqOta = obterArquivoOtaAndroid(limpo);
+        if (arqOta != null) {
+            try (InputStream in = new java.io.FileInputStream(arqOta)) {
+                corpo = lerTudo(in);
+                veioDoOta = true;
+            } catch (IOException ignored) {
+                corpo = null;
+            }
+        }
+        if (corpo == null) {
+            // *O `aapt2 -A assets` poe o CONTEUDO da pasta `assets` na raiz do
             // `assets/` do apk -- *logo o caminho aqui e' so' o relativo.*
             // *A primeira versao usava `"assets/" + limpo` e dava **404 em tudo**
             // (medido: `/`, `/styles.css`, `/src/app.js` -> 404).*
             try (InputStream in = assets.open(limpo)) {
-            corpo = lerTudo(in);
-        } catch (IOException naoExiste) {
-            byte[] erro = ("nao encontrado: " + limpo).getBytes(StandardCharsets.UTF_8);
-            cabecalho(saida, "404 Not Found", "text/plain; charset=utf-8", erro.length);
-            saida.write(erro);
-            return;
+                corpo = lerTudo(in);
+            } catch (IOException naoExiste) {
+                byte[] erro = ("nao encontrado: " + limpo).getBytes(StandardCharsets.UTF_8);
+                cabecalho(saida, "404 Not Found", "text/plain; charset=utf-8", erro.length);
+                saida.write(erro);
+                return;
+            }
         }
         // =====================================================================
         // ***A POLITICA DE CACHE, POR FICHEIRO.***
@@ -445,7 +459,7 @@ final class ServidorLocal {
         // =====================================================================
         String politica;
         String baixo = limpo.toLowerCase(Locale.ROOT);
-        if (baixo.endsWith(".html") || baixo.isEmpty()) {
+        if (veioDoOta || baixo.endsWith(".html") || baixo.isEmpty()) {
             politica = "no-cache";
         } else if (alvo.contains("?v=")) {
             politica = "public, max-age=31536000, immutable";
@@ -1116,6 +1130,38 @@ final class ServidorLocal {
             } else {
                 jsonNoStore(saida, oauthConfigJsonSanitizado());
             }
+            return;
+        }
+
+        // =====================================================================
+        // /api/app-update/* (Onda 16 — Atualizador In-App OTA + APK Release)
+        // =====================================================================
+        if (caminho.startsWith("/api/app-update/")) {
+            if (caminho.equals("/api/app-update/check") && ("GET".equalsIgnoreCase(metodo) || "POST".equalsIgnoreCase(metodo))) {
+                tratarAppUpdateCheck(saida);
+                return;
+            }
+            if (caminho.equals("/api/app-update/status") && "GET".equalsIgnoreCase(metodo)) {
+                tratarAppUpdateStatus(saida);
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(metodo)) {
+                jsonErroNoStore(saida, 405, "Use POST para operar a atualizacao.");
+                return;
+            }
+            if (caminho.equals("/api/app-update/apply-ota")) {
+                tratarAppUpdateApplyOta(saida);
+                return;
+            }
+            if (caminho.equals("/api/app-update/download-binary")) {
+                tratarAppUpdateDownloadBinary(saida);
+                return;
+            }
+            if (caminho.equals("/api/app-update/reset-ota")) {
+                tratarAppUpdateResetOta(saida);
+                return;
+            }
+            jsonErroNoStore(saida, 404, "Operacao de atualizacao desconhecida.");
             return;
         }
 
@@ -3508,6 +3554,558 @@ final class ServidorLocal {
         if (a == 172 && b >= 16 && b <= 31) return true;    // 172.16.0.0/12 RFC1918
         if (a == 192 && b == 168) return true;              // 192.168.0.0/16 RFC1918
         return false;
+    }
+
+    // =========================================================================
+    // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
+    // =========================================================================
+    private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
+    private static final String APP_UPDATE_VERSION = "5.1.0";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-10T20:04:00Z";
+    private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
+    private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
+    private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
+
+    private static volatile boolean appUpdDownloading = false;
+    private static volatile String appUpdKind = null;
+    private static volatile int appUpdPercent = 0;
+    private static volatile long appUpdReceived = 0L;
+    private static volatile long appUpdTotal = 0L;
+    private static volatile String appUpdFileName = null;
+    private static volatile String appUpdError = null;
+
+    private String appUpdateRepoSlug() {
+        String pkg = contexto != null ? contexto.getPackageName() : "";
+        return "com.roquetify.lite".equals(pkg) ? "roquetify-lite-celular" : "roquetify-normal-celular";
+    }
+
+    private String appUpdateEdition() {
+        String pkg = contexto != null ? contexto.getPackageName() : "";
+        return "com.roquetify.lite".equals(pkg) ? "android-lite" : "android-normal";
+    }
+
+    private long appUpdateBaseStamp() {
+        if (contexto == null) return 0L;
+        try {
+            android.content.pm.PackageInfo pi = contexto.getPackageManager().getPackageInfo(contexto.getPackageName(), 0);
+            return pi.lastUpdateTime;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private String appUpdateCurrentVersion() {
+        if (contexto == null) return APP_UPDATE_VERSION;
+        try {
+            android.content.pm.PackageInfo pi = contexto.getPackageManager().getPackageInfo(contexto.getPackageName(), 0);
+            if (pi.versionName != null && !pi.versionName.trim().isEmpty()) return pi.versionName.trim();
+        } catch (Throwable ignored) { }
+        return APP_UPDATE_VERSION;
+    }
+
+    private java.io.File appUpdateOtaDir() {
+        if (contexto == null) return null;
+        return new java.io.File(contexto.getFilesDir(), "ota-web");
+    }
+
+    private static boolean ehArquivoOtaWebPermitidoAndroid(String rel) {
+        if (rel == null) return false;
+        String clean = rel.replace("\\", "/");
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.isEmpty() || clean.contains("..") || clean.indexOf('\0') >= 0) return false;
+        if (clean.equals("styles.css")) return false;
+        String[] segs = clean.split("/");
+        for (String s : segs) {
+            if (s.isEmpty() || s.startsWith(".")) return false;
+        }
+        if (clean.equals("index.html") || clean.equals("mobile.css")
+                || clean.equals("sw.js") || clean.equals("manifest.webmanifest")) return true;
+        if (clean.matches("^src/[A-Za-z0-9_/-]+\\.(?:m?js|css)$")) return true;
+        if (clean.matches("^icons/(?:phosphor/)?[A-Za-z0-9_-]+\\.(?:png|svg|ico|woff2)$")) return true;
+        return clean.matches("^presets/[A-Za-z0-9_-]+\\.json$");
+    }
+
+    private static void apagarRecursivoAndroid(java.io.File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            java.io.File[] kids = f.listFiles();
+            if (kids != null) {
+                for (java.io.File k : kids) apagarRecursivoAndroid(k);
+            }
+        }
+        try { f.delete(); } catch (Throwable ignored) { }
+    }
+
+    private org.json.JSONObject lerOtaMetaAndroid() {
+        java.io.File dir = appUpdateOtaDir();
+        if (dir == null) return null;
+        java.io.File metaFile = new java.io.File(dir, "ota-meta.json");
+        if (!metaFile.isFile()) return null;
+        try (InputStream in = new java.io.FileInputStream(metaFile)) {
+            org.json.JSONObject meta = new org.json.JSONObject(new String(lerTudo(in), StandardCharsets.UTF_8));
+            String baseVer = meta.optString("baseVersion", "");
+            long baseStamp = meta.optLong("baseStamp", 0L);
+            long curStamp = appUpdateBaseStamp();
+            if (!appUpdateCurrentVersion().equals(baseVer) || (curStamp > 0L && baseStamp > 0L && baseStamp != curStamp)) {
+                apagarRecursivoAndroid(dir);
+                return null;
+            }
+            return meta;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private java.io.File obterArquivoOtaAndroid(String relativo) {
+        if (!ehArquivoOtaWebPermitidoAndroid(relativo)) return null;
+        org.json.JSONObject meta = lerOtaMetaAndroid();
+        if (meta == null) return null;
+        java.io.File dir = appUpdateOtaDir();
+        if (dir == null) return null;
+        try {
+            String baseCanon = dir.getCanonicalPath();
+            java.io.File alvo = new java.io.File(dir, relativo);
+            String alvoCanon = alvo.getCanonicalPath();
+            if (!alvoCanon.startsWith(baseCanon + java.io.File.separator)) return null;
+            return alvo.isFile() ? alvo : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int compararSemverAndroid(String a, String b) {
+        int[] pa = parseSemverAndroid(a);
+        int[] pb = parseSemverAndroid(b);
+        for (int i = 0; i < 3; i++) {
+            if (pa[i] != pb[i]) return pa[i] > pb[i] ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private static int[] parseSemverAndroid(String v) {
+        int[] out = new int[] { 0, 0, 0 };
+        if (v == null) return out;
+        String clean = v.trim();
+        if (clean.startsWith("v") || clean.startsWith("V")) clean = clean.substring(1);
+        int dash = clean.indexOf('-');
+        if (dash >= 0) clean = clean.substring(0, dash);
+        String[] parts = clean.split("\\.");
+        for (int i = 0; i < Math.min(3, parts.length); i++) {
+            try { out[i] = Integer.parseInt(parts[i].replaceAll("[^0-9]", "")); } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static long parseIsoDateMsAndroid(String iso) {
+        if (iso == null || iso.trim().isEmpty()) return 0L;
+        String s = iso.trim();
+        String[] fmts = { "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'" };
+        for (String fmt : fmts) {
+            try {
+                java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(fmt, Locale.US);
+                sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                java.util.Date d = sdf.parse(s);
+                if (d != null) return d.getTime();
+            } catch (Throwable ignored) { }
+        }
+        return 0L;
+    }
+
+    private static boolean ehUrlGithubAtualizacaoPermitida(String rawUrl, String repoSlug) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            java.net.URI u = new java.net.URI(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(u.getScheme()) || u.getUserInfo() != null) return false;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            String path = u.getPath() == null ? "" : u.getPath().toLowerCase(Locale.ROOT);
+            String owner = APP_UPDATE_OWNER.toLowerCase(Locale.ROOT);
+            String repo = repoSlug.toLowerCase(Locale.ROOT);
+            if (host.equals("api.github.com")) return path.startsWith("/repos/" + owner + "/" + repo + "/");
+            if (host.equals("github.com") || host.equals("codeload.github.com") || host.equals("raw.githubusercontent.com")) {
+                return path.startsWith("/" + owner + "/" + repo + "/");
+            }
+            return host.equals("objects.githubusercontent.com")
+                    || host.equals("objects-origin.githubusercontent.com")
+                    || host.equals("release-assets.githubusercontent.com")
+                    || host.equals("github-releases.githubusercontent.com")
+                    || host.matches("^github-production-release-asset-[a-z0-9-]+\\.s3\\.amazonaws\\.com$");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static HttpURLConnection abrirConexaoGithubSegura(String initialUrl, String repoSlug, String accept, int readTimeoutMs) throws IOException {
+        String current = initialUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            if (!ehUrlGithubAtualizacaoPermitida(current, repoSlug)) {
+                throw new IOException("URL de atualizacao bloqueada por politica de origem GitHub.");
+            }
+            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            c.setRequestMethod("GET");
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(readTimeoutMs);
+            c.setRequestProperty("User-Agent", "RoquetifyUpdater/" + APP_UPDATE_VERSION);
+            if (accept != null && !accept.isEmpty()) c.setRequestProperty("Accept", accept);
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.trim().isEmpty()) throw new IOException("Redirecionamento sem destino.");
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return c;
+        }
+        throw new IOException("Muitos redirecionamentos ao baixar atualizacao.");
+    }
+
+    private org.json.JSONObject buscarReleaseAndroid(String repoSlug) {
+        HttpURLConnection c = null;
+        try {
+            c = abrirConexaoGithubSegura(
+                    "https://api.github.com/repos/" + APP_UPDATE_OWNER + "/" + repoSlug + "/releases/latest",
+                    repoSlug, "application/vnd.github+json", 10000);
+            if (c.getResponseCode() != 200) return null;
+            String txt = new String(lerTudo(c.getInputStream()), StandardCharsets.UTF_8);
+            org.json.JSONObject data = new org.json.JSONObject(txt);
+            String tag = data.optString("tag_name", "").trim();
+            if (tag.isEmpty()) return null;
+            String ver = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+            org.json.JSONArray assets = data.optJSONArray("assets");
+            String assetName = null;
+            String downloadUrl = null;
+            long assetSize = 0L;
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    org.json.JSONObject a = assets.optJSONObject(i);
+                    if (a == null) continue;
+                    String nm = a.optString("name", "");
+                    String dl = a.optString("browser_download_url", "");
+                    if (nm.toLowerCase(Locale.ROOT).endsWith(".apk") && ehUrlGithubAtualizacaoPermitida(dl, repoSlug)) {
+                        assetName = nm;
+                        downloadUrl = dl;
+                        assetSize = a.optLong("size", 0L);
+                        break;
+                    }
+                }
+            }
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("tag", tag);
+            out.put("version", ver);
+            out.put("name", data.optString("name", tag));
+            out.put("notes", data.optString("body", "").trim());
+            out.put("publishedAt", data.optString("published_at", ""));
+            out.put("htmlUrl", data.optString("html_url", "https://github.com/" + APP_UPDATE_OWNER + "/" + repoSlug + "/releases"));
+            out.put("assetName", assetName != null ? assetName : org.json.JSONObject.NULL);
+            out.put("assetSize", assetSize);
+            out.put("downloadUrl", downloadUrl != null ? downloadUrl : org.json.JSONObject.NULL);
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private org.json.JSONObject buscarCommitMainAndroid(String repoSlug) throws IOException {
+        HttpURLConnection c = null;
+        try {
+            c = abrirConexaoGithubSegura(
+                    "https://api.github.com/repos/" + APP_UPDATE_OWNER + "/" + repoSlug + "/commits/main",
+                    repoSlug, "application/vnd.github+json", 10000);
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("GitHub respondeu HTTP " + code);
+            String txt = new String(lerTudo(c.getInputStream()), StandardCharsets.UTF_8);
+            org.json.JSONObject data = new org.json.JSONObject(txt);
+            String sha = data.optString("sha", "").trim();
+            if (!sha.matches("^[a-fA-F0-9]{7,40}$")) throw new IOException("SHA de commit invalido.");
+            org.json.JSONObject commitObj = data.optJSONObject("commit");
+            org.json.JSONObject committer = commitObj != null ? commitObj.optJSONObject("committer") : null;
+            String date = committer != null ? committer.optString("date", "").trim() : "";
+            String rawMsg = commitObj != null ? commitObj.optString("message", "") : "";
+            String firstLine = rawMsg.split("\\r?\\n")[0].trim();
+            if (firstLine.length() > 180) firstLine = firstLine.substring(0, 180);
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("sha", sha);
+            out.put("shortSha", sha.substring(0, 7));
+            out.put("date", date);
+            out.put("message", firstLine);
+            out.put("htmlUrl", data.optString("html_url", "https://github.com/" + APP_UPDATE_OWNER + "/" + repoSlug + "/commits/main"));
+            return out;
+        } catch (org.json.JSONException je) {
+            throw new IOException("JSON invalido do GitHub.");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    void tratarAppUpdateCheck(OutputStream saida) throws IOException {
+        String repo = appUpdateRepoSlug();
+        String curVer = appUpdateCurrentVersion();
+        org.json.JSONObject otaMeta = lerOtaMetaAndroid();
+        org.json.JSONObject release = buscarReleaseAndroid(repo);
+        org.json.JSONObject latestCommit = null;
+        try {
+            latestCommit = buscarCommitMainAndroid(repo);
+        } catch (Throwable ignored) { }
+
+        if (release == null && latestCommit == null) {
+            jsonErroNoStore(saida, 502, "Nao foi possivel consultar o GitHub para verificar atualizacoes. Verifique sua internet.");
+            return;
+        }
+
+        boolean hasBinaryUpdate = release != null
+                && !release.isNull("downloadUrl")
+                && compararSemverAndroid(release.optString("version", ""), curVer) > 0;
+
+        long builtMs = parseIsoDateMsAndroid(APP_UPDATE_BUILT_AT);
+        long remoteMs = latestCommit != null ? parseIsoDateMsAndroid(latestCommit.optString("date", "")) : 0L;
+        boolean hasOtaUpdate = false;
+        if (latestCommit != null && !latestCommit.optString("sha", "").isEmpty()) {
+            String remoteSha = latestCommit.optString("sha", "");
+            if (otaMeta != null && !otaMeta.optString("commitSha", "").isEmpty()) {
+                hasOtaUpdate = !remoteSha.equals(otaMeta.optString("commitSha", ""));
+            } else if (remoteMs > 0L && builtMs > 0L) {
+                hasOtaUpdate = remoteMs > (builtMs + APP_UPDATE_CLOCK_SKEW_MS);
+            }
+        }
+
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            out.put("ok", true);
+            out.put("edition", appUpdateEdition());
+            out.put("repo", APP_UPDATE_OWNER + "/" + repo);
+            out.put("currentVersion", curVer);
+            out.put("builtAt", APP_UPDATE_BUILT_AT);
+            out.put("otaApplied", otaMeta != null);
+            String activeSha = otaMeta != null ? otaMeta.optString("commitSha", "") : "";
+            out.put("activeCommit", activeSha.length() >= 7 ? activeSha.substring(0, 7) : org.json.JSONObject.NULL);
+            out.put("activeCommitMessage", otaMeta != null && !otaMeta.optString("commitMessage", "").isEmpty()
+                    ? otaMeta.optString("commitMessage") : org.json.JSONObject.NULL);
+            out.put("updateAvailable", hasBinaryUpdate || hasOtaUpdate);
+            out.put("hasBinaryUpdate", hasBinaryUpdate);
+            out.put("hasOtaUpdate", hasOtaUpdate);
+            out.put("release", release != null ? release : org.json.JSONObject.NULL);
+            out.put("latestCommit", latestCommit != null ? latestCommit : org.json.JSONObject.NULL);
+        } catch (Throwable ignored) { }
+        jsonNoStore(saida, out.toString());
+    }
+
+    void tratarAppUpdateStatus(OutputStream saida) throws IOException {
+        org.json.JSONObject otaMeta = lerOtaMetaAndroid();
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            out.put("ok", true);
+            out.put("edition", appUpdateEdition());
+            out.put("currentVersion", appUpdateCurrentVersion());
+            out.put("otaApplied", otaMeta != null);
+            String activeSha = otaMeta != null ? otaMeta.optString("commitSha", "") : "";
+            out.put("activeCommit", activeSha.length() >= 7 ? activeSha.substring(0, 7) : org.json.JSONObject.NULL);
+            out.put("downloading", appUpdDownloading);
+            out.put("kind", appUpdKind != null ? appUpdKind : org.json.JSONObject.NULL);
+            out.put("percent", appUpdPercent);
+            out.put("receivedBytes", appUpdReceived);
+            out.put("totalBytes", appUpdTotal);
+            out.put("fileName", appUpdFileName != null ? appUpdFileName : org.json.JSONObject.NULL);
+            out.put("error", appUpdError != null ? appUpdError : org.json.JSONObject.NULL);
+        } catch (Throwable ignored) { }
+        jsonNoStore(saida, out.toString());
+    }
+
+    void tratarAppUpdateResetOta(OutputStream saida) throws IOException {
+        apagarRecursivoAndroid(appUpdateOtaDir());
+        jsonNoStore(saida, "{\"ok\":true,\"otaApplied\":false}");
+    }
+
+    void tratarAppUpdateApplyOta(OutputStream saida) throws IOException {
+        if (contexto == null) {
+            jsonErroNoStore(saida, 500, "Contexto Android indisponivel para OTA.");
+            return;
+        }
+        if (appUpdDownloading) {
+            jsonErroNoStore(saida, 409, "Ja existe uma atualizacao em andamento.");
+            return;
+        }
+        appUpdDownloading = true;
+        appUpdKind = "ota";
+        appUpdPercent = 5;
+        appUpdReceived = 0L;
+        appUpdTotal = 0L;
+        appUpdFileName = "main.zip";
+        appUpdError = null;
+
+        String repo = appUpdateRepoSlug();
+        java.io.File otaDir = appUpdateOtaDir();
+        java.io.File staging = new java.io.File(contexto.getFilesDir(), "ota-web.tmp-" + System.currentTimeMillis());
+        HttpURLConnection c = null;
+        try {
+            org.json.JSONObject commit = buscarCommitMainAndroid(repo);
+            String zipUrl = "https://codeload.github.com/" + APP_UPDATE_OWNER + "/" + repo + "/zip/refs/heads/main";
+            c = abrirConexaoGithubSegura(zipUrl, repo, "application/zip, application/octet-stream", 60000);
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("Falha ao baixar pacote de atualizacao (HTTP " + code + ").");
+            long totalLen = c.getContentLengthLong();
+            appUpdTotal = totalLen > 0L ? totalLen : 0L;
+
+            ByteArrayOutputStream zipBuf = new ByteArrayOutputStream(256 * 1024);
+            byte[] buf = new byte[16384];
+            long received = 0L;
+            try (InputStream in = c.getInputStream()) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    received += n;
+                    if (received > APP_UPDATE_MAX_OTA_BYTES) throw new IOException("Pacote OTA excedeu limite de 40 MB.");
+                    zipBuf.write(buf, 0, n);
+                    appUpdReceived = received;
+                    appUpdPercent = appUpdTotal > 0L ? (int) Math.min(85L, (received * 85L) / appUpdTotal) : 50;
+                }
+            }
+
+            staging.mkdirs();
+            String stagingCanon = staging.getCanonicalPath();
+            int filesUpdated = 0;
+            try (java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zipBuf.toByteArray()))) {
+                java.util.zip.ZipEntry ent;
+                while ((ent = zin.getNextEntry()) != null) {
+                    if (ent.isDirectory()) continue;
+                    String rawName = ent.getName().replace("\\", "/");
+                    int sl = rawName.indexOf('/');
+                    String rel = sl >= 0 ? rawName.substring(sl + 1) : rawName;
+                    if (!ehArquivoOtaWebPermitidoAndroid(rel)) continue;
+                    java.io.File dest = new java.io.File(staging, rel);
+                    String destCanon = dest.getCanonicalPath();
+                    if (!destCanon.startsWith(stagingCanon + java.io.File.separator)) continue;
+                    if (dest.getParentFile() != null) dest.getParentFile().mkdirs();
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+                        int r;
+                        while ((r = zin.read(buf)) > 0) fos.write(buf, 0, r);
+                    }
+                    filesUpdated++;
+                }
+            }
+
+            java.io.File idx = new java.io.File(staging, "index.html");
+            java.io.File appJs = new java.io.File(staging, "src/app.js");
+            if (!idx.isFile() || idx.length() < 1000L || !appJs.isFile() || appJs.length() < 1000L) {
+                throw new IOException("Pacote OTA incompleto ou corrompido.");
+            }
+
+            org.json.JSONObject meta = new org.json.JSONObject();
+            meta.put("baseVersion", appUpdateCurrentVersion());
+            meta.put("baseStamp", appUpdateBaseStamp());
+            meta.put("commitSha", commit.optString("sha", ""));
+            meta.put("commitDate", commit.optString("date", ""));
+            meta.put("commitMessage", commit.optString("message", ""));
+            meta.put("filesUpdated", filesUpdated);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(new java.io.File(staging, "ota-meta.json"))) {
+                fos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            apagarRecursivoAndroid(otaDir);
+            if (!staging.renameTo(otaDir)) {
+                throw new IOException("Nao foi possivel ativar a pasta OTA.");
+            }
+            appUpdPercent = 100;
+            appUpdDownloading = false;
+
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("ok", true);
+            out.put("appliedCommit", commit.optString("shortSha", ""));
+            out.put("commitSha", commit.optString("sha", ""));
+            out.put("message", commit.optString("message", ""));
+            out.put("filesUpdated", filesUpdated);
+            jsonNoStore(saida, out.toString());
+        } catch (Throwable t) {
+            apagarRecursivoAndroid(staging);
+            appUpdDownloading = false;
+            appUpdError = t.getMessage() == null ? "Falha ao aplicar atualizacao." : t.getMessage();
+            jsonErroNoStore(saida, 502, appUpdError);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    void tratarAppUpdateDownloadBinary(OutputStream saida) throws IOException {
+        if (contexto == null) {
+            jsonErroNoStore(saida, 500, "Contexto Android indisponivel.");
+            return;
+        }
+        if (appUpdDownloading) {
+            jsonErroNoStore(saida, 409, "Ja existe um download de atualizacao em andamento.");
+            return;
+        }
+        appUpdDownloading = true;
+        appUpdKind = "binary";
+        appUpdPercent = 0;
+        appUpdReceived = 0L;
+        appUpdTotal = 0L;
+        appUpdFileName = AtualizacaoApkProvider.NOME_APK;
+        appUpdError = null;
+
+        String repo = appUpdateRepoSlug();
+        HttpURLConnection c = null;
+        java.io.File apkTmp = null;
+        try {
+            org.json.JSONObject release = buscarReleaseAndroid(repo);
+            if (release == null || release.isNull("downloadUrl")) {
+                appUpdDownloading = false;
+                jsonErroNoStore(saida, 404, "Nenhum APK publicado nas Releases do GitHub ainda. Use 'Atualizar agora pelo app'.");
+                return;
+            }
+            String dlUrl = release.optString("downloadUrl", "");
+            long expectedSize = release.optLong("assetSize", 0L);
+            c = abrirConexaoGithubSegura(dlUrl, repo, "application/octet-stream", 120000);
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("Falha ao baixar APK do GitHub (HTTP " + code + ").");
+            long totalLen = c.getContentLengthLong();
+            appUpdTotal = totalLen > 0L ? totalLen : expectedSize;
+
+            java.io.File dest = AtualizacaoApkProvider.arquivoApkAtualizacao(contexto);
+            if (dest.getParentFile() != null) dest.getParentFile().mkdirs();
+            apkTmp = new java.io.File(dest.getParentFile(), "Roquetify-Update.apk.tmp");
+            byte[] buf = new byte[32768];
+            byte[] head = new byte[4];
+            int headRead = 0;
+            long received = 0L;
+            try (InputStream in = c.getInputStream(); java.io.FileOutputStream fos = new java.io.FileOutputStream(apkTmp)) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (headRead < 4) {
+                        int take = Math.min(4 - headRead, n);
+                        System.arraycopy(buf, 0, head, headRead, take);
+                        headRead += take;
+                    }
+                    received += n;
+                    if (received > APP_UPDATE_MAX_APK_BYTES) throw new IOException("APK excedeu limite de seguranca.");
+                    fos.write(buf, 0, n);
+                    appUpdReceived = received;
+                    appUpdPercent = appUpdTotal > 0L ? (int) Math.min(99L, (received * 100L) / appUpdTotal) : 50;
+                }
+            }
+            if (received < 512L * 1024L || headRead < 4 || head[0] != 0x50 || head[1] != 0x4b) {
+                throw new IOException("Arquivo APK baixado esta corrompido ou incompleto.");
+            }
+            if (dest.exists()) dest.delete();
+            if (!apkTmp.renameTo(dest)) throw new IOException("Nao foi possivel salvar o APK baixado.");
+            apkTmp = null;
+            appUpdPercent = 100;
+            appUpdDownloading = false;
+
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("ok", true);
+            out.put("fileName", release.optString("assetName", AtualizacaoApkProvider.NOME_APK));
+            out.put("version", release.optString("version", ""));
+            out.put("bytes", received);
+            jsonNoStore(saida, out.toString());
+        } catch (Throwable t) {
+            if (apkTmp != null && apkTmp.exists()) apkTmp.delete();
+            appUpdDownloading = false;
+            appUpdError = t.getMessage() == null ? "Falha ao baixar APK." : t.getMessage();
+            jsonErroNoStore(saida, 502, appUpdError);
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     // =========================================================================
