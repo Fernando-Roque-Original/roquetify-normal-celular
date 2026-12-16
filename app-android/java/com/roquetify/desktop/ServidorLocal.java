@@ -1329,13 +1329,16 @@ final class ServidorLocal {
             String canalJson = (ses != null && ses.channelTitle != null && !ses.channelTitle.isEmpty())
                     ? "\"" + escaparJson(ses.channelTitle) + "\""
                     : "null";
-            int poolSz = googlePoolEfetivo().size();
+            java.util.List<GoogleOAuthClient> gPoolStatus = googlePoolEfetivo();
+            int poolSz = gPoolStatus.size();
+            String activeLabel = poolSz > 0 && gPoolStatus.get(0).label != null ? gPoolStatus.get(0).label : "";
             boolean temRefresh = ses != null && ses.refreshToken != null && !ses.refreshToken.isEmpty();
             jsonNoStore(saida, "{\"connected\":" + (ses != null)
                     + ",\"redirectUri\":\"" + escaparJson(redirect) + "\""
                     + ",\"channelTitle\":" + canalJson
                     + ",\"hasDefaultClientId\":" + (poolSz > 0)
                     + ",\"poolSize\":" + poolSz
+                    + ",\"activeClientLabel\":\"" + escaparJson(activeLabel) + "\""
                     + ",\"hasRefreshToken\":" + temRefresh + "}");
             return;
         }
@@ -1917,6 +1920,29 @@ final class ServidorLocal {
         oauthContextoPersist = null;
     }
 
+    private static final String BUILTIN_GOOGLE_ID_XOR_HEX = "686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537";
+    private static final String BUILTIN_GOOGLE_SEC_XOR_HEX = "1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e";
+
+    private static String decodificarXor5aHex(String hex) {
+        if (hex == null || hex.isEmpty() || (hex.length() % 2) != 0) return "";
+        int len = hex.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return "";
+            out[i] = (byte) (((hi << 4) | lo) ^ 0x5A);
+        }
+        return new String(out, StandardCharsets.UTF_8);
+    }
+
+    private static GoogleOAuthClient obterGoogleClientEmbutido() {
+        String cid = decodificarXor5aHex(BUILTIN_GOOGLE_ID_XOR_HEX).trim();
+        String csec = decodificarXor5aHex(BUILTIN_GOOGLE_SEC_XOR_HEX).trim();
+        if (cid.length() < 12 || cid.matches(".*\\s.*")) return null;
+        return new GoogleOAuthClient(cid, csec, "Roquetify Oficial");
+    }
+
     static java.util.List<GoogleOAuthClient> googlePoolEfetivo() {
         java.util.List<GoogleOAuthClient> lista = new java.util.ArrayList<>();
         java.util.Set<String> vistos = new java.util.HashSet<>();
@@ -1929,6 +1955,12 @@ final class ServidorLocal {
         String single = oauthGoogleClientId == null ? "" : oauthGoogleClientId.trim();
         if (single.length() >= 12 && !single.matches(".*\\s.*") && vistos.add(single)) {
             lista.add(new GoogleOAuthClient(single, oauthGoogleClientSecret, "Padrao"));
+        }
+        if (lista.isEmpty()) {
+            GoogleOAuthClient embutido = obterGoogleClientEmbutido();
+            if (embutido != null) {
+                lista.add(embutido);
+            }
         }
         return lista;
     }
@@ -1971,6 +2003,10 @@ final class ServidorLocal {
             if (c != null && clientId.equals(c.clientId) && !c.clientSecret.isEmpty()) {
                 return c.clientSecret;
             }
+        }
+        GoogleOAuthClient embutido = obterGoogleClientEmbutido();
+        if (embutido != null && clientId.equals(embutido.clientId)) {
+            return embutido.clientSecret;
         }
         return "";
     }
@@ -3638,8 +3674,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.0";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-10T23:58:14Z";
+    private static final String APP_UPDATE_VERSION = "5.2.1";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T04:20:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -7245,7 +7281,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.0");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.1");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -7359,7 +7395,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.0");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.1");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }

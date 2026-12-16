@@ -6415,7 +6415,7 @@ export function createRoquetifyServer({
     if (url.pathname === "/api/ping") return sendJson(response, 200, {
       ok: true,
       servidor: "local",
-      versao: "5.2.0",
+      versao: "5.2.1",
       // *`node` diz ao JS que o servidor e' o `server.mjs` — e nao o Java.*
       node: true,
     });

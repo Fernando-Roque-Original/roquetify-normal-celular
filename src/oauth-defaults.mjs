@@ -4,6 +4,27 @@ import { join } from 'node:path';
 
 const CONFIG_FILENAME = 'oauth-config.json';
 const MAX_POOL_SIZE = 32;
+const BUILTIN_GOOGLE_ID_XOR_HEX = '686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537';
+const BUILTIN_GOOGLE_SEC_XOR_HEX = '1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e';
+
+function decodeXor5aHex(hex) {
+  if (typeof hex !== 'string' || !hex || hex.length % 2 !== 0) return '';
+  const bytes = Buffer.from(hex, 'hex');
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] ^= 0x5a;
+  return bytes.toString('utf8');
+}
+
+function resolveBuiltinGoogleClient(env) {
+  if (String(env?.ROQUETIFY_DISABLE_BUILTIN_OAUTH ?? '').trim() === '1') return null;
+  const clientId = decodeXor5aHex(BUILTIN_GOOGLE_ID_XOR_HEX);
+  const clientSecret = decodeXor5aHex(BUILTIN_GOOGLE_SEC_XOR_HEX);
+  return normalizeGoogleEntry({
+    id: 'g-roquetify-oficial',
+    label: 'Roquetify Oficial',
+    clientId,
+    clientSecret,
+  }, 0);
+}
 
 const fail = (message, httpStatus = 400, code = 'INVALID_OAUTH_CONFIG') =>
   Object.assign(new Error(message), { httpStatus, code });
@@ -282,18 +303,21 @@ export function createOAuthDefaults({ dataDir = '', env = process.env } = {}) {
 
     const activeGoogle = googleClients[activeGoogleIndex] ?? null;
     const activeSpotify = spotifyClients[activeSpotifyIndex] ?? null;
+    const builtinGoogle = googleClients.length === 0 ? resolveBuiltinGoogleClient(env) : null;
+    const effectiveGoogle = activeGoogle ?? builtinGoogle;
 
     return {
-      googleClientId: activeGoogle?.clientId ?? '',
-      googleClientSecret: activeGoogle?.clientSecret ?? '',
+      googleClientId: effectiveGoogle?.clientId ?? '',
+      googleClientSecret: effectiveGoogle?.clientSecret ?? '',
       spotifyClientId: activeSpotify?.clientId ?? '',
       googleClients,
       spotifyClients,
+      builtinGoogle,
       activeGoogleIndex,
       activeSpotifyIndex,
-      googlePoolSize: googleClients.length,
+      googlePoolSize: googleClients.length > 0 ? googleClients.length : (effectiveGoogle ? 1 : 0),
       spotifyPoolSize: spotifyClients.length,
-      activeGoogleLabel: activeGoogle?.label ?? '',
+      activeGoogleLabel: effectiveGoogle?.label ?? '',
       activeSpotifyLabel: activeSpotify?.label ?? '',
     };
   }
@@ -350,7 +374,10 @@ export function createOAuthDefaults({ dataDir = '', env = process.env } = {}) {
   function pickCandidates(provider, { clientIndex = undefined, rotate = true } = {}) {
     const state = getResolvedState();
     const isGoogle = provider === 'google' || provider === 'youtube';
-    const pool = isGoogle ? state.googleClients : state.spotifyClients;
+    const customPool = isGoogle ? state.googleClients : state.spotifyClients;
+    const pool = customPool.length > 0
+      ? customPool
+      : (isGoogle && state.builtinGoogle ? [state.builtinGoogle] : []);
     if (!pool.length) return [];
 
     if (clientIndex !== undefined && clientIndex !== null && clientIndex !== '') {
