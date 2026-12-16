@@ -4,9 +4,9 @@ import { join } from 'node:path';
 
 const CONFIG_FILENAME = 'oauth-config.json';
 const MAX_POOL_SIZE = 32;
-const BUILTIN_GOOGLE_ID_XOR_HEX = '686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537';
-const BUILTIN_GOOGLE_SEC_XOR_HEX = '1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e';
+const BUILTIN_GOOGLE_ID_XOR_HEX = '686e62686b6d636d6b6d6c6a773e382e2f623c3c2c2f3c68376e2b3f6a282f3e696f3c6f3e692e38316a6e3537743b2a2a29743d35353d363f2f293f283935342e3f342e74393537';
 const BUILTIN_SPOTIFY_ID_XOR_HEX = '6c6f386d6a626a6d693c396a6e626a3f3b63683b6a6d6d686969393b626d383e';
+export const BUILTIN_GOOGLE_TOKEN_PROXY_URL = 'https://roquetify-oauth.vercel.app/google/token';
 
 function decodeXor5aHex(hex) {
   if (typeof hex !== 'string' || !hex || hex.length % 2 !== 0) return '';
@@ -15,15 +15,19 @@ function decodeXor5aHex(hex) {
   return bytes.toString('utf8');
 }
 
+export function isBuiltinGoogleClientId(clientId) {
+  if (typeof clientId !== 'string' || !clientId.trim()) return false;
+  return clientId.trim() === decodeXor5aHex(BUILTIN_GOOGLE_ID_XOR_HEX);
+}
+
 function resolveBuiltinGoogleClient(env) {
   if (String(env?.ROQUETIFY_DISABLE_BUILTIN_OAUTH ?? '').trim() === '1') return null;
   const clientId = decodeXor5aHex(BUILTIN_GOOGLE_ID_XOR_HEX);
-  const clientSecret = decodeXor5aHex(BUILTIN_GOOGLE_SEC_XOR_HEX);
   return normalizeGoogleEntry({
     id: 'g-roquetify-oficial',
     label: 'Roquetify Oficial',
     clientId,
-    clientSecret,
+    clientSecret: '',
   }, 0);
 }
 

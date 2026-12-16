@@ -1,4 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
+import { BUILTIN_GOOGLE_TOKEN_PROXY_URL, isBuiltinGoogleClientId } from './oauth-defaults.mjs';
 
 const COOKIE_NAME = 'roquetify_yt_session';
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -438,9 +439,18 @@ export function createYouTubeAuth({
   now = () => Date.now(),
   sessionStore = null,
   offline: defaultOffline = Boolean(sessionStore),
+  tokenProxyUrl = process.env.ROQUETIFY_GOOGLE_TOKEN_PROXY_URL || BUILTIN_GOOGLE_TOKEN_PROXY_URL,
 } = {}) {
   const pending = new Map();
   const sessions = new Map();
+
+  function resolveTokenEndpoint(clientId, clientSecret) {
+    if (!clientSecret && isBuiltinGoogleClientId(clientId)) {
+      const proxyHref = safeHttpsUrl(tokenProxyUrl);
+      if (proxyHref) return proxyHref;
+    }
+    return 'https://oauth2.googleapis.com/token';
+  }
 
   function persistSessions() {
     if (!sessionStore || typeof sessionStore.save !== 'function') return;
@@ -471,6 +481,7 @@ export function createYouTubeAuth({
       const loaded = sessionStore.load();
       if (!Array.isArray(loaded)) return;
       const current = now();
+      let scrubbedLegacySecret = false;
       for (const raw of loaded) {
         if (sessions.size >= MAX_ACTIVE_ENTRIES) break;
         if (!raw || typeof raw.sessionId !== 'string' || !raw.sessionId) continue;
@@ -480,16 +491,23 @@ export function createYouTubeAuth({
         const sessionExpiresAt = Number(raw.sessionExpiresAt ?? (refreshToken ? current + SESSION_PERSISTENT_TTL_MS : expiresAt));
         if (!refreshToken && (!Number.isFinite(expiresAt) || expiresAt <= current)) continue;
         if (Number.isFinite(sessionExpiresAt) && sessionExpiresAt <= current) continue;
+        const rawClientId = typeof raw.clientId === 'string' ? raw.clientId : '';
+        const rawClientSecret = typeof raw.clientSecret === 'string' ? raw.clientSecret : '';
+        const shouldScrubSecret = Boolean(rawClientSecret) && (
+          isBuiltinGoogleClientId(rawClientId) || rawClientId.startsWith('248217971760-l6atu')
+        );
+        if (shouldScrubSecret) scrubbedLegacySecret = true;
         sessions.set(raw.sessionId, {
           accessToken: raw.accessToken,
           refreshToken,
-          clientId: typeof raw.clientId === 'string' ? raw.clientId : '',
-          clientSecret: typeof raw.clientSecret === 'string' ? raw.clientSecret : '',
+          clientId: rawClientId,
+          clientSecret: shouldScrubSecret ? '' : rawClientSecret,
           expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
           sessionExpiresAt: Number.isFinite(sessionExpiresAt) ? sessionExpiresAt : current + SESSION_PERSISTENT_TTL_MS,
           channelTitle: typeof raw.channelTitle === 'string' && raw.channelTitle ? raw.channelTitle : null,
         });
       }
+      if (scrubbedLegacySecret) persistSessions();
     } catch {
       // Corrupted or unavailable store starts empty cleanly.
     }
@@ -546,7 +564,7 @@ export function createYouTubeAuth({
       }
       let response;
       try {
-        response = await fetchImpl('https://oauth2.googleapis.com/token', {
+        response = await fetchImpl(resolveTokenEndpoint(session.clientId, session.clientSecret), {
           method: 'POST',
           headers: {
             'content-type': 'application/x-www-form-urlencoded',
@@ -733,7 +751,7 @@ export function createYouTubeAuth({
 
     let tokenData;
     try {
-      const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+      const response = await fetchImpl(resolveTokenEndpoint(entry.clientId, entry.clientSecret), {
         method: 'POST',
         headers: {
           'content-type': 'application/x-www-form-urlencoded',

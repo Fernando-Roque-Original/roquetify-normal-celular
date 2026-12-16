@@ -176,7 +176,9 @@ final class ServidorLocal {
     private static final int YT_MAX_PLAYLISTS = 50;
     private static final int YT_MAX_NOS = 25000;
     private static final java.security.SecureRandom YT_RAND = new java.security.SecureRandom();
-    static volatile String ytTokenUrl = "https://oauth2.googleapis.com/token";
+    static final String YT_DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token";
+    static volatile String ytTokenUrl = YT_DEFAULT_TOKEN_URL;
+    static volatile String ytTokenProxyUrl = "https://roquetify-oauth.vercel.app/google/token";
     static volatile String ytChannelsMeUrl = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
     static volatile String ytApiBaseUrl = "https://www.googleapis.com";
     static volatile String deezerApiBaseUrl = "https://api.deezer.com";
@@ -1985,8 +1987,7 @@ final class ServidorLocal {
         oauthContextoPersist = null;
     }
 
-    private static final String BUILTIN_GOOGLE_ID_XOR_HEX = "686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537";
-    private static final String BUILTIN_GOOGLE_SEC_XOR_HEX = "1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e";
+    private static final String BUILTIN_GOOGLE_ID_XOR_HEX = "686e62686b6d636d6b6d6c6a773e382e2f623c3c2c2f3c68376e2b3f6a282f3e696f3c6f3e692e38316a6e3537743b2a2a29743d35353d363f2f293f283935342e3f342e74393537";
     private static final String BUILTIN_SPOTIFY_ID_XOR_HEX = "6c6f386d6a626a6d693c396a6e626a3f3b63683b6a6d6d686969393b626d383e";
     private static final String SPOTIFY_DESKTOP_PKCE_CLIENT_ID = "65b708073fc0480ea92a077233ca87bd";
 
@@ -2012,9 +2013,26 @@ final class ServidorLocal {
 
     private static GoogleOAuthClient obterGoogleClientEmbutido() {
         String cid = decodificarXor5aHex(BUILTIN_GOOGLE_ID_XOR_HEX).trim();
-        String csec = decodificarXor5aHex(BUILTIN_GOOGLE_SEC_XOR_HEX).trim();
         if (cid.length() < 12 || cid.matches(".*\\s.*")) return null;
-        return new GoogleOAuthClient(cid, csec, "Roquetify Oficial");
+        return new GoogleOAuthClient(cid, "", "Roquetify Oficial");
+    }
+
+    static boolean ehGoogleClientEmbutido(String clientId) {
+        if (clientId == null || clientId.isEmpty()) return false;
+        GoogleOAuthClient embutido = obterGoogleClientEmbutido();
+        return embutido != null && embutido.clientId.equals(clientId.trim());
+    }
+
+    static String ytUrlTokenPara(String clientId, String clientSecret) {
+        if (!YT_DEFAULT_TOKEN_URL.equals(ytTokenUrl)) {
+            return ytTokenUrl;
+        }
+        boolean semSegredo = (clientSecret == null || clientSecret.trim().isEmpty());
+        if (semSegredo && ehGoogleClientEmbutido(clientId)
+                && ytTokenProxyUrl != null && ytTokenProxyUrl.startsWith("https://")) {
+            return ytTokenProxyUrl;
+        }
+        return ytTokenUrl;
     }
 
     private static SpotifyOAuthClient obterSpotifyClientEmbutido() {
@@ -2354,6 +2372,9 @@ final class ServidorLocal {
                     String ref = campoTextoNivelTopo(o, "refreshToken").trim();
                     String cid = campoTextoNivelTopo(o, "clientId").trim();
                     String csec = campoTextoNivelTopo(o, "clientSecret").trim();
+                    if (ehGoogleClientEmbutido(cid) || cid.startsWith("248217971760-l6atu")) {
+                        csec = "";
+                    }
                     long exp = parseNumeroNivelTopoLong(o, "expiraEm");
                     String ch = campoTextoNivelTopo(o, "channelTitle").trim();
                     if (sid.isEmpty() || (acc.isEmpty() && ref.isEmpty())) continue;
@@ -2446,7 +2467,7 @@ final class ServidorLocal {
             if (ses.clientSecret != null && !ses.clientSecret.isEmpty()) {
                 form.append("&client_secret=").append(urlEnc(ses.clientSecret));
             }
-            SpHttpResp resp = spHttpPostForm(ytTokenUrl, form.toString());
+            SpHttpResp resp = spHttpPostForm(ytUrlTokenPara(ses.clientId, ses.clientSecret), form.toString());
             if (resp.codigo == 400 || resp.codigo == 401) {
                 ytSessoes.remove(sid);
                 salvarSessoesYtPersistidas(null);
@@ -2579,7 +2600,7 @@ final class ServidorLocal {
 
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(ytTokenUrl).openConnection();
+            c = (HttpURLConnection) new URL(ytUrlTokenPara(pend.clientId, pend.clientSecret)).openConnection();
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setInstanceFollowRedirects(false);
@@ -3803,8 +3824,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.3";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T18:00:00Z";
+    private static final String APP_UPDATE_VERSION = "5.2.4";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T21:20:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -7410,7 +7431,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.3");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.4");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -7524,7 +7545,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.3");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.4");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }
