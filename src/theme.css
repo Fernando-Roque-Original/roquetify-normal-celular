@@ -2382,34 +2382,29 @@ button#skip-silence-toggle[aria-pressed="true"] {
   position: relative;
   border-radius: 12px;
   padding: 8px 14px;
-  background-image: linear-gradient(
-    90deg,
-    var(--veu-forte, rgba(255, 255, 255, 0.15)) 0%,
-    var(--veu-forte, rgba(255, 255, 255, 0.15)) var(--progresso-verso, 0%),
-    var(--veu-suave, rgba(255, 255, 255, 0.04)) var(--progresso-verso, 0%),
-    var(--veu-suave, rgba(255, 255, 255, 0.04)) 100%
-  );
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
+  background-color: var(--veu-suave, rgba(255, 255, 255, 0.06));
+  background-image: none;
 }
 
 .lyrics-line.is-active::before {
   content: "";
   position: absolute;
+  top: auto;
   right: 12px;
-  bottom: 0;
-  left: 12px;
-  height: 2px;
+  bottom: 7px;
+  left: auto;
+  width: 44px;
+  height: 2.5px;
   border-radius: 999px;
   background-image: linear-gradient(
     90deg,
     var(--brand, #1ed760) 0%,
     var(--brand, #1ed760) var(--progresso-verso, 0%),
-    transparent var(--progresso-verso, 0%),
-    transparent 100%
+    rgba(255, 255, 255, 0.16) var(--progresso-verso, 0%),
+    rgba(255, 255, 255, 0.16) 100%
   );
   pointer-events: none;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .lyrics-word {
@@ -3556,37 +3551,33 @@ html[data-theme="mint"] body[data-disco="redondo"] #vitrine .vitrine-disco::befo
 .vitrine-letra .lyrics-line.is-active,
 .vitrine-letra.is-browsing .lyrics-line.is-active,
 .vitrine-letra:hover .lyrics-line.is-active {
-  background-color: rgba(255, 255, 255, 0.05);
-  background-image: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.22) 0%,
-    rgba(255, 255, 255, 0.22) var(--progresso-verso, 0%),
-    rgba(255, 255, 255, 0.05) var(--progresso-verso, 0%),
-    rgba(255, 255, 255, 0.05) 100%
-  );
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  border-color: rgba(255, 255, 255, 0.26);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.30);
+  background-color: rgba(255, 255, 255, 0.08);
+  background-image: none;
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.22);
   color: #ffffff;
 }
 
 html[data-theme="hazy"] .vitrine-letra .lyrics-line.is-active,
 html[data-theme="paper"] .vitrine-letra .lyrics-line.is-active,
 html[data-theme="mint"] .vitrine-letra .lyrics-line.is-active {
-  background-color: rgba(0, 0, 0, 0.03);
+  background-color: rgba(0, 0, 0, 0.045);
+  background-image: none;
+  border-color: rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px rgba(0, 0, 0, 0.08);
+  color: var(--text);
+}
+
+html[data-theme="hazy"] .lyrics-line.is-active::before,
+html[data-theme="paper"] .lyrics-line.is-active::before,
+html[data-theme="mint"] .lyrics-line.is-active::before {
   background-image: linear-gradient(
     90deg,
-    rgba(0, 0, 0, 0.13) 0%,
-    rgba(0, 0, 0, 0.13) var(--progresso-verso, 0%),
-    rgba(0, 0, 0, 0.03) var(--progresso-verso, 0%),
-    rgba(0, 0, 0, 0.03) 100%
+    var(--brand, #1ed760) 0%,
+    var(--brand, #1ed760) var(--progresso-verso, 0%),
+    rgba(0, 0, 0, 0.14) var(--progresso-verso, 0%),
+    rgba(0, 0, 0, 0.14) 100%
   );
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  border-color: rgba(0, 0, 0, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 8px 20px rgba(0, 0, 0, 0.10);
-  color: var(--text);
 }
 
 /* 20.3 Estúdio Glass embutido na Vitrine (Equalizador + Espectro + Velocidade & Tom) */
@@ -5147,36 +5138,59 @@ body[data-disco="redondo"] #vitrine .vitrine-disco::after {
   cursor: pointer;
 }
 
-.lyrics-line[data-sincronizada="true"][data-tempo-fmt] {
-  padding-right: 58px;
+.lyrics-line[data-sincronizada="true"][data-tempo-fmt],
+.vitrine-letra .lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt],
+.vitrine-letra.is-browsing .lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt],
+.vitrine-letra:hover .lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt] {
+  padding-right: 68px;
 }
 
-.lyrics-line[data-sincronizada="true"][data-tempo-fmt]::after {
+.vitrine-letra .lyrics-line.is-active:not([data-tempo-fmt])::after {
+  animation: none;
+  opacity: 0;
+  content: none;
+}
+
+.lyrics-line[data-sincronizada="true"][data-tempo-fmt]::after,
+.vitrine-letra .lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt]::after {
   content: attr(data-tempo-fmt);
   position: absolute;
+  inset: auto;
+  left: auto;
+  bottom: auto;
   top: 50%;
   right: 12px;
+  width: max-content;
+  height: auto;
+  animation: none;
   transform: translateY(-50%);
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(14, 17, 26, 0.88);
-  color: #ffffff;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 0.68rem;
-  font-weight: 700;
+  font-size: 0.64rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.3;
+  line-height: 1.25;
   letter-spacing: 0.02em;
   opacity: 0;
   pointer-events: none;
   transition: opacity 150ms ease;
 }
 
+.lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt]::after,
+.vitrine-letra .lyrics-line.is-active[data-sincronizada="true"][data-tempo-fmt]::after {
+  top: 7px;
+  transform: none;
+  opacity: 0.72;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .lyrics-line[data-sincronizada="true"][data-tempo-fmt]:hover::after,
   .lyrics-line[data-sincronizada="true"][data-tempo-fmt]:focus-visible::after {
-    opacity: 1;
+    opacity: 0.88;
   }
 }
 
@@ -5805,9 +5819,9 @@ html[data-theme="mint"] .lan-sync-card {
 html[data-theme="hazy"] .lyrics-line[data-sincronizada="true"][data-tempo-fmt]::after,
 html[data-theme="paper"] .lyrics-line[data-sincronizada="true"][data-tempo-fmt]::after,
 html[data-theme="mint"] .lyrics-line[data-sincronizada="true"][data-tempo-fmt]::after {
-  background: rgba(20, 24, 34, 0.90);
-  color: #ffffff;
-  border-color: rgba(0, 0, 0, 0.16);
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--subtext);
+  border-color: rgba(0, 0, 0, 0.12);
 }
 
 html[data-theme="hazy"] body[data-disco="redondo"] #vitrine .vitrine-disco::after,

@@ -298,7 +298,7 @@ export function createSpotifyAuth({ clientId: configuredClientId = '', fetchImpl
       const m = /^spotify:playlist:([A-Za-z0-9]{22})$/.exec(uri);
       if (!m) continue;
       const pid = m[1];
-      if (seen.has(pid)) continue;
+      if (pid === '37i9dQZF1FgnTBfUlzkeKt' || seen.has(pid)) continue;
       seen.add(pid);
       const rawSources = Array.isArray(d?.images?.items?.[0]?.sources)
         ? d.images.items[0].sources

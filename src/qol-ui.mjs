@@ -1258,7 +1258,23 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
         ? 'Google e Spotify conectados'
         : youtubeConectado
           ? 'Conectar Spotify (2/2)'
-          : 'Conectar Google + Spotify (1 clique)';
+          : spotifyConectado
+            ? 'Spotify conectado · Entrar com Google (2/2)'
+            : 'Conectar Google + Spotify (1 clique)';
+    }
+    const cfgSpBtn = byId('config-abrir-spotify');
+    if (cfgSpBtn) {
+      const spSpan = cfgSpBtn.querySelector?.('span') || cfgSpBtn;
+      spSpan.textContent = spotifyConectado
+        ? `Spotify conectado${spotifyContaNome ? ` (${spotifyContaNome})` : ''} · Ver playlists`
+        : 'Conectar com Spotify (1 clique)';
+    }
+    const cfgYtBtn = byId('config-abrir-google');
+    if (cfgYtBtn) {
+      const ytSpan = cfgYtBtn.querySelector?.('span') || cfgYtBtn;
+      ytSpan.textContent = youtubeConectado
+        ? `Google conectado${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''} · Ver playlists`
+        : 'Entrar com Google / YouTube (1 clique)';
     }
     if (!configContasStatus) return;
     if (youtubeConectado && spotifyConectado) {
@@ -1396,6 +1412,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
         input.value = pl.url || urlDeItem(pl);
         file.value = '';
         inspect.click();
+        status?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       });
       lista.append(btn);
     }
@@ -1542,7 +1559,9 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     if (pubCb) pubCb.checked = false;
     input.value = 'https://open.spotify.com/collection/tracks';
     file.value = '';
+    if (connectStatus) connectStatus.textContent = 'Carregando suas Músicas Curtidas do Spotify… Confira a prévia abaixo para importar.';
     inspect.click();
+    status?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   });
   async function carregarPlaylistsUsuarioSpotify() {
     const handle = spUserInput?.value?.trim() || '';
@@ -1735,7 +1754,9 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   ytImportLikedBtn?.addEventListener('click', () => {
     input.value = 'https://www.youtube.com/playlist?list=LL';
     file.value = '';
+    if (ytStatus) ytStatus.textContent = 'Carregando seus Vídeos/Músicas com Gostei… Confira a prévia abaixo para importar.';
     inspect.click();
+    status?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   });
   ytSaveDefaultBtn?.addEventListener('click', async () => {
     const id = ytClientId?.value?.trim() || '';
@@ -1793,15 +1814,42 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   });
   function cancel(clearToken = true) { generation++; controller?.abort(); controller = null; revokePlaylistSyncImport(prepared?.verification); if (clearToken) token.value = ''; inspect.disabled = false; }
   function clearPreview() { revokePlaylistSyncImport(prepared?.verification); prepared = null; updatePlan = null; syncAck.checked = false; syncGroup.hidden = true; preview.replaceChildren(); confirm.disabled = true; confirm.textContent = 'Importar para biblioteca'; name.value = ''; }
-  function openImport(reference = null, targetId = null, { foco = '' } = {}) {
+  function openImport(reference = null, targetId = null, { foco = '', acaoDireta = false } = {}) {
     const sourceDlg = byId('source-dialog');
     if (sourceDlg?.open) sourceDlg.close();
     cancel(); clearPreview(); preferredId = targetId; input.value = reference?.url || ''; file.value = '';
     status.textContent = 'Cole um link de playlist ou selecione um arquivo JSON/CSV.';
     if (!dialog.open) dialog.showModal();
-    void refreshConnection();
-    void refreshYouTubeConnection();
+    const spReady = refreshConnection();
+    const ytReady = refreshYouTubeConnection();
     void carregarConfigOAuth();
+    void spReady.then((spOk) => {
+      if (spOk) {
+        const jaTemLista = Boolean(spPicker && !spPicker.hidden && spPicker.querySelector?.('.youtube-picker-grid'));
+        if (!jaTemLista || foco === 'spotify') {
+          void carregarPlaylistsSpotify();
+        }
+        if (acaoDireta && foco === 'spotify') {
+          notify(`Spotify conectado${spotifyContaNome ? ` (${spotifyContaNome})` : ''} — escolha uma playlist ou Músicas Curtidas para importar.`);
+        }
+      } else if (acaoDireta && foco === 'spotify' && (spotifyHasDefault || spotifyPoolSize > 0)) {
+        const spBtn = byId('spotify-connect');
+        if (spBtn && !spBtn.hidden && !spBtn.disabled) spBtn.click();
+      }
+    });
+    void ytReady.then((ytOk) => {
+      if (ytOk) {
+        const jaTemListaYt = Boolean(ytPicker && !ytPicker.hidden && ytPicker.querySelector?.('.youtube-picker-grid'));
+        if (!jaTemListaYt || foco === 'google') {
+          void carregarPlaylistsYouTube();
+        }
+        if (acaoDireta && foco === 'google') {
+          notify(`Google conectado${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''} — escolha uma playlist para importar.`);
+        }
+      } else if (acaoDireta && foco === 'google' && (googleHasDefault || googlePoolSize > 0)) {
+        if (ytConnectBtn && !ytConnectBtn.hidden && !ytConnectBtn.disabled) ytConnectBtn.click();
+      }
+    });
     if (foco === 'google') {
       byId('google-connect-box')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
       const alvo = (!ytConnectBtn?.hidden && ytConnectBtn) || (!ytLoadBtn?.hidden && ytLoadBtn) || ytChannelInput || input;
@@ -1818,8 +1866,8 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   byId('playlist-import-open')?.addEventListener('click', () => openImport());
   byId('topbar-contas-importar')?.addEventListener('click', () => openImport());
   byId('sidebar-importar-playlist')?.addEventListener('click', () => openImport());
-  byId('config-abrir-google')?.addEventListener('click', () => openImport(null, null, { foco: 'google' }));
-  byId('config-abrir-spotify')?.addEventListener('click', () => openImport(null, null, { foco: 'spotify' }));
+  byId('config-abrir-google')?.addEventListener('click', () => openImport(null, null, { foco: 'google', acaoDireta: true }));
+  byId('config-abrir-spotify')?.addEventListener('click', () => openImport(null, null, { foco: 'spotify', acaoDireta: true }));
   byId('playlist-sync').addEventListener('click', () => {
     const playlist = currentPlaylist();
     if (playlist?.origin) openImport(playlist.origin, playlist.id);
@@ -1998,6 +2046,10 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
         confirm.textContent = 'Atualizar playlist existente';
       } else if (!reference) confirm.textContent = 'Importar como nova playlist';
       confirm.disabled = updatePlan ? !syncAck.checked : result.tracks.length === 0;
+      if (!confirm.disabled || (syncGroup && !syncGroup.hidden)) {
+        (confirm || status)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        if (!confirm.disabled) confirm?.focus?.({ preventScroll: true });
+      }
     } catch (error) {
       if (current === generation && error.name !== 'AbortError') status.textContent = error.message || 'Não foi possível ler a playlist.';
     } finally {

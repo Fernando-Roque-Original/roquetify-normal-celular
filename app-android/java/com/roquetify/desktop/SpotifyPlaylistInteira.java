@@ -677,7 +677,7 @@ public class SpotifyPlaylistInteira {
             String uri = d.optString("uri", "");
             if (uri.isEmpty()) uri = wrap.optString("_uri", wrap.optString("uri", ""));
             String pid = idDeUriSpotify(uri, "playlist");
-            if (pid.isEmpty() || !vistos.add(pid)) continue;
+            if (pid.isEmpty() || "37i9dQZF1FgnTBfUlzkeKt".equals(pid) || !vistos.add(pid)) continue;
             String title = d.optString("name", "").trim();
             if (title.isEmpty()) title = "Playlist Spotify";
             String capa = "";
