@@ -1234,7 +1234,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   const conectarAmbasBtn = byId('conectar-ambas-contas');
   const topbarContasDot = byId('topbar-contas-dot'), configContasStatus = byId('config-contas-status');
   let controller, generation = 0, prepared = null, updatePlan = null, preferredId = null;
-  let spotifyConectado = false, youtubeConectado = false, youtubeCanalTitulo = '';
+  let spotifyConectado = false, spotifyContaNome = '', youtubeConectado = false, youtubeCanalTitulo = '';
   let spotifyHasDefault = false, spotifyPoolSize = 0, googleHasDefault = false, googlePoolSize = 0;
   let encadearSpotifyAposGoogle = false;
   let oauthPollTimer = null, oauthPollToken = 0;
@@ -1252,7 +1252,9 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
   function atualizarIndicadoresContas() {
     if (topbarContasDot) topbarContasDot.hidden = !(spotifyConectado || youtubeConectado);
     if (conectarAmbasBtn) {
-      conectarAmbasBtn.textContent = (youtubeConectado && spotifyConectado)
+      const spanAmbas = conectarAmbasBtn.querySelector?.('span');
+      const alvoTexto = spanAmbas || conectarAmbasBtn;
+      alvoTexto.textContent = (youtubeConectado && spotifyConectado)
         ? 'Google e Spotify conectados'
         : youtubeConectado
           ? 'Conectar Spotify (2/2)'
@@ -1260,11 +1262,11 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
     }
     if (!configContasStatus) return;
     if (youtubeConectado && spotifyConectado) {
-      configContasStatus.textContent = `Contas conectadas: Google${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''} e Spotify. Clique abaixo para abrir e importar suas playlists.`;
+      configContasStatus.textContent = `Contas conectadas: Google${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''} e Spotify${spotifyContaNome ? ` (${spotifyContaNome})` : ''}. Clique abaixo para abrir e importar suas playlists.`;
     } else if (youtubeConectado) {
       configContasStatus.textContent = `Conta Google conectada${youtubeCanalTitulo ? ` (${youtubeCanalTitulo})` : ''}. Conecte também o Spotify ou importe links públicos sem login.`;
     } else if (spotifyConectado) {
-      configContasStatus.textContent = 'Conta Spotify conectada nesta sessão. Conecte também sua conta Google (YouTube) ou importe links públicos sem login.';
+      configContasStatus.textContent = `Conta Spotify conectada${spotifyContaNome ? ` (${spotifyContaNome})` : ''} nesta sessão. Conecte também sua conta Google (YouTube) ou importe links públicos sem login.`;
     } else {
       configContasStatus.textContent = 'Conecte sua conta Google (YouTube) ou Spotify para listar e importar suas playlists, ou importe links públicos sem login.';
     }
@@ -1450,6 +1452,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       const data = await response.json();
       const connected = response.ok && data.connected === true;
       spotifyConectado = connected;
+      spotifyContaNome = connected ? String(data?.accountName || '') : '';
       spotifyHasDefault = Boolean(data?.hasDefaultClientId);
       spotifyPoolSize = Number(data?.poolSize) || (spotifyHasDefault ? 1 : 0);
       if (data?.redirectUri && byId('spotify-redirect-uri')) byId('spotify-redirect-uri').textContent = data.redirectUri;
@@ -1460,9 +1463,9 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       if (!connected && spPicker) { spPicker.hidden = true; spPicker.replaceChildren?.(); }
       const etiquetaPool = data?.activeClientLabel ? ` (${data.activeClientLabel})` : '';
       connectStatus.textContent = connected
-        ? 'Spotify conectado. Clique em "Minhas playlists", "Músicas curtidas" ou cole qualquer link do Spotify.'
+        ? `Spotify conectado${spotifyContaNome ? ` (${spotifyContaNome})` : ''}. Clique em "Minhas playlists", "Músicas curtidas" ou cole qualquer link do Spotify.`
         : (spotifyHasDefault || spotifyPoolSize > 0)
-          ? `Pronto para conectar em 1 clique${etiquetaPool} — ou busque playlists públicas por @usuário abaixo sem login.`
+          ? `Pronto para entrar com Spotify em 1 clique${etiquetaPool} — ou busque playlists públicas por @usuário abaixo sem login.`
           : 'Playlists públicas, álbuns, faixas, artistas, @usuário, busca @sp e arquivos CSV já funcionam direto sem login — conecte o Spotify abaixo apenas para listas privadas.';
       atualizarIndicadoresContas();
       return connected;

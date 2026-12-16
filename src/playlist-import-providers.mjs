@@ -330,6 +330,7 @@ const PATHFINDER_HASH_PLAYLIST_ALT = "9d10e82a075b6d371a5a8161fc8b1b802ca55971d5
 const PATHFINDER_HASH_ALBUM = "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f";
 const PATHFINDER_HASH_TRACK = "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b";
 const PATHFINDER_HASH_SEARCH = "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc";
+const PATHFINDER_HASH_LIBRARY_TRACKS = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
 const PATHFINDER_URL = "https://api-partner.spotify.com/pathfinder/v2/query";
 const SPOTIFY_ANON_CACHE_TTL_MS = 20 * 60 * 1000;
 let cachedSpotifyAnon = { token: "", expiresAt: 0 };
@@ -338,6 +339,7 @@ const dynamicPathfinderHashes = {
   getAlbum: "",
   getTrack: "",
   searchDesktop: "",
+  fetchLibraryTracks: "",
   refreshedAt: 0,
 };
 
@@ -546,7 +548,7 @@ async function atualizarHashesPathfinder(fetchImpl, sinal) {
       const jsResp = await fetchImpl(scriptUrl, { signal: sinal });
       if (!jsResp.ok) continue;
       const js = await jsResp.text();
-      for (const m of js.matchAll(/"(fetchPlaylist|getAlbum|getTrack|searchDesktop)","query","([0-9a-f]{64})"/g)) {
+      for (const m of js.matchAll(/"(fetchPlaylist|getAlbum|getTrack|searchDesktop|fetchLibraryTracks)","query","([0-9a-f]{64})"/g)) {
         dynamicPathfinderHashes[m[1]] = m[2];
       }
       if (!dynamicPathfinderHashes.searchDesktop) {
@@ -763,6 +765,153 @@ async function paginaDoPathfinder(id, offset, limit, accessToken, fetchImpl, sin
     total: Number.isFinite(conteudo.totalCount) ? conteudo.totalCount : null,
     itens: Array.isArray(conteudo.items) ? conteudo.items : [],
   };
+}
+
+async function importarCurtidasSpotifyPathfinder(accessToken, fetchImpl, signal, timeoutMs, onProgress) {
+  const sinalComLimite = () => {
+    const limite = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, limite]) : limite;
+  };
+  const MAX_SAVED_PAGES = 20;
+  const LIMIT = 50;
+  const tracks = [];
+  const warnings = [];
+  let total = null;
+  for (let pageIndex = 0; pageIndex < MAX_SAVED_PAGES; pageIndex += 1) {
+    checkCancelled(signal);
+    const offset = pageIndex * LIMIT;
+    const dados = await consultarPathfinder(
+      "fetchLibraryTracks",
+      [PATHFINDER_HASH_LIBRARY_TRACKS],
+      { offset, limit: LIMIT },
+      accessToken,
+      fetchImpl,
+      sinalComLimite()
+    );
+    checkCancelled(signal);
+    const pageObj = dados?.data?.me?.library?.tracks;
+    if (!pageObj || !Array.isArray(pageObj.items)) {
+      if (pageIndex === 0) throw failure("Não foi possível consultar Músicas Curtidas via Pathfinder.", "INVALID_RESPONSE");
+      break;
+    }
+    if (Number.isSafeInteger(pageObj.totalCount) && pageObj.totalCount >= 0 && total === null) {
+      total = pageObj.totalCount;
+    }
+    if (!pageObj.items.length) break;
+    for (const entry of pageObj.items) {
+      const trackWrap = entry?.track;
+      const d = trackWrap?.data;
+      const uri = String(trackWrap?._uri || trackWrap?.uri || d?.uri || "");
+      const tid = /^spotify:track:([A-Za-z0-9]{22})$/.exec(uri)?.[1] || "";
+      const artists = (d?.artists?.items ?? [])
+        .map((a) => String(a?.profile?.name ?? a?.name ?? "").trim())
+        .filter(Boolean);
+      const sources = Array.isArray(d?.albumOfTrack?.coverArt?.sources) ? d.albumOfTrack.coverArt.sources : [];
+      const images = sources
+        .filter((s) => s && typeof s.url === "string" && s.url)
+        .map((s) => ({ url: s.url, width: s.width ?? s.maxWidth, height: s.height ?? s.maxHeight }));
+      const durMs = Number(d?.duration?.totalMilliseconds ?? d?.trackDuration?.totalMilliseconds ?? 0);
+      const mapped = mapTrack({
+        item: tid && d?.name ? {
+          id: tid,
+          name: String(d.name),
+          artists: artists.map((name) => ({ name })),
+          duration_ms: Number.isFinite(durMs) && durMs > 0 ? durMs : undefined,
+          album: { images },
+        } : null,
+      }, "spotify", tracks.length, warnings);
+      tracks.push(mapped);
+    }
+    onProgress?.({ provider: "spotify", id: "liked-tracks", pages: pageIndex + 1, loaded: tracks.length, ...(Number.isFinite(total) ? { total } : {}) });
+    if (pageObj.items.length < LIMIT || (total !== null && offset + pageObj.items.length >= total)) break;
+  }
+  const likedCompleto = Number.isInteger(total) && tracks.length >= total;
+  return {
+    name: "Músicas Curtidas · Spotify",
+    tracks,
+    warnings,
+    provider: "spotify",
+    id: "liked-tracks",
+    importCompleteness: normalizeImportCompleteness({
+      status: likedCompleto ? "complete" : (Number.isInteger(total) && total > tracks.length ? "partial" : "complete"),
+      receivedCount: tracks.length,
+      sourceCount: Number.isInteger(total) ? total : tracks.length,
+      evidence: "provider-pagination",
+    }, tracks.length),
+  };
+}
+
+async function importarPlaylistSpotifyPathfinderAutenticado(id, accessToken, fetchImpl, signal, hmacSha1, timeoutMs, onProgress) {
+  const sinalComLimite = () => {
+    const limite = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, limite]) : limite;
+  };
+  const tentarComToken = async (tok) => {
+    const MAX_PAGINAS = 20;
+    const LIMITE_POR_PAGINA = 500;
+    const avisos = [];
+    const tracks = [];
+    let nomePlaylist = "";
+    let total = null;
+    let offset = 0;
+    for (let volta = 0; volta < MAX_PAGINAS; volta += 1) {
+      checkCancelled(signal);
+      let pagina;
+      try {
+        pagina = await paginaDoPathfinder(id, offset, LIMITE_POR_PAGINA, tok, fetchImpl, sinalComLimite());
+      } catch (erroPagina) {
+        if (signal?.aborted) throw cancelled();
+        if (volta === 0) throw erroPagina;
+        break;
+      }
+      checkCancelled(signal);
+      if (!nomePlaylist && pagina.nome) nomePlaylist = pagina.nome;
+      if (Number.isInteger(pagina.total) && total === null) total = pagina.total;
+      if (pagina.itens.length === 0) break;
+      for (let i = 0; i < pagina.itens.length; i += 1) {
+        const bruto = faixaDoPathfinder(pagina.itens[i], offset + i);
+        if (!bruto) continue;
+        const mapeada = mapTrack(bruto, "spotify", bruto.position, avisos);
+        if (mapeada) tracks.push(mapeada);
+      }
+      onProgress?.({ provider: "spotify", id, pages: volta + 1, loaded: tracks.length, ...(Number.isInteger(total) ? { total } : {}) });
+      if (Number.isInteger(total) && offset + pagina.itens.length >= total) break;
+      if (pagina.itens.length < LIMITE_POR_PAGINA) break;
+      offset += pagina.itens.length;
+    }
+    if (!tracks.length) return null;
+    const authCompleto = Number.isInteger(total) && tracks.length >= total;
+    if (!authCompleto && Number.isInteger(total)) {
+      avisos.push({
+        code: "PLAYLIST_INCOMPLETE",
+        message: `A playlist tem ${total} faixas e ${tracks.length} foram lidas. Faltam ${total - tracks.length}.`,
+      });
+    }
+    return {
+      name: nomePlaylist || "Playlist Spotify",
+      tracks,
+      warnings: avisos,
+      provider: "spotify",
+      id,
+      importCompleteness: {
+        status: authCompleto ? "complete" : "partial",
+        receivedCount: tracks.length,
+        sourceCount: Number.isInteger(total) ? total : null,
+        evidence: "provider-pagination",
+      },
+    };
+  };
+  try {
+    const resAuth = await tentarComToken(accessToken);
+    if (resAuth) return resAuth;
+  } catch (errAuth) {
+    if (signal?.aborted) throw cancelled();
+  }
+  const anonToken = await tokenAnonimoDoSpotify(fetchImpl, sinalComLimite(), hmacSha1);
+  checkCancelled(signal);
+  const resAnon = await tentarComToken(anonToken);
+  if (resAnon) return resAnon;
+  return null;
 }
 
 function normalizarImagensEmbedSpotify(lista) {
@@ -1701,28 +1850,51 @@ export async function fetchPlaylistImport(options = {}, fetchImpl = globalThis.f
   } else if (provider === "spotify" && id === "liked-tracks") {
     name = "Músicas Curtidas · Spotify";
     const MAX_SAVED_PAGES = 20;
-    let next = new URL("https://api.spotify.com/v1/me/tracks?limit=50&offset=0");
-    let pageCount = 0;
-    while (next && pageCount < MAX_SAVED_PAGES) {
-      const data = await page(next, (data) => data.items);
-      pageCount += 1;
-      next = data.next == null ? null : safeNext(data.next, provider, id);
-      if (next && Number(next.searchParams.get("offset")) !== tracks.length) {
-        throw failure("A paginação pulou ou repetiu posições das Músicas Curtidas. Consulte novamente.", "INCOMPLETE_PLAYLIST", 409);
+    try {
+      let next = new URL("https://api.spotify.com/v1/me/tracks?limit=50&offset=0");
+      let pageCount = 0;
+      while (next && pageCount < MAX_SAVED_PAGES) {
+        const data = await page(next, (data) => data.items);
+        pageCount += 1;
+        next = data.next == null ? null : safeNext(data.next, provider, id);
+        if (next && Number(next.searchParams.get("offset")) !== tracks.length) {
+          throw failure("A paginação pulou ou repetiu posições das Músicas Curtidas. Consulte novamente.", "INCOMPLETE_PLAYLIST", 409);
+        }
       }
+    } catch (v1Err) {
+      if (typeof hmacSha1 === "function" && [403, 429, 502, 504].includes(v1Err?.httpStatus) && !signal?.aborted) {
+        try {
+          return await importarCurtidasSpotifyPathfinder(options.accessToken.trim(), fetchImpl, signal, timeoutMs, onProgress);
+        } catch (pfErr) {
+          if (signal?.aborted) throw cancelled();
+        }
+      }
+      throw v1Err;
     }
   } else if (provider === "spotify") {
-    const metadata = await request(new URL(`https://api.spotify.com/v1/playlists/${id}?fields=name,snapshot_id`));
-    name = metadata.name ?? name;
-    let next = new URL(`https://api.spotify.com/v1/playlists/${id}/items?limit=50&offset=0`);
-    while (next) {
-      const data = await page(next, (data) => data.items);
-      next = data.next == null ? null : safeNext(data.next, provider, id);
-      if (next && Number(next.searchParams.get('offset')) !== tracks.length) throw failure('A paginação pulou ou repetiu posições da playlist. Consulte novamente.', 'INCOMPLETE_PLAYLIST', 409);
+    try {
+      const metadata = await request(new URL(`https://api.spotify.com/v1/playlists/${id}?fields=name,snapshot_id`));
+      name = metadata.name ?? name;
+      let next = new URL(`https://api.spotify.com/v1/playlists/${id}/items?limit=50&offset=0`);
+      while (next) {
+        const data = await page(next, (data) => data.items);
+        next = data.next == null ? null : safeNext(data.next, provider, id);
+        if (next && Number(next.searchParams.get('offset')) !== tracks.length) throw failure('A paginação pulou ou repetiu posições da playlist. Consulte novamente.', 'INCOMPLETE_PLAYLIST', 409);
+      }
+      if (typeof metadata.snapshot_id !== 'string' || !metadata.snapshot_id.trim()) throw failure('O Spotify não informou a versão da playlist. Não foi possível validar a leitura completa.', 'INCOMPLETE_PLAYLIST', 409);
+      const verified = await request(new URL(`https://api.spotify.com/v1/playlists/${id}?fields=snapshot_id`));
+      if (verified.snapshot_id !== metadata.snapshot_id) throw failure('A playlist mudou durante a leitura. Consulte novamente; nenhuma lista foi substituída.', 'PLAYLIST_CHANGED', 409);
+    } catch (v1Err) {
+      if (typeof hmacSha1 === "function" && [403, 429, 502, 504].includes(v1Err?.httpStatus) && !signal?.aborted) {
+        try {
+          const pfRes = await importarPlaylistSpotifyPathfinderAutenticado(id, options.accessToken.trim(), fetchImpl, signal, hmacSha1, timeoutMs, onProgress);
+          if (pfRes) return pfRes;
+        } catch (pfErr) {
+          if (signal?.aborted) throw cancelled();
+        }
+      }
+      throw v1Err;
     }
-    if (typeof metadata.snapshot_id !== 'string' || !metadata.snapshot_id.trim()) throw failure('O Spotify não informou a versão da playlist. Não foi possível validar a leitura completa.', 'INCOMPLETE_PLAYLIST', 409);
-    const verified = await request(new URL(`https://api.spotify.com/v1/playlists/${id}?fields=snapshot_id`));
-    if (verified.snapshot_id !== metadata.snapshot_id) throw failure('A playlist mudou durante a leitura. Consulte novamente; nenhuma lista foi substituída.', 'PLAYLIST_CHANGED', 409);
   } else {
     const metadata = await request(new URL(`https://api.deezer.com/playlist/${id}`));
     name = metadata.title ?? name;

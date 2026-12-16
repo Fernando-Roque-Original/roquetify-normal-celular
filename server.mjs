@@ -46,7 +46,7 @@ import { fetchPlaylistImport, searchSpotifyPathfinder, tokenAnonimoDoSpotify } f
 // uma venceu — sem URL assinada, sem token, sem credencial.
 import { relatorioDeFontes } from "./src/fontes-candidatas.mjs?v=76";
 import { normalizeImportCompleteness } from "./src/playlist-import.mjs?v=70";
-import { createSpotifyAuth } from "./src/spotify-auth.mjs";
+import { createSpotifyAuth, spotifyCallbackPathFor } from "./src/spotify-auth.mjs";
 import { createYouTubeAuth } from "./src/youtube-auth.mjs";
 import { createOAuthDefaults } from "./src/oauth-defaults.mjs";
 import { createLocalLibrary } from "./src/biblioteca-local-node.mjs";
@@ -6021,15 +6021,59 @@ export function createRoquetifyServer({
     if (url.pathname === '/api/spotify/user-playlists' && request.method === 'GET') {
       return spotifyUserPlaylists(url, response);
     }
+    async function handleSpotifyCallbackRequest(origin) {
+      try {
+        const result = await spotifyAuth.finish({
+          origin,
+          state: url.searchParams.get('state'),
+          code: url.searchParams.get('code'),
+          error: url.searchParams.get('error'),
+          cookie: request.headers.cookie,
+        });
+        if (result?.externalBrowser === true) {
+          return sendOAuthCallbackHtml(response, {
+            ok: true,
+            providerLabel: 'Spotify',
+            accountLabel: result.accountName || '',
+          });
+        }
+        response.setHeader('set-cookie', result.cookie);
+        return redirect(response, '/?spotify=connected#/library');
+      } catch (error) {
+        if (error?.externalBrowser === true) {
+          return sendOAuthCallbackHtml(response, {
+            ok: false,
+            providerLabel: 'Spotify',
+            detail: error?.message || 'Não foi possível concluir a autorização do Spotify. Playlists públicas, álbuns, faixas e busca @sp funcionam sem login.',
+          });
+        }
+        return redirect(response, '/?spotify=error#/library');
+      }
+    }
+    if (url.pathname === '/login' && request.method === 'GET') {
+      const origin = `http://127.0.0.1:${request.socket.localPort}`;
+      if (request.headers.host !== `127.0.0.1:${request.socket.localPort}`) return sendJson(response, 403, { error: 'Conecte pelo endereço 127.0.0.1 do app neste PC.' });
+      return handleSpotifyCallbackRequest(origin);
+    }
     if (url.pathname.startsWith('/api/spotify/')) {
       const origin = `http://127.0.0.1:${request.socket.localPort}`;
       if (request.headers.host !== `127.0.0.1:${request.socket.localPort}`) return sendJson(response, 403, { error: 'Conecte pelo endereço 127.0.0.1 do app neste PC.' });
       const path = url.pathname;
       if (path === '/api/spotify/auth/status' && request.method === 'GET') {
         const spDefaults = oauthDefaults.getProviderStatus('spotify');
+        const isConnected = spotifyAuth.connected(request.headers.cookie);
+        if (isConnected && typeof spotifyAuth.renewedCookie === 'function') {
+          const renewed = spotifyAuth.renewedCookie(request.headers.cookie);
+          if (renewed) response.setHeader('set-cookie', renewed);
+        }
+        const hasCustomPool = oauthDefaults.getPublicConfig().spotifyClients.length > 0;
+        const effectiveClientId = hasCustomPool
+          ? spDefaults.defaultClientId
+          : (spotifyAuth.defaultClientId || spDefaults.defaultClientId || '');
         return sendJson(response, 200, {
-          connected: spotifyAuth.connected(request.headers.cookie),
-          redirectUri: origin + '/api/spotify/callback',
+          connected: isConnected,
+          accountName: (isConnected && typeof spotifyAuth.accountName === 'function') ? (spotifyAuth.accountName(request.headers.cookie) || '') : '',
+          redirectUri: origin + spotifyCallbackPathFor(effectiveClientId),
           hasDefaultClientId: spDefaults.hasDefaultClientId,
           defaultClientId: spDefaults.defaultClientId,
           poolSize: spDefaults.poolSize,
@@ -6037,29 +6081,7 @@ export function createRoquetifyServer({
         });
       }
       if (path === '/api/spotify/callback' && request.method === 'GET') {
-        try {
-          const result = await spotifyAuth.finish({
-            origin,
-            state: url.searchParams.get('state'),
-            code: url.searchParams.get('code'),
-            error: url.searchParams.get('error'),
-            cookie: request.headers.cookie,
-          });
-          if (result?.externalBrowser === true) {
-            return sendOAuthCallbackHtml(response, { ok: true, providerLabel: 'Spotify' });
-          }
-          response.setHeader('set-cookie', result.cookie);
-          return redirect(response, '/?spotify=connected#/library');
-        } catch (error) {
-          if (error?.externalBrowser === true) {
-            return sendOAuthCallbackHtml(response, {
-              ok: false,
-              providerLabel: 'Spotify',
-              detail: error?.message || 'Não foi possível concluir a autorização do Spotify. Playlists públicas, álbuns, faixas e busca @sp funcionam sem login.',
-            });
-          }
-          return redirect(response, '/?spotify=error#/library');
-        }
+        return handleSpotifyCallbackRequest(origin);
       }
       if (path === '/api/spotify/playlists' && request.method === 'GET') {
         try {

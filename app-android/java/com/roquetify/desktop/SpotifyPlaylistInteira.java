@@ -34,14 +34,24 @@ public class SpotifyPlaylistInteira {
     static final String HASH_ALBUM = "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f";
     static final String HASH_TRACK = "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b";
     static final String HASH_SEARCH = "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc";
+    static final String HASH_LIBRARY_V3 = "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c";
+    static final String HASH_EDITABLE_PLAYLISTS = "d5c4b8096437dcc2ac9528c91dfcd299e35b747cda2f8f75d28f41f49c5092ba";
+    static final String HASH_LIBRARY_TRACKS = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
+    static final String HASH_PROFILE_ATTRS = "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0";
     static final String URL_QUERY = "https://api-partner.spotify.com/pathfinder/v2/query";
     static final String SEGREDO = ",7/*F(\"rLJ2oxaKL^f+E1xvP@N";
     static final String VERSAO_TOTP = "61";
     static final int LIMITE = 500;
 
     public static String ler(String id) {
+        return lerComToken(id, null);
+    }
+
+    public static String lerComToken(String id, String tokenExplicito) {
         if (id == null || !id.matches("[A-Za-z0-9]{22}")) return null;
-        String token = SpotifyAux.tokenAnonimo();
+        String token = (tokenExplicito != null && !tokenExplicito.trim().isEmpty())
+                ? tokenExplicito.trim()
+                : SpotifyAux.tokenAnonimo();
         if (token == null) return null;
         android.util.Log.i("Roquetify", "pathfinder token " + token.length() + " chars");
 
@@ -631,6 +641,220 @@ public class SpotifyPlaylistInteira {
         } catch (Throwable t) {
             android.util.Log.w("Roquetify", "buscarZeroLogin Spotify falhou: " + t);
             return "[]";
+        }
+    }
+
+    public static String lerPerfilAutenticado(String token) {
+        if (token == null || token.trim().isEmpty()) return "";
+        try {
+            String corpo = "{\"variables\":{},\"operationName\":\"profileAttributes\","
+                    + "\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"" + HASH_PROFILE_ATTRS + "\"}}}";
+            String resp = SpotifyAux.post(URL_QUERY, corpo, token.trim());
+            if (resp == null || resp.isEmpty()) return "";
+            org.json.JSONObject root = new org.json.JSONObject(resp);
+            org.json.JSONObject data = root.optJSONObject("data");
+            org.json.JSONObject me = data != null ? data.optJSONObject("me") : null;
+            org.json.JSONObject prof = me != null ? me.optJSONObject("profile") : null;
+            if (prof == null) return "";
+            String nome = prof.optString("name", "").trim();
+            if (nome.isEmpty()) nome = prof.optString("username", "").trim();
+            return nome.length() > 120 ? nome.substring(0, 120) : nome;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static org.json.JSONArray mapearPlaylistsPathfinder(org.json.JSONArray rawItems) throws Exception {
+        org.json.JSONArray out = new org.json.JSONArray();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        for (int i = 0; i < rawItems.length() && out.length() < 200; i++) {
+            org.json.JSONObject entry = rawItems.optJSONObject(i);
+            if (entry == null) continue;
+            org.json.JSONObject wrap = entry.optJSONObject("item");
+            if (wrap == null) wrap = entry;
+            org.json.JSONObject d = wrap.optJSONObject("data");
+            if (d == null) d = wrap;
+            String uri = d.optString("uri", "");
+            if (uri.isEmpty()) uri = wrap.optString("_uri", wrap.optString("uri", ""));
+            String pid = idDeUriSpotify(uri, "playlist");
+            if (pid.isEmpty() || !vistos.add(pid)) continue;
+            String title = d.optString("name", "").trim();
+            if (title.isEmpty()) title = "Playlist Spotify";
+            String capa = "";
+            org.json.JSONObject imgs = d.optJSONObject("images");
+            org.json.JSONArray imArr = imgs != null ? imgs.optJSONArray("items") : null;
+            if (imArr != null && imArr.length() > 0 && imArr.optJSONObject(0) != null) {
+                capa = maiorFonteCapa(imArr.optJSONObject(0).optJSONArray("sources"));
+            }
+            String owner = "";
+            org.json.JSONObject ov2 = d.optJSONObject("ownerV2");
+            org.json.JSONObject od = ov2 != null ? ov2.optJSONObject("data") : null;
+            if (od != null) {
+                owner = od.optString("name", "").trim();
+                if (owner.isEmpty()) owner = od.optString("username", "").trim();
+            }
+            int itemCount = 0;
+            org.json.JSONObject content = d.optJSONObject("content");
+            if (content != null) itemCount = Math.max(0, content.optInt("totalCount", 0));
+            org.json.JSONObject item = new org.json.JSONObject();
+            item.put("id", pid);
+            item.put("title", title);
+            item.put("itemCount", itemCount);
+            item.put("thumbnailUrl", capa);
+            item.put("privacy", "public");
+            item.put("owner", owner);
+            item.put("url", "https://open.spotify.com/playlist/" + pid);
+            out.put(item);
+        }
+        return out;
+    }
+
+    public static String listarPlaylistsAutenticado(String token) {
+        if (token == null || token.trim().isEmpty()) return null;
+        String tok = token.trim();
+        try {
+            String corpoLib = "{\"variables\":{\"filters\":[\"Playlists\"],\"order\":null,\"textFilter\":null,"
+                    + "\"features\":[\"LIKED_SONGS\",\"YOUR_EPISODES_V2\"],\"limit\":200,\"offset\":0,"
+                    + "\"flatten\":true,\"expandedFolders\":[],\"folderUri\":null,\"includeFoldersWhenFlattening\":false},"
+                    + "\"operationName\":\"libraryV3\","
+                    + "\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"" + HASH_LIBRARY_V3 + "\"}}}";
+            String resp = SpotifyAux.post(URL_QUERY, corpoLib, tok);
+            if (resp != null && !resp.contains("PersistedQueryNotFound")) {
+                org.json.JSONObject root = new org.json.JSONObject(resp);
+                org.json.JSONObject data = root.optJSONObject("data");
+                org.json.JSONObject me = data != null ? data.optJSONObject("me") : null;
+                org.json.JSONObject lib = me != null ? me.optJSONObject("libraryV3") : null;
+                org.json.JSONArray arr = lib != null ? lib.optJSONArray("items") : null;
+                if (arr != null) {
+                    org.json.JSONObject res = new org.json.JSONObject();
+                    res.put("items", mapearPlaylistsPathfinder(arr));
+                    return res.toString();
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "libraryV3 falhou: " + t);
+        }
+        try {
+            String corpoEd = "{\"variables\":{\"offset\":0,\"limit\":200,\"textFilter\":\"\",\"uris\":[]},"
+                    + "\"operationName\":\"editablePlaylists\","
+                    + "\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"" + HASH_EDITABLE_PLAYLISTS + "\"}}}";
+            String resp = SpotifyAux.post(URL_QUERY, corpoEd, tok);
+            if (resp != null && !resp.contains("PersistedQueryNotFound")) {
+                org.json.JSONObject root = new org.json.JSONObject(resp);
+                org.json.JSONObject data = root.optJSONObject("data");
+                org.json.JSONObject me = data != null ? data.optJSONObject("me") : null;
+                org.json.JSONObject ed = me != null ? me.optJSONObject("editablePlaylists") : null;
+                org.json.JSONArray arr = ed != null ? ed.optJSONArray("items") : null;
+                if (arr != null) {
+                    org.json.JSONObject res = new org.json.JSONObject();
+                    res.put("items", mapearPlaylistsPathfinder(arr));
+                    return res.toString();
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "editablePlaylists falhou: " + t);
+        }
+        return null;
+    }
+
+    public static String listarCurtidasAutenticado(String token) {
+        if (token == null || token.trim().isEmpty()) return null;
+        String tok = token.trim();
+        try {
+            org.json.JSONArray tracks = new org.json.JSONArray();
+            int total = -1;
+            int limit = 50;
+            for (int page = 0; page < 20; page++) {
+                int offset = page * limit;
+                String corpo = "{\"variables\":{\"offset\":" + offset + ",\"limit\":" + limit + "},"
+                        + "\"operationName\":\"fetchLibraryTracks\","
+                        + "\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"" + HASH_LIBRARY_TRACKS + "\"}}}";
+                String resp = SpotifyAux.post(URL_QUERY, corpo, tok);
+                if (resp == null || resp.contains("PersistedQueryNotFound")) {
+                    if (page == 0) return null;
+                    break;
+                }
+                org.json.JSONObject root = new org.json.JSONObject(resp);
+                org.json.JSONObject data = root.optJSONObject("data");
+                org.json.JSONObject me = data != null ? data.optJSONObject("me") : null;
+                org.json.JSONObject lib = me != null ? me.optJSONObject("library") : null;
+                org.json.JSONObject trPage = lib != null ? lib.optJSONObject("tracks") : null;
+                org.json.JSONArray arr = trPage != null ? trPage.optJSONArray("items") : null;
+                if (trPage == null || arr == null) {
+                    if (page == 0) return null;
+                    break;
+                }
+                if (total < 0 && trPage.has("totalCount")) total = Math.max(0, trPage.optInt("totalCount", 0));
+                if (arr.length() == 0) break;
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject entry = arr.optJSONObject(i);
+                    if (entry == null) continue;
+                    org.json.JSONObject trWrap = entry.optJSONObject("track");
+                    org.json.JSONObject d = trWrap != null ? trWrap.optJSONObject("data") : null;
+                    if (trWrap == null || d == null) continue;
+                    String uri = trWrap.optString("_uri", trWrap.optString("uri", d.optString("uri", "")));
+                    String tid = idDeUriSpotify(uri, "track");
+                    String name = d.optString("name", "").trim();
+                    if (tid.isEmpty() || name.isEmpty()) continue;
+                    List<String> artList = new ArrayList<>();
+                    org.json.JSONObject arts = d.optJSONObject("artists");
+                    org.json.JSONArray artItems = arts != null ? arts.optJSONArray("items") : null;
+                    if (artItems != null) {
+                        for (int a = 0; a < artItems.length(); a++) {
+                            org.json.JSONObject ao = artItems.optJSONObject(a);
+                            org.json.JSONObject ap = ao != null ? ao.optJSONObject("profile") : null;
+                            String an = ap != null ? ap.optString("name", "").trim() : (ao != null ? ao.optString("name", "").trim() : "");
+                            if (!an.isEmpty()) artList.add(an);
+                        }
+                    }
+                    String creator = artList.isEmpty() ? "" : artList.get(0);
+                    long durMs = 0;
+                    org.json.JSONObject durObj = d.optJSONObject("duration");
+                    if (durObj != null) durMs = durObj.optLong("totalMilliseconds", 0);
+                    String capa = "";
+                    org.json.JSONObject alb = d.optJSONObject("albumOfTrack");
+                    org.json.JSONObject cov = alb != null ? alb.optJSONObject("coverArt") : null;
+                    if (cov != null) capa = maiorFonteCapa(cov.optJSONArray("sources"));
+                    org.json.JSONObject t = new org.json.JSONObject();
+                    t.put("id", "spotify:" + tid);
+                    t.put("remoteId", tid);
+                    t.put("type", "tracks");
+                    t.put("name", name);
+                    t.put("creator", creator);
+                    if (artList.size() > 1) t.put("artistNames", new org.json.JSONArray(artList));
+                    t.put("durationSeconds", durMs > 0 ? (durMs / 1000.0) : 0);
+                    t.put("source", "spotify");
+                    t.put("catalogSource", "spotify");
+                    t.put("sourceLabel", "Spotify · Músicas Curtidas");
+                    t.put("artworkUrl", capa);
+                    t.put("externalUrl", "https://open.spotify.com/track/" + tid);
+                    t.put("position", tracks.length());
+                    t.put("streamUrl", "resolve:" + tid);
+                    t.put("playbackType", "youtube-resolve");
+                    t.put("fullOnly", true);
+                    tracks.put(t);
+                }
+                if (arr.length() < limit || (total >= 0 && offset + arr.length() >= total)) break;
+            }
+            if (total < 0) total = tracks.length();
+            org.json.JSONObject res = new org.json.JSONObject();
+            res.put("provider", "spotify");
+            res.put("id", "liked-tracks");
+            res.put("name", "Músicas Curtidas · Spotify");
+            res.put("total", total);
+            res.put("items", tracks);
+            res.put("tracks", tracks);
+            res.put("warnings", new org.json.JSONArray());
+            org.json.JSONObject comp = new org.json.JSONObject();
+            comp.put("status", tracks.length() >= total ? "complete" : "partial");
+            comp.put("receivedCount", tracks.length());
+            comp.put("sourceCount", total);
+            comp.put("evidence", "provider-pagination");
+            res.put("importCompleteness", comp);
+            return res.toString();
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "fetchLibraryTracks falhou: " + t);
+            return null;
         }
     }
 }

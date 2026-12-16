@@ -271,14 +271,20 @@ final class ServidorLocal {
         final String clientId;
         volatile long expiraEm;
         volatile long idleExpiraEm;
+        volatile String accountName;
         final Object refreshLock = new Object();
         SpSessao(String accessToken, String refreshToken, String clientId,
                  long expiraEm, long idleExpiraEm) {
+            this(accessToken, refreshToken, clientId, expiraEm, idleExpiraEm, "");
+        }
+        SpSessao(String accessToken, String refreshToken, String clientId,
+                 long expiraEm, long idleExpiraEm, String accountName) {
             this.accessToken = accessToken;
             this.refreshToken = refreshToken == null ? "" : refreshToken;
             this.clientId = clientId;
             this.expiraEm = expiraEm;
             this.idleExpiraEm = idleExpiraEm;
+            this.accountName = accountName == null ? "" : accountName;
         }
     }
 
@@ -847,9 +853,19 @@ final class ServidorLocal {
                         jsonNoStore(saida, resSp.json);
                         return;
                     }
-                    // Se o token estiver expirado/recusado (401/403/404), tenta o caminho público
+                    // Failover Pathfinder autenticado (cobre listas privadas/colaborativas e /v1 403/429)
+                    if (resSp.httpStatus == 403 || resSp.httpStatus == 429 || resSp.httpStatus == 502 || resSp.httpStatus == 0) {
+                        try {
+                            String pfAuth = SpotifyPlaylistInteira.lerComToken(idPl, tokenSp);
+                            if (pfAuth != null) {
+                                jsonNoStore(saida, pfAuth);
+                                return;
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                    // Se o token estiver expirado/recusado (401/403/404/429), tenta o caminho público
                     // zero-login (Pathfinder/embed) antes de falhar playlists públicas.
-                    if (resSp.httpStatus != 401 && resSp.httpStatus != 403 && resSp.httpStatus != 404) {
+                    if (resSp.httpStatus != 401 && resSp.httpStatus != 403 && resSp.httpStatus != 404 && resSp.httpStatus != 429) {
                         jsonErroNoStore(saida, resSp.httpStatus, resSp.erro, resSp.codigoErro);
                         return;
                     }
@@ -1304,29 +1320,41 @@ final class ServidorLocal {
         }
 
         // =====================================================================
-        // /api/spotify/auth/*, /api/spotify/playlists, /liked, /user-playlists
+        // /api/spotify/auth/*, /login, /api/spotify/playlists, /liked, /user-playlists
         // =====================================================================
         if (caminho.equals("/api/spotify/auth/status")) {
             spLimparExpirados();
             SpSessao ses = spSessaoAtiva(cab.get("cookie"));
-            String redirect = "http://127.0.0.1:" + porta + "/api/spotify/callback";
             java.util.List<SpotifyOAuthClient> sPool = spotifyPoolEfetivo();
             int poolSz = sPool.size();
             String spDefId = poolSz > 0 ? sPool.get(0).clientId : "";
             String spLabel = poolSz > 0 ? sPool.get(0).label : "";
-            jsonNoStore(saida, "{\"connected\":" + (ses != null)
+            String redirect = "http://127.0.0.1:" + porta + spCallbackPathPara(spDefId);
+            String accName = (ses != null && ses.accountName != null) ? ses.accountName : "";
+            String body = "{\"connected\":" + (ses != null)
+                    + ",\"accountName\":\"" + escaparJson(accName) + "\""
                     + ",\"redirectUri\":\"" + escaparJson(redirect) + "\""
                     + ",\"hasDefaultClientId\":" + (poolSz > 0)
                     + ",\"defaultClientId\":\"" + escaparJson(spDefId) + "\""
                     + ",\"poolSize\":" + poolSz
-                    + ",\"activeClientLabel\":\"" + escaparJson(spLabel) + "\"}");
+                    + ",\"activeClientLabel\":\"" + escaparJson(spLabel) + "\"}";
+            if (ses != null) {
+                String sid = spLerCookieSessao(cab.get("cookie"));
+                if (!sid.isEmpty()) {
+                    String renewed = SP_COOKIE_NOME + "=" + sid
+                            + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+                    jsonComCookie(saida, "200 OK", body, renewed);
+                    return;
+                }
+            }
+            jsonNoStore(saida, body);
             return;
         }
         if (caminho.equals("/api/spotify/auth/start")) {
             tratarSpotifyAuthStart(lerCorpo(entrada, cab.get("content-length")), saida);
             return;
         }
-        if (caminho.equals("/api/spotify/callback")) {
+        if (caminho.equals("/api/spotify/callback") || caminho.equals("/login")) {
             tratarSpotifyAuthCallback(query, cab.get("cookie"), saida);
             return;
         }
@@ -1340,7 +1368,7 @@ final class ServidorLocal {
                 salvarSessoesSpPersistidas(this.contexto);
             }
             jsonComCookie(saida, "200 OK", "{\"ok\":true,\"connected\":false}",
-                    SP_COOKIE_NOME + "=; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=0");
+                    SP_COOKIE_NOME + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
             return;
         }
         if (caminho.equals("/api/spotify/playlists")) {
@@ -1959,7 +1987,15 @@ final class ServidorLocal {
 
     private static final String BUILTIN_GOOGLE_ID_XOR_HEX = "686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537";
     private static final String BUILTIN_GOOGLE_SEC_XOR_HEX = "1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e";
-    private static final String BUILTIN_SPOTIFY_ID_XOR_HEX = "";
+    private static final String BUILTIN_SPOTIFY_ID_XOR_HEX = "6c6f386d6a626a6d693c396a6e626a3f3b63683b6a6d6d686969393b626d383e";
+    private static final String SPOTIFY_DESKTOP_PKCE_CLIENT_ID = "65b708073fc0480ea92a077233ca87bd";
+
+    static String spCallbackPathPara(String clientId) {
+        if (clientId != null && SPOTIFY_DESKTOP_PKCE_CLIENT_ID.equalsIgnoreCase(clientId.trim())) {
+            return "/login";
+        }
+        return "/api/spotify/callback";
+    }
 
     private static String decodificarXor5aHex(String hex) {
         if (hex == null || hex.isEmpty() || (hex.length() % 2) != 0) return "";
@@ -2254,7 +2290,8 @@ final class ServidorLocal {
                   .append(",\"refreshToken\":\"").append(escaparJson(s.refreshToken)).append('"')
                   .append(",\"clientId\":\"").append(escaparJson(s.clientId)).append('"')
                   .append(",\"expiraEm\":").append(s.expiraEm)
-                  .append(",\"idleExpiraEm\":").append(s.idleExpiraEm).append('}');
+                  .append(",\"idleExpiraEm\":").append(s.idleExpiraEm)
+                  .append(",\"accountName\":\"").append(escaparJson(s.accountName == null ? "" : s.accountName)).append("\"}");
             }
             sb.append("]}");
             c.getSharedPreferences(OAUTH_PREFS_NOME, Context.MODE_PRIVATE)
@@ -2337,7 +2374,8 @@ final class ServidorLocal {
                     if (sid.isEmpty() || (acc.isEmpty() && ref.isEmpty())) continue;
                     if (idle <= agora && ref.isEmpty()) continue;
                     long idleSeguro = idle > agora ? idle : (agora + SP_IDLE_TTL_MS);
-                    spSessoes.putIfAbsent(sid, new SpSessao(acc, ref, cid, exp, idleSeguro));
+                    String accNm = campoTextoNivelTopo(o, "accountName").trim();
+                    spSessoes.putIfAbsent(sid, new SpSessao(acc, ref, cid, exp, idleSeguro, accNm));
                 }
             }
         } catch (Throwable ignored) { }
@@ -2807,7 +2845,10 @@ final class ServidorLocal {
             String codeChallenge = spCalcularCodeChallenge(codeVerifier);
             String state = ytBase64UrlAleatorio(24);
             String sessionId = ytBase64UrlAleatorio(32);
-            String redirectUri = "http://127.0.0.1:" + porta + "/api/spotify/callback";
+            String redirectUri = "http://127.0.0.1:" + porta + spCallbackPathPara(clientId);
+            String spScope = SPOTIFY_DESKTOP_PKCE_CLIENT_ID.equalsIgnoreCase(clientId)
+                    ? "playlist-read-private playlist-read-collaborative user-library-read user-read-private"
+                    : "playlist-read-private playlist-read-collaborative user-library-read";
 
             spPendentes.put(state, new SpPendente(
                     sessionId, codeVerifier, clientId, redirectUri, ext,
@@ -2817,13 +2858,13 @@ final class ServidorLocal {
                     + "client_id=" + urlEnc(clientId)
                     + "&response_type=code"
                     + "&redirect_uri=" + urlEnc(redirectUri)
-                    + "&scope=" + urlEnc("playlist-read-private playlist-read-collaborative user-library-read")
+                    + "&scope=" + urlEnc(spScope)
                     + "&state=" + urlEnc(state)
                     + "&code_challenge_method=S256"
                     + "&code_challenge=" + urlEnc(codeChallenge);
 
             String cookie = SP_COOKIE_NOME + "=" + sessionId
-                    + "; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+                    + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
             String urlJson = escaparJson(authUrl);
             jsonComCookie(saida, "200 OK",
                     "{\"url\":\"" + urlJson + "\",\"authorizeUrl\":\"" + urlJson + "\"}", cookie);
@@ -2902,16 +2943,35 @@ final class ServidorLocal {
         long agoraSalvo = System.currentTimeMillis();
         long expiraEm = agoraSalvo + expiresIn * 1000L;
         long idleExpiraEm = agoraSalvo + SP_IDLE_TTL_MS;
-        spSessoes.put(pend.sessionId, new SpSessao(accessToken, refreshToken, pend.clientId, expiraEm, idleExpiraEm));
+        String accName = "";
+        if (SPOTIFY_DESKTOP_PKCE_CLIENT_ID.equalsIgnoreCase(pend.clientId)) {
+            try {
+                accName = SpotifyPlaylistInteira.lerPerfilAutenticado(accessToken);
+            } catch (Throwable ignored) { }
+            if (accName == null || accName.isEmpty()) {
+                try {
+                    SpHttpResp meResp = spHttpGet(spApiBaseUrl + "/v1/me", accessToken);
+                    if (meResp.codigo == 200 && meResp.corpo.trim().startsWith("{")) {
+                        String dn = campoTextoNivelTopo(meResp.corpo, "display_name").trim();
+                        if (dn.isEmpty()) dn = campoTextoNivelTopo(meResp.corpo, "id").trim();
+                        if (!dn.isEmpty()) accName = dn;
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+        spSessoes.put(pend.sessionId, new SpSessao(accessToken, refreshToken, pend.clientId, expiraEm, idleExpiraEm, accName));
         salvarSessoesSpPersistidas(this.contexto);
 
         if (ehExterno) {
+            String tituloOk = (accName != null && !accName.isEmpty())
+                    ? ("Conta Spotify conectada (" + accName + ")")
+                    : "Conta Spotify conectada";
             htmlNoStore(saida, "200 OK", htmlOAuthConcluido(true,
-                    "Conta Spotify conectada",
+                    tituloOk,
                     "Conta Spotify conectada ao Roquetify! Volte ao aplicativo."));
         } else {
             String cookie = SP_COOKIE_NOME + "=" + pend.sessionId
-                    + "; Path=/api/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
+                    + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + OAUTH_COOKIE_MAX_AGE;
             redirecionarComCookie(saida, "/?spotify=connected#/library", cookie);
         }
     }
@@ -2999,6 +3059,13 @@ final class ServidorLocal {
             return;
         }
         SpHttpResp resp = spHttpGet(spApiBaseUrl + "/v1/me/playlists?limit=" + SP_MAX_PLAYLISTS, token);
+        if (resp.codigo == 0 || resp.codigo == 403 || resp.codigo == 429 || resp.codigo >= 500) {
+            String pfJson = SpotifyPlaylistInteira.listarPlaylistsAutenticado(token);
+            if (pfJson != null) {
+                jsonNoStore(saida, pfJson);
+                return;
+            }
+        }
         if (resp.codigo == 0) {
             jsonErroNoStore(saida, 502, "Nao foi possivel consultar suas playlists do Spotify agora.");
             return;
@@ -3062,6 +3129,10 @@ final class ServidorLocal {
         int total = -1;
         for (int pag = 0; pag < 20; pag++) {
             SpHttpResp resp = spHttpGet(base + "/v1/me/tracks?limit=50&offset=" + offset, tok);
+            if (pag == 0 && (resp.codigo == 0 || resp.codigo == 403 || resp.codigo == 429 || resp.codigo >= 500)) {
+                String pfLiked = SpotifyPlaylistInteira.listarCurtidasAutenticado(tok);
+                if (pfLiked != null) return SpImportResultado.ok(pfLiked);
+            }
             if (resp.codigo == 403) {
                 return SpImportResultado.falha(403,
                         "Permissao user-library-read necessaria. Desconecte e conecte sua conta Spotify novamente.",
@@ -3732,7 +3803,7 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.2";
+    private static final String APP_UPDATE_VERSION = "5.2.3";
     private static final String APP_UPDATE_BUILT_AT = "2026-12-16T18:00:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
@@ -7339,7 +7410,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.2");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.3");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -7453,7 +7524,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.2");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.3");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }
