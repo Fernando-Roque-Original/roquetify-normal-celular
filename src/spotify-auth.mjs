@@ -287,5 +287,6 @@ export function createSpotifyAuth({ clientId: configuredClientId = '', fetchImpl
     if (sessions.delete(id)) persistSessions();
     return cookie('') + '; Max-Age=0';
   }
-  return { begin, finish, token, connected, disconnect, listPlaylists, listSavedTracks };
+  const hasConfiguredClientId = /^[a-f0-9]{32}$/i.test(configuredClientId ?? '');
+  return { begin, finish, token, connected, disconnect, listPlaylists, listSavedTracks, hasConfiguredClientId };
 }

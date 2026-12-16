@@ -1,4 +1,4 @@
-import { parsePlaylistImport, parsePlaylistReference, normalizeImportCompleteness } from './playlist-import.mjs?v=70';
+import { parsePlaylistImport, parsePlaylistReference, parseImportReference, normalizeImportCompleteness } from './playlist-import.mjs?v=70';
 
 const verifiedImports = new WeakMap();
 const verifiedPlans = new WeakMap();
@@ -10,7 +10,7 @@ export function revokePlaylistSyncImport(verification) {
 
 // Only this transport path issues operation identities; portable JSON cannot.
 export async function fetchPlaylistSyncImport(origin, { headers, signal, publicPreview = false, fetchImpl = globalThis.fetch } = {}) {
-  const reference = parsePlaylistReference(origin?.url);
+  const reference = parseImportReference(origin?.url);
   if (!reference) throw Error('Origem de playlist inválida.');
   signal?.throwIfAborted();
 

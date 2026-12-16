@@ -41,7 +41,7 @@ import { searchBandcamp, resolveBandcampAudio } from "./src/bandcamp.mjs";
 import { ranquear, artistaDaConsulta, normalizar } from "./src/rank.mjs";
 import { consultasEmProgressao } from "./src/titulo-nucleo.mjs";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
-import { fetchPlaylistImport, tokenAnonimoDoSpotify } from "./src/playlist-import-providers.mjs";
+import { fetchPlaylistImport, searchSpotifyPathfinder, tokenAnonimoDoSpotify } from "./src/playlist-import-providers.mjs";
 // O RELATORIO DE FONTES. Mostra quais fontes foram candidatas e por que
 // uma venceu — sem URL assinada, sem token, sem credencial.
 import { relatorioDeFontes } from "./src/fontes-candidatas.mjs?v=76";
@@ -3853,29 +3853,16 @@ async function resolveSpotifyCatalogToken(request, spotifyAuth, signal) {
   return { token: "", mode: "none" };
 }
 
-async function searchSpotify(query, category, limit, offset, signal, explicitToken = "") {
-  const wantsTracks = category === "all" || category === "tracks";
-  const wantsArtists = (category === "all" || category === "artists") && offset === 0;
-  const wantsCollections = ["all", "albums", "playlists"].includes(category) && offset === 0;
-  if (!wantsTracks && !wantsArtists && !wantsCollections) return { items: [], nextOffset: null };
-  const token = explicitToken || await spotifyAccessToken(signal);
-  if (!token) return { items: [], nextOffset: null };
-  const types = [];
-  if (wantsTracks) types.push("track");
-  if (wantsArtists) types.push("artist");
-  if (wantsCollections) types.push("album", "playlist");
-  const upstream = new URL("https://api.spotify.com/v1/search");
-  upstream.searchParams.set("q", query);
-  upstream.searchParams.set("type", types.join(","));
-  upstream.searchParams.set("limit", String(Math.min(10, limit)));
-  upstream.searchParams.set("offset", String(offset));
-  upstream.searchParams.set("market", "BR");
-  const payload = await requestJson(upstream, signal, { authorization: `Bearer ${token}` });
+function spotifyHmacSha1(chave, mensagem) {
+  return Promise.resolve(createHmac("sha1", chave).update(mensagem).digest());
+}
+
+function mapSpotifySearchPayload(payload, wantsTracks, wantsArtists, wantsCollections, limit, offset) {
   const items = [
-    ...(payload?.tracks?.items ?? []).map(mapSpotifyTrack),
-    ...(payload?.artists?.items ?? []).map(mapSpotifyArtist),
-    ...(payload?.albums?.items ?? []).map(mapSpotifyAlbum),
-    ...(payload?.playlists?.items ?? []).map((playlist) => {
+    ...(wantsTracks ? (payload?.tracks?.items ?? []).map(mapSpotifyTrack) : []),
+    ...(wantsArtists ? (payload?.artists?.items ?? []).map(mapSpotifyArtist) : []),
+    ...(wantsCollections ? (payload?.albums?.items ?? []).map(mapSpotifyAlbum) : []),
+    ...(wantsCollections ? (payload?.playlists?.items ?? []).map((playlist) => {
       const id = String(playlist?.id ?? "").trim();
       const name = String(playlist?.name ?? "").trim();
       const creator = String(playlist?.owner?.display_name ?? "Spotify").trim();
@@ -3895,10 +3882,47 @@ async function searchSpotify(query, category, limit, offset, signal, explicitTok
         source: "spotify",
         sourceLabel: "Spotify"
       };
-    })
+    }) : [])
   ].filter(Boolean);
   const trackCount = (payload?.tracks?.items ?? []).length;
   return { items, nextOffset: wantsTracks && trackCount === Math.min(10, limit) ? offset + trackCount : null };
+}
+
+async function searchSpotifyZeroLogin(query, category, limit, offset, signal) {
+  const wantsTracks = category === "all" || category === "tracks";
+  const wantsArtists = (category === "all" || category === "artists") && offset === 0;
+  const wantsCollections = ["all", "albums", "playlists"].includes(category) && offset === 0;
+  if (!wantsTracks && !wantsArtists && !wantsCollections) return { items: [], nextOffset: null };
+  const payload = await searchSpotifyPathfinder(query, {
+    category,
+    limit: Math.min(16, Math.max(1, limit)),
+    offset,
+    signal,
+    fetchImpl: globalThis.fetch,
+    hmacSha1: spotifyHmacSha1,
+  });
+  return mapSpotifySearchPayload(payload, wantsTracks, wantsArtists, wantsCollections, limit, offset);
+}
+
+async function searchSpotify(query, category, limit, offset, signal, explicitToken = "") {
+  const wantsTracks = category === "all" || category === "tracks";
+  const wantsArtists = (category === "all" || category === "artists") && offset === 0;
+  const wantsCollections = ["all", "albums", "playlists"].includes(category) && offset === 0;
+  if (!wantsTracks && !wantsArtists && !wantsCollections) return { items: [], nextOffset: null };
+  const token = explicitToken || await spotifyAccessToken(signal);
+  if (!token) return { items: [], nextOffset: null };
+  const types = [];
+  if (wantsTracks) types.push("track");
+  if (wantsArtists) types.push("artist");
+  if (wantsCollections) types.push("album", "playlist");
+  const upstream = new URL("https://api.spotify.com/v1/search");
+  upstream.searchParams.set("q", query);
+  upstream.searchParams.set("type", types.join(","));
+  upstream.searchParams.set("limit", String(Math.min(10, limit)));
+  upstream.searchParams.set("offset", String(offset));
+  upstream.searchParams.set("market", "BR");
+  const payload = await requestJson(upstream, signal, { authorization: `Bearer ${token}` });
+  return mapSpotifySearchPayload(payload, wantsTracks, wantsArtists, wantsCollections, limit, offset);
 }
 
 async function searchMusic(url, request, response, spotifyAuth = null) {
@@ -3952,6 +3976,7 @@ async function searchMusic(url, request, response, spotifyAuth = null) {
       : { token: "", mode: "none" };
     const hasSpotifyToken = Boolean(spResolved.token);
 
+    const spotifyZeroLoginExplicit = !hasSpotifyToken && selectedSources.includes("spotify") && category !== "stations";
     const key = JSON.stringify([
       "search:v3",
       query.toLocaleLowerCase("pt-BR"),
@@ -3962,22 +3987,10 @@ async function searchMusic(url, request, response, spotifyAuth = null) {
       Boolean(process.env.MUSIXMATCH_API_KEY),
       expandida,
       sourcesKey,
-      hasSpotifyToken ? spResolved.mode : "no-sp",
+      hasSpotifyToken ? spResolved.mode : (spotifyZeroLoginExplicit ? "zero-login" : "no-sp"),
     ]);
     const cached = cachedValue(key);
     if (cached) return sendJson(response, 200, cached);
-
-    if (selectedSources.length === 1 && selectedSources[0] === "spotify" && !hasSpotifyToken) {
-      return sendJson(response, 200, {
-        items: [],
-        nextOffset: null,
-        provider: "Spotify",
-        providers: [{ id: "spotify", label: "Spotify", ok: false, count: 0, ms: 0, error: "Conecte sua conta Spotify em Importar ou Configurações para pesquisar diretamente no catálogo Spotify." }],
-        counts: {},
-        sources: selectedSources,
-        artistMatch: null,
-      });
-    }
 
     const tasks = [];
     const onlyYoutubeVideo = selectedSources.length === 1 && selectedSources[0] === "youtube-video";
@@ -3995,7 +4008,14 @@ async function searchMusic(url, request, response, spotifyAuth = null) {
         }
       }
       if (wantSource("spotify") && hasSpotifyToken && category !== "stations") {
-        tasks.push(runProvider("spotify", "Spotify", () => searchSpotify(query, category, limit, offset, providerSignal(fastMs), spResolved.token)));
+        tasks.push(runProvider("spotify", "Spotify", () =>
+          searchSpotify(query, category, limit, offset, providerSignal(fastMs), spResolved.token)
+            .catch(() => searchSpotifyZeroLogin(query, category, limit, offset, providerSignal(fastMs)))
+        ));
+      } else if (spotifyZeroLoginExplicit) {
+        tasks.push(runProvider("spotify", "Spotify", () =>
+          searchSpotifyZeroLogin(query, category, limit, offset, providerSignal(fastMs))
+        ));
       }
       if (["all", "tracks"].includes(category)) {
         if (!selectedSources.length && automaticLyrics && process.env.MUSIXMATCH_API_KEY) {
@@ -4189,6 +4209,34 @@ async function spotifyRequest(path, token, signal) {
   return requestJson(endpoint, signal, { authorization: `Bearer ${token}` });
 }
 
+async function abrirColecaoSpotifyZeroLogin(type, id, signal, playlistImporter) {
+  if (!["playlists", "albums", "artists"].includes(type)) return null;
+  const importerFn = typeof playlistImporter === "function" ? playlistImporter : fetchPlaylistImport;
+  const importId = type === "playlists" ? id : `${type === "albums" ? "album" : "artist"}:${id}`;
+  const singular = type === "playlists" ? "playlist" : (type === "albums" ? "album" : "artist");
+  const imported = await importerFn(
+    { provider: "spotify", id: importId, publicPreview: true, signal },
+    globalThis.fetch,
+    spotifyHmacSha1
+  ).catch(() => null);
+  if (!imported?.tracks?.length) return null;
+  const defaultTitle = type === "albums" ? "Álbum Spotify" : (type === "artists" ? "Artista Spotify" : "Playlist Spotify");
+  const collection = {
+    id: `spotify:${singular}:${id}`,
+    remoteId: id,
+    type,
+    name: String(imported.name || defaultTitle).trim(),
+    creator: String(imported.creator || "Spotify").trim(),
+    tags: ["Spotify"],
+    tone: "#1ed760",
+    artworkUrl: imported.artworkUrl || imported.tracks[0]?.artworkUrl || "",
+    externalUrl: `https://open.spotify.com/${singular}/${id}`,
+    source: "spotify",
+    sourceLabel: "Spotify",
+  };
+  return { collection, tracks: imported.tracks, provider: "Spotify" };
+}
+
 async function spotifyCollection(type, id, controller, response, request = null, spotifyAuth = null, playlistImporter = null) {
   const key = `collection:spotify:${type}:${id}`;
   const cached = cachedValue(key);
@@ -4198,78 +4246,56 @@ async function spotifyCollection(type, id, controller, response, request = null,
     const resolved = await resolveSpotifyCatalogToken(request, spotifyAuth, signal);
     const token = resolved.token;
     if (!token) {
-      if (type === "playlists" && playlistImporter && typeof playlistImporter === "function") {
-        const imported = await playlistImporter(`https://open.spotify.com/playlist/${id}`, { signal }).catch(() => null);
-        if (imported?.tracks?.length) {
-          const collection = {
-            id: `spotify:playlist:${id}`,
-            remoteId: id,
-            type: "playlists",
-            name: String(imported.name || "Playlist Spotify").trim(),
-            creator: String(imported.creator || "Spotify").trim(),
-            tags: [],
-            tone: "#1ed760",
-            artworkUrl: imported.artworkUrl || "",
-            externalUrl: `https://open.spotify.com/playlist/${id}`,
-            source: "spotify",
-            sourceLabel: "Spotify",
-          };
-          return sendJson(response, 200, remember(key, { collection, tracks: imported.tracks, provider: "Spotify" }));
-        }
-      }
-      return sendJson(response, 400, { error: "Spotify não está conectado. Conecte sua conta em Importar ou Configurações." });
+      const zeroLogin = await abrirColecaoSpotifyZeroLogin(type, id, signal, playlistImporter);
+      if (zeroLogin) return sendJson(response, 200, remember(key, zeroLogin));
+      return sendJson(response, 400, { error: "Não foi possível abrir esta coleção pública do Spotify agora." });
     }
     if (type === "artists") {
-      const artist = await spotifyRequest(`/v1/artists/${encodeURIComponent(id)}`, token, signal);
-      const [top, related, albumsPayload] = await Promise.all([
-        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/top-tracks?market=BR`, token, signal)
-          .catch(async () => {
-            if (!artist?.name) return { tracks: [] };
-            const searchFallback = await spotifyRequest(`/v1/search?q=${encodeURIComponent(`artist:"${artist.name}"`)}&type=track&limit=10&market=BR`, token, signal).catch(() => null);
-            return { tracks: searchFallback?.tracks?.items ?? [] };
-          }),
-        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/related-artists`, token, signal).catch((err) => { void err; return { artists: [] }; }),
-        spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/albums?include_groups=album,single&market=BR&limit=24`, token, signal).catch((err) => { void err; return { items: [] }; })
-      ]);
-      const value = {
-        collection: mapSpotifyArtist(artist),
-        tracks: (top?.tracks ?? []).map(mapSpotifyTrack).filter(Boolean),
-        related: (related?.artists ?? []).map(mapSpotifyArtist).filter(Boolean).slice(0, 8),
-        albums: (albumsPayload?.items ?? []).map(mapSpotifyAlbum).filter(Boolean),
-        provider: "Spotify"
-      };
-      return sendJson(response, 200, remember(key, value));
+      try {
+        const artist = await spotifyRequest(`/v1/artists/${encodeURIComponent(id)}`, token, signal);
+        const [top, related, albumsPayload] = await Promise.all([
+          spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/top-tracks?market=BR`, token, signal)
+            .catch(async () => {
+              if (!artist?.name) return { tracks: [] };
+              const searchFallback = await spotifyRequest(`/v1/search?q=${encodeURIComponent(`artist:"${artist.name}"`)}&type=track&limit=10&market=BR`, token, signal).catch(() => null);
+              return { tracks: searchFallback?.tracks?.items ?? [] };
+            }),
+          spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/related-artists`, token, signal).catch((err) => { void err; return { artists: [] }; }),
+          spotifyRequest(`/v1/artists/${encodeURIComponent(id)}/albums?include_groups=album,single&market=BR&limit=24`, token, signal).catch((err) => { void err; return { items: [] }; })
+        ]);
+        const value = {
+          collection: mapSpotifyArtist(artist),
+          tracks: (top?.tracks ?? []).map(mapSpotifyTrack).filter(Boolean),
+          related: (related?.artists ?? []).map(mapSpotifyArtist).filter(Boolean).slice(0, 8),
+          albums: (albumsPayload?.items ?? []).map(mapSpotifyAlbum).filter(Boolean),
+          provider: "Spotify"
+        };
+        return sendJson(response, 200, remember(key, value));
+      } catch (errArt) {
+        const zeroLogin = await abrirColecaoSpotifyZeroLogin("artists", id, signal, playlistImporter);
+        if (zeroLogin) return sendJson(response, 200, remember(key, zeroLogin));
+        throw errArt;
+      }
     }
     if (type === "albums") {
-      const album = await spotifyRequest(`/v1/albums/${encodeURIComponent(id)}`, token, signal);
-      const tracks = (album?.tracks?.items ?? []).map((track) => mapSpotifyTrack({ ...track, album })).filter(Boolean);
-      const value = { collection: mapSpotifyAlbum(album), tracks, provider: "Spotify" };
-      return sendJson(response, 200, remember(key, value));
+      try {
+        const album = await spotifyRequest(`/v1/albums/${encodeURIComponent(id)}`, token, signal);
+        const tracks = (album?.tracks?.items ?? []).map((track) => mapSpotifyTrack({ ...track, album })).filter(Boolean);
+        const value = { collection: mapSpotifyAlbum(album), tracks, provider: "Spotify" };
+        return sendJson(response, 200, remember(key, value));
+      } catch (errAlb) {
+        const zeroLogin = await abrirColecaoSpotifyZeroLogin("albums", id, signal, playlistImporter);
+        if (zeroLogin) return sendJson(response, 200, remember(key, zeroLogin));
+        throw errAlb;
+      }
     }
     if (type === "playlists") {
       let playlist = null;
       try {
         playlist = await spotifyRequest(`/v1/playlists/${encodeURIComponent(id)}?fields=name,id,description,images,owner,tracks.items(track(name,id,artists,duration_ms,album(images,release_date),preview_url,external_urls,external_ids,popularity)),items.items(item(name,id,artists,duration_ms,album(images,release_date),preview_url,external_urls,external_ids,popularity))`, token, signal);
       } catch (errPl) {
-        if (playlistImporter && typeof playlistImporter === "function") {
-          const imported = await playlistImporter(`https://open.spotify.com/playlist/${id}`, { signal }).catch(() => null);
-          if (imported?.tracks?.length) {
-            const collection = {
-              id: `spotify:playlist:${id}`,
-              remoteId: id,
-              type: "playlists",
-              name: String(imported.name || "Playlist Spotify").trim(),
-              creator: String(imported.creator || "Spotify").trim(),
-              tags: [],
-              tone: "#1ed760",
-              artworkUrl: imported.artworkUrl || "",
-              externalUrl: `https://open.spotify.com/playlist/${id}`,
-              source: "spotify",
-              sourceLabel: "Spotify",
-            };
-            return sendJson(response, 200, remember(key, { collection, tracks: imported.tracks, provider: "Spotify" }));
-          }
-        }
+        const zeroLogin = await abrirColecaoSpotifyZeroLogin("playlists", id, signal, playlistImporter);
+        if (zeroLogin) return sendJson(response, 200, remember(key, zeroLogin));
         throw errPl;
       }
       const collection = {
@@ -5838,6 +5864,10 @@ async function importPlaylist(request, response, importer, spotifyAuth, youtubeA
       && !ytKey
       && !accessToken
       && input.publicPreview !== false;
+    const autoSpotifyPublic = input.provider === 'spotify'
+      && input.id !== 'liked-tracks'
+      && !accessToken
+      && input.publicPreview !== false;
     // `url` e repassada porque o Bandcamp PRECISA dela: o catalogo dele vive
     // no subdominio do artista (`<artista>.bandcamp.com/album/<slug>`), e o
     // `id` sozinho nao diz qual host consultar. Adicionado em 2026-10-20.
@@ -5863,7 +5893,7 @@ async function importPlaylist(request, response, importer, spotifyAuth, youtubeA
         apiKey: ytKey,
         accessToken,
         signal: controller.signal,
-        ...((input.publicPreview === true || autoYouTubePublic) ? { publicPreview: true } : {}),
+        ...((input.publicPreview === true || autoYouTubePublic || autoSpotifyPublic) ? { publicPreview: true } : {}),
       },
       globalThis.fetch,
       (chave, mensagem) => Promise.resolve(createHmac("sha1", chave).update(mensagem).digest()));
@@ -6025,7 +6055,7 @@ export function createRoquetifyServer({
             return sendOAuthCallbackHtml(response, {
               ok: false,
               providerLabel: 'Spotify',
-              detail: error?.message || 'Não foi possível concluir a autorização do Spotify.',
+              detail: error?.message || 'Não foi possível concluir a autorização do Spotify. Playlists públicas, álbuns, faixas e busca @sp funcionam sem login.',
             });
           }
           return redirect(response, '/?spotify=error#/library');
@@ -6064,6 +6094,11 @@ export function createRoquetifyServer({
             result = spotifyAuth.begin({
               origin,
               clientId: explicitClientId,
+              externalBrowser: input.externalBrowser === true,
+            });
+          } else if (!oauthDefaults.getPublicConfig().spotifyClients.length && spotifyAuth.hasConfiguredClientId) {
+            result = spotifyAuth.begin({
+              origin,
               externalBrowser: input.externalBrowser === true,
             });
           } else {
@@ -6415,7 +6450,7 @@ export function createRoquetifyServer({
     if (url.pathname === "/api/ping") return sendJson(response, 200, {
       ok: true,
       servidor: "local",
-      versao: "5.2.1",
+      versao: "5.2.2",
       // *`node` diz ao JS que o servidor e' o `server.mjs` — e nao o Java.*
       node: true,
     });

@@ -6,6 +6,7 @@ const CONFIG_FILENAME = 'oauth-config.json';
 const MAX_POOL_SIZE = 32;
 const BUILTIN_GOOGLE_ID_XOR_HEX = '686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537';
 const BUILTIN_GOOGLE_SEC_XOR_HEX = '1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e';
+const BUILTIN_SPOTIFY_ID_XOR_HEX = '';
 
 function decodeXor5aHex(hex) {
   if (typeof hex !== 'string' || !hex || hex.length % 2 !== 0) return '';
@@ -23,6 +24,18 @@ function resolveBuiltinGoogleClient(env) {
     label: 'Roquetify Oficial',
     clientId,
     clientSecret,
+  }, 0);
+}
+
+function resolveBuiltinSpotifyClient(env) {
+  if (String(env?.ROQUETIFY_DISABLE_BUILTIN_OAUTH ?? '').trim() === '1') return null;
+  const rawHex = String(env?.ROQUETIFY_BUILTIN_SPOTIFY_XOR_HEX ?? BUILTIN_SPOTIFY_ID_XOR_HEX).trim();
+  if (!rawHex) return null;
+  const clientId = decodeXor5aHex(rawHex);
+  return normalizeSpotifyEntry({
+    id: 's-roquetify-oficial',
+    label: 'Roquetify Oficial',
+    clientId,
   }, 0);
 }
 
@@ -304,21 +317,24 @@ export function createOAuthDefaults({ dataDir = '', env = process.env } = {}) {
     const activeGoogle = googleClients[activeGoogleIndex] ?? null;
     const activeSpotify = spotifyClients[activeSpotifyIndex] ?? null;
     const builtinGoogle = googleClients.length === 0 ? resolveBuiltinGoogleClient(env) : null;
+    const builtinSpotify = spotifyClients.length === 0 ? resolveBuiltinSpotifyClient(env) : null;
     const effectiveGoogle = activeGoogle ?? builtinGoogle;
+    const effectiveSpotify = activeSpotify ?? builtinSpotify;
 
     return {
       googleClientId: effectiveGoogle?.clientId ?? '',
       googleClientSecret: effectiveGoogle?.clientSecret ?? '',
-      spotifyClientId: activeSpotify?.clientId ?? '',
+      spotifyClientId: effectiveSpotify?.clientId ?? '',
       googleClients,
       spotifyClients,
       builtinGoogle,
+      builtinSpotify,
       activeGoogleIndex,
       activeSpotifyIndex,
       googlePoolSize: googleClients.length > 0 ? googleClients.length : (effectiveGoogle ? 1 : 0),
-      spotifyPoolSize: spotifyClients.length,
+      spotifyPoolSize: spotifyClients.length > 0 ? spotifyClients.length : (effectiveSpotify ? 1 : 0),
       activeGoogleLabel: effectiveGoogle?.label ?? '',
-      activeSpotifyLabel: activeSpotify?.label ?? '',
+      activeSpotifyLabel: effectiveSpotify?.label ?? '',
     };
   }
 
@@ -377,7 +393,9 @@ export function createOAuthDefaults({ dataDir = '', env = process.env } = {}) {
     const customPool = isGoogle ? state.googleClients : state.spotifyClients;
     const pool = customPool.length > 0
       ? customPool
-      : (isGoogle && state.builtinGoogle ? [state.builtinGoogle] : []);
+      : (isGoogle
+        ? (state.builtinGoogle ? [state.builtinGoogle] : [])
+        : (state.builtinSpotify ? [state.builtinSpotify] : []));
     if (!pool.length) return [];
 
     if (clientIndex !== undefined && clientIndex !== null && clientIndex !== '') {

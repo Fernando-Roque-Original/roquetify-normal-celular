@@ -190,6 +190,146 @@ public class PlaylistImportador {
         return saida.toString();
     }
 
+    public static String doEntidadeSpotify(String tipo, String id) {
+        if (id == null || !id.matches("[A-Za-z0-9]{22}")) return null;
+        if ("playlist".equals(tipo)) return doSpotify(id);
+        if (!"album".equals(tipo) && !"track".equals(tipo) && !"artist".equals(tipo)) return null;
+        String html = pedir("https://open.spotify.com/embed/" + tipo + "/" + id);
+        if (html == null) return null;
+        String blocoScript = entre(html, "<script id=\"__NEXT_DATA__\"", "</script>");
+        if (blocoScript == null) return null;
+        int abre = blocoScript.indexOf('>');
+        if (abre < 0) return null;
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(blocoScript.substring(abre + 1));
+            org.json.JSONObject entity = root.optJSONObject("props")
+                    .optJSONObject("pageProps")
+                    .optJSONObject("state")
+                    .optJSONObject("data")
+                    .optJSONObject("entity");
+            if (entity == null) return null;
+            String capaEnt = "";
+            org.json.JSONObject cArt = entity.optJSONObject("coverArt");
+            if (cArt != null) {
+                capaEnt = cArt.optString("url", "").trim();
+                org.json.JSONArray srcs = cArt.optJSONArray("sources");
+                if (srcs != null && srcs.length() > 0) {
+                    int maxW = -1;
+                    for (int i = 0; i < srcs.length(); i++) {
+                        org.json.JSONObject s = srcs.optJSONObject(i);
+                        if (s == null) continue;
+                        String u = s.optString("url", "").trim();
+                        int w = Math.max(s.optInt("width", 0), s.optInt("maxWidth", 0));
+                        if (!u.isEmpty() && w > maxW) { maxW = w; capaEnt = u; }
+                    }
+                }
+            }
+            org.json.JSONArray faixas = new org.json.JSONArray();
+            if ("track".equals(tipo)) {
+                String tName = entity.optString("name", entity.optString("title", "Faixa Spotify")).trim();
+                org.json.JSONArray arts = entity.optJSONArray("artists");
+                org.json.JSONArray names = new org.json.JSONArray();
+                if (arts != null) {
+                    for (int i = 0; i < arts.length(); i++) {
+                        org.json.JSONObject a = arts.optJSONObject(i);
+                        String nm = a != null ? a.optString("name", "").replace('\u00a0', ' ').trim() : "";
+                        if (!nm.isEmpty()) names.put(nm);
+                    }
+                }
+                String creator = names.length() > 0 ? names.optString(0, "") : entity.optString("subtitle", "").replace('\u00a0', ' ').trim();
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("id", "spotify:" + id);
+                item.put("remoteId", id);
+                item.put("spotifyUri", "spotify:track:" + id);
+                item.put("type", "tracks");
+                item.put("name", tName);
+                item.put("creator", creator);
+                if (names.length() > 1) item.put("artistNames", names);
+                item.put("durationSeconds", Math.max(0L, entity.optLong("duration", 0L) / 1000L));
+                if (!capaEnt.isEmpty()) item.put("artworkUrl", capaEnt);
+                item.put("streamUrl", "resolve:" + id);
+                item.put("playbackType", "youtube-resolve");
+                item.put("fullOnly", true);
+                item.put("source", "spotify");
+                item.put("sourceLabel", "Spotify");
+                faixas.put(item);
+                org.json.JSONObject out = new org.json.JSONObject();
+                out.put("provider", "spotify");
+                out.put("id", "track:" + id);
+                out.put("name", creator.isEmpty() ? tName : (tName + " \u2014 " + creator));
+                out.put("creator", creator.isEmpty() ? "Spotify" : creator);
+                if (!capaEnt.isEmpty()) out.put("artworkUrl", capaEnt);
+                out.put("tracks", faixas);
+                out.put("warnings", new org.json.JSONArray());
+                org.json.JSONObject comp = new org.json.JSONObject();
+                comp.put("status", "complete");
+                comp.put("receivedCount", 1);
+                comp.put("sourceCount", 1);
+                comp.put("evidence", "provider-pagination");
+                out.put("importCompleteness", comp);
+                return out.toString();
+            }
+
+            org.json.JSONArray tl = entity.optJSONArray("trackList");
+            if (tl == null || tl.length() == 0) return null;
+            String entSub = entity.optString("subtitle", "").replace('\u00a0', ' ').trim();
+            for (int i = 0; i < tl.length(); i++) {
+                org.json.JSONObject tr = tl.optJSONObject(i);
+                if (tr == null) continue;
+                String uri = tr.optString("uri", "");
+                if (!uri.startsWith("spotify:track:")) continue;
+                String tid = uri.substring("spotify:track:".length());
+                if (!tid.matches("[A-Za-z0-9]{22}")) continue;
+                String title = tr.optString("title", "").trim();
+                if (title.isEmpty()) continue;
+                String sub = tr.optString("subtitle", "").replace('\u00a0', ' ').trim();
+                String[] parts = sub.split(",");
+                org.json.JSONArray names = new org.json.JSONArray();
+                for (String p : parts) {
+                    String pt = p.trim();
+                    if (!pt.isEmpty()) names.put(pt);
+                }
+                String creator = names.length() > 0 ? names.optString(0, entSub) : entSub;
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("id", "spotify:" + tid);
+                item.put("remoteId", tid);
+                item.put("spotifyUri", "spotify:track:" + tid);
+                item.put("type", "tracks");
+                item.put("name", title);
+                item.put("creator", creator);
+                if (names.length() > 1) item.put("artistNames", names);
+                item.put("durationSeconds", Math.max(0L, tr.optLong("duration", 0L) / 1000L));
+                if (!capaEnt.isEmpty()) item.put("artworkUrl", capaEnt);
+                item.put("streamUrl", "resolve:" + tid);
+                item.put("playbackType", "youtube-resolve");
+                item.put("fullOnly", true);
+                item.put("source", "spotify");
+                item.put("sourceLabel", "Spotify");
+                faixas.put(item);
+            }
+            if (faixas.length() == 0) return null;
+            String entName = entity.optString("title", entity.optString("name", "Spotify")).trim();
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("provider", "spotify");
+            out.put("id", tipo + ":" + id);
+            out.put("name", "artist".equals(tipo) ? (entName + " \u00b7 Top faixas") : entName);
+            out.put("creator", "artist".equals(tipo) ? entName : (entSub.isEmpty() ? "Spotify" : entSub));
+            if (!capaEnt.isEmpty()) out.put("artworkUrl", capaEnt);
+            out.put("tracks", faixas);
+            out.put("warnings", new org.json.JSONArray());
+            org.json.JSONObject comp = new org.json.JSONObject();
+            comp.put("status", "album".equals(tipo) ? "complete" : "unknown");
+            comp.put("receivedCount", faixas.length());
+            comp.put("sourceCount", "album".equals(tipo) ? faixas.length() : org.json.JSONObject.NULL);
+            comp.put("evidence", "album".equals(tipo) ? "provider-pagination" : "public-embed");
+            out.put("importCompleteness", comp);
+            return out.toString();
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "doEntidadeSpotify falhou: " + t);
+            return null;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // os ajudantes
     // -----------------------------------------------------------------------

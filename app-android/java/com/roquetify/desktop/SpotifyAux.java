@@ -19,9 +19,21 @@ final class SpotifyAux {
 
     private SpotifyAux() { }
 
-    // ---- o token anonimo --------------------------------------------------
+    // ---- o token anonimo (cache 20 min em RAM) ----------------------------
+    private static volatile String cachedAnonToken = null;
+    private static volatile long cachedAnonExpMs = 0L;
+
+    static void invalidarTokenAnonimo() {
+        cachedAnonToken = null;
+        cachedAnonExpMs = 0L;
+    }
 
     static String tokenAnonimo() {
+        long agora = System.currentTimeMillis();
+        String cached = cachedAnonToken;
+        if (cached != null && !cached.isEmpty() && agora < cachedAnonExpMs - 60_000L) {
+            return cached;
+        }
         Long srv = null;
         String rs = get("https://open.spotify.com/api/server-time");
         if (rs != null) {
@@ -37,7 +49,12 @@ final class SpotifyAux {
                     + "&totpVer=" + SpotifyPlaylistInteira.VERSAO_TOTP;
             String r = get("https://open.spotify.com/api/token" + p);
             if (r == null) return null;
-            return campo(r, "accessToken");
+            String tok = campo(r, "accessToken");
+            if (tok != null && !tok.isEmpty()) {
+                cachedAnonToken = tok;
+                cachedAnonExpMs = System.currentTimeMillis() + 20L * 60L * 1000L;
+            }
+            return tok;
         } catch (Throwable t) {
             android.util.Log.w("Roquetify", "token falhou: " + t);
             return null;

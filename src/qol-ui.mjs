@@ -1,4 +1,4 @@
-import { parsePlaylistImport, parsePlaylistReference, exportPlaylistData } from './playlist-import.mjs?v=70';
+import { parsePlaylistImport, parsePlaylistReference, parseImportReference, exportPlaylistData } from './playlist-import.mjs?v=70';
 import { normalizeThemePreferences, loadThemePreferences, applyThemePreferences, saveThemePreferences, resetThemePreferences } from './theme.mjs?v=70';
 import { setupLibraryBackup } from './library-backup-ui.mjs?v=70';
 import { preparePlaylistUpdate, applyPlaylistUpdate, fetchPlaylistSyncImport, revokePlaylistSyncImport } from './playlist-sync.mjs?v=72';
@@ -1463,7 +1463,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
         ? 'Spotify conectado. Clique em "Minhas playlists", "Músicas curtidas" ou cole qualquer link do Spotify.'
         : (spotifyHasDefault || spotifyPoolSize > 0)
           ? `Pronto para conectar em 1 clique${etiquetaPool} — ou busque playlists públicas por @usuário abaixo sem login.`
-          : 'Conecte o Spotify para listar suas playlists e importar pelo link, sem copiar tokens — ou cole um link público acima sem login.';
+          : 'Playlists públicas, álbuns, faixas, artistas, @usuário, busca @sp e arquivos CSV já funcionam direto sem login — conecte o Spotify abaixo apenas para listas privadas.';
       atualizarIndicadoresContas();
       return connected;
     } catch {
@@ -1833,7 +1833,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       notify('Conta Spotify conectada!');
       void carregarPlaylistsSpotify();
     } else {
-      status.textContent = 'A autorização Spotify não foi concluída. Confira o Client ID e o endereço de retorno e tente novamente.';
+      status.textContent = 'A autorização Spotify não foi concluída. Playlists públicas, álbuns, faixas, busca @sp e CSV funcionam sem login — ou informe seu próprio Client ID em Configurações para listas privadas.';
     }
   } else if (ytCallback) {
     history.replaceState(null, '', location.pathname + location.hash);
@@ -1889,7 +1889,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
       const text = selected ? await selected.text() : input.value.trim();
       if (current !== generation) return;
       if (!text) throw new Error('Cole um link ou selecione um arquivo.');
-      const reference = selected ? null : parsePlaylistReference(text);
+      const reference = selected ? null : parseImportReference(text);
       let result;
       if (reference) {
         status.textContent = 'Consultando todas as páginas da playlist… Você pode cancelar.';
@@ -1934,7 +1934,7 @@ export function setupQoL({ getLibrary, saveLibrary, newPlaylist, navigatePlaylis
           throw fetchError;
         }
       } else {
-        if (!selected && /^(?:https?:|spotify:)/i.test(text)) throw new Error('Use um link de playlist do YouTube, Spotify, Deezer, SoundCloud ou Bandcamp. Links de faixas e de perfis não são playlists.');
+        if (!selected && /^(?:https?:|spotify:)/i.test(text)) throw new Error('Use um link de playlist (ou álbum, faixa ou artista do Spotify) do YouTube, Spotify, Deezer, SoundCloud ou Bandcamp.');
         result = parsePlaylistImport(text, { filename: selected?.name });
       }
       if (current !== generation) { revokePlaylistSyncImport(result.verification); return; }

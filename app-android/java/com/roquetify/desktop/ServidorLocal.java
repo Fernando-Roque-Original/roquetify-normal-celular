@@ -742,7 +742,13 @@ final class ServidorLocal {
             if (idPl.isEmpty() && !urlPl.isEmpty()) {
                 java.util.regex.Matcher m =
                         java.util.regex.Pattern.compile("playlist/([A-Za-z0-9]{22})").matcher(urlPl);
-                if (m.find()) idPl = m.group(1);
+                if (m.find()) {
+                    idPl = m.group(1);
+                } else {
+                    java.util.regex.Matcher mEnt =
+                            java.util.regex.Pattern.compile("(album|track|artist)/([A-Za-z0-9]{22})").matcher(urlPl);
+                    if (mEnt.find()) idPl = mEnt.group(1).toLowerCase() + ":" + mEnt.group(2);
+                }
             }
             if (provedor.isEmpty()) provedor = "spotify";
 
@@ -801,6 +807,29 @@ final class ServidorLocal {
             }
             if (!provedor.equalsIgnoreCase("spotify")) {
                 jsonErro(saida, 501, "importar de " + provedor + " ainda nao existe");
+                return;
+            }
+
+            // Suporte zero-login a albuns, faixas e top faixas de artista do Spotify
+            if (idPl.startsWith("album:") || idPl.startsWith("track:") || idPl.startsWith("artist:")) {
+                String[] spEnt = idPl.split(":", 2);
+                String tipoEnt = spEnt[0];
+                String rawEntId = spEnt.length > 1 ? spEnt[1] : "";
+                String respEnt = null;
+                try {
+                    if ("album".equals(tipoEnt)) respEnt = SpotifyPlaylistInteira.lerAlbum(rawEntId);
+                    else if ("track".equals(tipoEnt)) respEnt = SpotifyPlaylistInteira.lerFaixa(rawEntId);
+                } catch (Throwable t) {
+                    android.util.Log.w(TAG, "pathfinder " + tipoEnt + " falhou: " + t);
+                }
+                if (respEnt == null) {
+                    respEnt = PlaylistImportador.doEntidadeSpotify(tipoEnt, rawEntId);
+                }
+                if (respEnt == null) {
+                    jsonErro(saida, 502, "o Spotify nao devolveu este item");
+                    return;
+                }
+                json(saida, respEnt);
                 return;
             }
 
@@ -910,13 +939,6 @@ final class ServidorLocal {
                             + "\"providers\":[{\"id\":\"youtube-video\",\"label\":\"V\u00eddeos do YouTube\",\"ok\":true}]}");
                     return;
                 }
-                if (fontesSel.size() == 1 && fontesSel.contains("spotify") && !spConectado) {
-                    json(saida, "{\"items\":[],\"nextOffset\":null,\"provider\":\"Spotify\","
-                            + "\"providers\":[{\"id\":\"spotify\",\"label\":\"Spotify\",\"ok\":false,"
-                            + "\"error\":\"Conecte sua conta Spotify em Importar para buscar no cat\u00e1logo Spotify.\"}]}");
-                    return;
-                }
-
                 boolean querTodos = fontesSel.isEmpty();
                 boolean querYtm = querTodos || fontesSel.contains("youtube-music");
                 boolean querYtv = (expandida && "all".equals(categoria) && querTodos) || fontesSel.contains("youtube-video");
@@ -924,10 +946,12 @@ final class ServidorLocal {
                 boolean querAudius = querTodos || fontesSel.contains("audius");
                 boolean querHearthis = querTodos || fontesSel.contains("hearthis");
                 boolean querItunes = fontesSel.contains("itunes");
-                boolean querSpotify = (querTodos || fontesSel.contains("spotify")) && spConectado;
+                boolean querSpotify = (querTodos && spConectado) || fontesSel.contains("spotify");
 
                 final String consultaFinal = texto;
+                final String categoriaFinal = categoria;
                 final String tokenSpFinal = tokenSpBusca;
+                final boolean spConectadoFinal = spConectado;
                 final java.util.List<String[]> tarefasMeta = new java.util.ArrayList<>();
                 final java.util.List<String[]> resultados = new java.util.ArrayList<>();
                 final java.util.List<Thread> threads = new java.util.ArrayList<>();
@@ -964,7 +988,15 @@ final class ServidorLocal {
                             } else if ("itunes".equals(pid)) {
                                 arr = buscarItunesJava(consultaFinal, 12);
                             } else if ("spotify".equals(pid)) {
-                                arr = buscarSpotifyJava(consultaFinal, tokenSpFinal, 10);
+                                if (spConectadoFinal) {
+                                    try {
+                                        arr = buscarSpotifyJava(consultaFinal, tokenSpFinal, 10);
+                                    } catch (Throwable spErr) {
+                                        arr = SpotifyPlaylistInteira.buscarZeroLogin(consultaFinal, categoriaFinal, 12);
+                                    }
+                                } else {
+                                    arr = SpotifyPlaylistInteira.buscarZeroLogin(consultaFinal, categoriaFinal, 12);
+                                }
                             }
                             if (arr != null && arr.startsWith("[")) {
                                 holder[2] = arr;
@@ -1278,11 +1310,16 @@ final class ServidorLocal {
             spLimparExpirados();
             SpSessao ses = spSessaoAtiva(cab.get("cookie"));
             String redirect = "http://127.0.0.1:" + porta + "/api/spotify/callback";
-            int poolSz = spotifyPoolEfetivo().size();
+            java.util.List<SpotifyOAuthClient> sPool = spotifyPoolEfetivo();
+            int poolSz = sPool.size();
+            String spDefId = poolSz > 0 ? sPool.get(0).clientId : "";
+            String spLabel = poolSz > 0 ? sPool.get(0).label : "";
             jsonNoStore(saida, "{\"connected\":" + (ses != null)
                     + ",\"redirectUri\":\"" + escaparJson(redirect) + "\""
                     + ",\"hasDefaultClientId\":" + (poolSz > 0)
-                    + ",\"poolSize\":" + poolSz + "}");
+                    + ",\"defaultClientId\":\"" + escaparJson(spDefId) + "\""
+                    + ",\"poolSize\":" + poolSz
+                    + ",\"activeClientLabel\":\"" + escaparJson(spLabel) + "\"}");
             return;
         }
         if (caminho.equals("/api/spotify/auth/start")) {
@@ -1922,6 +1959,7 @@ final class ServidorLocal {
 
     private static final String BUILTIN_GOOGLE_ID_XOR_HEX = "686e62686b6d636d6b6d6c6a77366c3b2e2f6c6f2c2f332e2f686b34356b2a3b6c3469306f2c286f37342f2938743b2a2a29743d35353d363f2f293f283935342e3f342e74393537";
     private static final String BUILTIN_GOOGLE_SEC_XOR_HEX = "1d1519090a0277282a3737293820091739323e7730156b020e3b0a291c6f3d2d092e3e";
+    private static final String BUILTIN_SPOTIFY_ID_XOR_HEX = "";
 
     private static String decodificarXor5aHex(String hex) {
         if (hex == null || hex.isEmpty() || (hex.length() % 2) != 0) return "";
@@ -1941,6 +1979,12 @@ final class ServidorLocal {
         String csec = decodificarXor5aHex(BUILTIN_GOOGLE_SEC_XOR_HEX).trim();
         if (cid.length() < 12 || cid.matches(".*\\s.*")) return null;
         return new GoogleOAuthClient(cid, csec, "Roquetify Oficial");
+    }
+
+    private static SpotifyOAuthClient obterSpotifyClientEmbutido() {
+        String cid = decodificarXor5aHex(BUILTIN_SPOTIFY_ID_XOR_HEX).trim();
+        if (!spClientIdValido(cid)) return null;
+        return new SpotifyOAuthClient(cid, "Roquetify Oficial");
     }
 
     static java.util.List<GoogleOAuthClient> googlePoolEfetivo() {
@@ -1976,6 +2020,12 @@ final class ServidorLocal {
         String single = oauthSpotifyClientId == null ? "" : oauthSpotifyClientId.trim();
         if (spClientIdValido(single) && vistos.add(single)) {
             lista.add(new SpotifyOAuthClient(single, "Padrao"));
+        }
+        if (lista.isEmpty()) {
+            SpotifyOAuthClient embutido = obterSpotifyClientEmbutido();
+            if (embutido != null) {
+                lista.add(embutido);
+            }
         }
         return lista;
     }
@@ -3523,13 +3573,19 @@ final class ServidorLocal {
             }
         }
 
-        // Fallback zero-login para playlists do Spotify (Pathfinder -> Embed)
-        if ("playlists".equals(tipo)) {
+        // Fallback zero-login para playlists, albuns e artistas do Spotify (Pathfinder -> Embed)
+        if ("playlists".equals(tipo) || "albums".equals(tipo) || "artists".equals(tipo)) {
             String resp = null;
-            try { resp = SpotifyPlaylistInteira.ler(idPuro); } catch (Throwable ignored) { }
-            if (resp == null) resp = PlaylistImportador.doSpotify(idPuro);
+            String singular = "playlists".equals(tipo) ? "playlist" : ("albums".equals(tipo) ? "album" : "artist");
+            try {
+                if ("playlists".equals(tipo)) resp = SpotifyPlaylistInteira.ler(idPuro);
+                else if ("albums".equals(tipo)) resp = SpotifyPlaylistInteira.lerAlbum(idPuro);
+            } catch (Throwable ignored) { }
+            if (resp == null) resp = PlaylistImportador.doEntidadeSpotify(singular, idPuro);
             if (resp != null && resp.trim().startsWith("{")) {
                 String nome = campoTextoNivelTopo(resp, "name");
+                String criador = campoTextoNivelTopo(resp, "creator");
+                String capaCol = campoTextoNivelTopo(resp, "artworkUrl");
                 String tracksRaw = blocoArrayJson(resp, "tracks");
                 java.util.List<String> enriquecidas = new java.util.ArrayList<>();
                 for (String t : dividirObjetosJson(tracksRaw)) {
@@ -3546,11 +3602,13 @@ final class ServidorLocal {
                     }
                     enriquecidas.add(t);
                 }
-                String col = "{\"id\":\"spotify:playlist:" + escaparJson(idPuro)
+                String tituloPadrao = "albums".equals(tipo) ? "\u00c1lbum Spotify" : ("artists".equals(tipo) ? "Artista Spotify" : "Playlist Spotify");
+                String col = "{\"id\":\"spotify:" + singular + ":" + escaparJson(idPuro)
                         + "\",\"remoteId\":\"" + escaparJson(idPuro)
-                        + "\",\"type\":\"playlists\",\"name\":\"" + escaparJson(nome.isEmpty() ? "Playlist Spotify" : nome)
-                        + "\",\"creator\":\"Spotify\",\"tags\":[],\"tone\":\"#1ed760\",\"artworkUrl\":\"\""
-                        + ",\"externalUrl\":\"https://open.spotify.com/playlist/" + escaparJson(idPuro)
+                        + "\",\"type\":\"" + tipo + "\",\"name\":\"" + escaparJson(nome.isEmpty() ? tituloPadrao : nome)
+                        + "\",\"creator\":\"" + escaparJson(criador.isEmpty() ? "Spotify" : criador)
+                        + "\",\"tags\":[\"Spotify\"],\"tone\":\"#1ed760\",\"artworkUrl\":\"" + escaparJson(capaCol) + "\""
+                        + ",\"externalUrl\":\"https://open.spotify.com/" + singular + "/" + escaparJson(idPuro)
                         + "\",\"source\":\"spotify\",\"sourceLabel\":\"Spotify\"}";
                 json(saida, "{\"provider\":\"Spotify\",\"collection\":" + col
                         + ",\"tracks\":[" + String.join(",", enriquecidas) + "]}");
@@ -3674,8 +3732,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.1";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T04:20:00Z";
+    private static final String APP_UPDATE_VERSION = "5.2.2";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T18:00:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -7281,7 +7339,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.1");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.2");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -7395,7 +7453,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.1");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.2");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }
@@ -7474,20 +7532,19 @@ final class ServidorLocal {
                     String id = t.optString("id", "").trim();
                     String title = t.optString("name", "").trim();
                     org.json.JSONArray arts = t.optJSONArray("artists");
-                    StringBuilder artistSb = new StringBuilder();
+                    String firstArtist = "";
                     org.json.JSONArray artistNames = new org.json.JSONArray();
                     if (arts != null) {
                         for (int j = 0; j < arts.length(); j++) {
                             org.json.JSONObject a = arts.optJSONObject(j);
                             String nm = a != null ? a.optString("name", "").trim() : "";
                             if (!nm.isEmpty()) {
-                                if (artistSb.length() > 0) artistSb.append(", ");
-                                artistSb.append(nm);
+                                if (firstArtist.isEmpty()) firstArtist = nm;
                                 artistNames.put(nm);
                             }
                         }
                     }
-                    if (id.isEmpty() || title.isEmpty() || artistSb.length() == 0) continue;
+                    if (id.isEmpty() || title.isEmpty() || firstArtist.isEmpty()) continue;
                     org.json.JSONObject ext = t.optJSONObject("external_ids");
                     String isrc = ext != null ? ext.optString("isrc", "").trim() : "";
                     String capa = "";
@@ -7501,8 +7558,8 @@ final class ServidorLocal {
                     item.put("remoteId", "spotify:track:" + id);
                     item.put("type", "tracks");
                     item.put("name", title);
-                    item.put("creator", artistSb.toString());
-                    if (artistNames.length() > 0) item.put("artistNames", artistNames);
+                    item.put("creator", firstArtist);
+                    if (artistNames.length() > 1) item.put("artistNames", artistNames);
                     item.put("artworkUrl", capa);
                     item.put("streamUrl", "resolve:" + (isrc.isEmpty() ? id : isrc));
                     item.put("playbackType", "youtube-resolve");

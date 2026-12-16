@@ -372,6 +372,11 @@ export function parsePlaylistReference(input) {
   const value = string(input);
   const uri = value.match(/^spotify:playlist:([A-Za-z0-9]{22})$/);
   if (uri) return { provider: 'spotify', id: uri[1], url: `https://open.spotify.com/playlist/${uri[1]}` };
+  const uriEntity = value.match(/^spotify:(album|artist):([A-Za-z0-9]{22})$/);
+  if (uriEntity) {
+    const [, kind, eid] = uriEntity;
+    return { provider: 'spotify', id: `${kind}:${eid}`, url: `https://open.spotify.com/${kind}/${eid}` };
+  }
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
@@ -385,7 +390,13 @@ export function parsePlaylistReference(input) {
       };
     }
     const id = url.pathname.match(/^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?playlist\/([A-Za-z0-9]{22})\/?$/i)?.[1];
-    return id ? { provider: 'spotify', id, url: `https://open.spotify.com/playlist/${id}` } : null;
+    if (id) return { provider: 'spotify', id, url: `https://open.spotify.com/playlist/${id}` };
+    const ent = url.pathname.match(/^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?(album|artist)\/([A-Za-z0-9]{22})\/?$/i);
+    if (ent) {
+      const kind = ent[1].toLowerCase();
+      return { provider: 'spotify', id: `${kind}:${ent[2]}`, url: `https://open.spotify.com/${kind}/${ent[2]}` };
+    }
+    return null;
   }
   if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname)) {
     const id = url.searchParams.get('list');
@@ -433,6 +444,21 @@ export function parsePlaylistReference(input) {
     // monta a URL de consulta a partir dele.
     if (/^\.{1,2}$/.test(m[1])) return null;
     return { provider: 'bandcamp', id: m[1], url: `https://${url.hostname}/album/${m[1]}` };
+  }
+  return null;
+}
+export function parseImportReference(input) {
+  const collectionRef = parsePlaylistReference(input);
+  if (collectionRef) return collectionRef;
+  const value = string(input);
+  const trackUri = value.match(/^spotify:track:([A-Za-z0-9]{22})$/);
+  if (trackUri) return { provider: 'spotify', id: `track:${trackUri[1]}`, url: `https://open.spotify.com/track/${trackUri[1]}` };
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+  if (url.hostname === 'open.spotify.com') {
+    const tid = url.pathname.match(/^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?track\/([A-Za-z0-9]{22})\/?$/i)?.[1];
+    if (tid) return { provider: 'spotify', id: `track:${tid}`, url: `https://open.spotify.com/track/${tid}` };
   }
   return null;
 }
