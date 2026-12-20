@@ -174,6 +174,7 @@ export function criarOLaco({ deveRodar, medir, pintar, agendar, cancelar } = {})
   // quem chama pode injectar.* *O que muda e' so' o que se injecta quando
   // ninguem injecta nada.*
   // =========================================================================
+  const usandoRafNativo = !agendar && typeof globalThis.requestAnimationFrame === 'function';
   const usandoSetInterval = !agendar && !globalThis.requestAnimationFrame;
   const pedirQuadro = agendar
     ?? globalThis.requestAnimationFrame?.bind(globalThis)
@@ -195,6 +196,10 @@ export function criarOLaco({ deveRodar, medir, pintar, agendar, cancelar } = {})
       return;
     }
     const agora = Date.now();
+    if (usandoRafNativo && ultimo && (agora - ultimo) < (INTERVALO_MS - 1)) {
+      if (rodando) id = pedirQuadro(passo);
+      return;
+    }
     const dt = ultimo ? Math.min(1, (agora - ultimo) / 1000) : 1 / 30;
     ultimo = agora;
     try {
@@ -240,6 +245,35 @@ export function criarOLaco({ deveRodar, medir, pintar, agendar, cancelar } = {})
  * @param {() => string|null} [opcoes.corDaCapa]  *a cor **da capa**, quando ha —
  *   *e `null` quando nao ha (capa de outro dominio, ou nenhuma a tocar).*
  */
+let corTemaCacheRuntime = '';
+let docObservadoCorRuntime = null;
+let observadorCorRuntime = null;
+
+function lerCorDoTemaCacheadaRuntime() {
+  const docEl = globalThis.document?.documentElement ?? null;
+  if (!docEl) return 'rgba(255,255,255,1)';
+  if (docObservadoCorRuntime !== docEl) {
+    corTemaCacheRuntime = '';
+    observadorCorRuntime?.disconnect?.();
+    observadorCorRuntime = null;
+    docObservadoCorRuntime = docEl;
+    if (typeof globalThis.MutationObserver === 'function') {
+      observadorCorRuntime = new globalThis.MutationObserver(() => {
+        corTemaCacheRuntime = '';
+      });
+      observadorCorRuntime.observe(docEl, {
+        attributes: true,
+        attributeFilter: ['style', 'data-theme', 'class'],
+      });
+    }
+  }
+  if (!corTemaCacheRuntime) {
+    corTemaCacheRuntime = globalThis.getComputedStyle?.(docEl)
+      ?.getPropertyValue?.('--brand')?.trim() || 'rgba(255,255,255,1)';
+  }
+  return corTemaCacheRuntime;
+}
+
 export function criarVisualizador({
   preferencia, estaTocando, estaVisivel, tela, fonte,
   // =========================================================================
@@ -261,6 +295,7 @@ export function criarVisualizador({
   // funcao, *como recebe todas as outras.* *Sem funcao, fica o branco de antes.*
   // =========================================================================
   corDaCapa = () => null,
+  corDoTema = null,
   agora = () => Date.now(),
   // =========================================================================
   // 2026-10-26 — ***O MOVIMENTO REDUZIDO TAMBEM PARA O LACO (`§8` do plano)***
@@ -769,17 +804,17 @@ export function criarVisualizador({
     // **e' escolhido para contrastar com o `--base`** — e' o unico valor que o
     // garante em todos os 11 temas.*
     // -----------------------------------------------------------------------
-    const corDoTema = () => {
-      const v = globalThis.getComputedStyle?.(globalThis.document?.documentElement)
-        ?.getPropertyValue?.('--brand')?.trim();
-      return v || 'rgba(255,255,255,1)';
+    const resolverCorDoTema = () => {
+      const injetada = typeof corDoTema === 'function' ? String(corDoTema() ?? '').trim() : '';
+      if (injetada) return injetada;
+      return lerCorDoTemaCacheadaRuntime();
     };
     // ***E a cor escolhida e' UMA so' para o halo e para as barras:*** *dois
     // `corDaCapa?.()` seriam duas leituras do mesmo valor — e ja' houve nesta
     // sessao um par que se separou.*
     // 2026-10-27: a cor do desenho e' SEMPRE a do tema (`--brand`), a mesma dos botoes do app;
     // a cor extraida da capa deixou de a sobrepor (pedido do operador).
-    const corDoDesenho = corDoTema();
+    const corDoDesenho = resolverCorDoTema();
 
     // =====================================================================
     // 2026-10-26 — O HALO DEIXA DE SER SO' DA `onda` (o `#1522`)

@@ -1,7 +1,7 @@
 # Política de Privacidade — Roquetify
 
-**Última atualização:** 16 de dezembro de 2026  
-**Aplicativo:** Roquetify 5.2.5 (Desktop Windows / Web Local / Android Normal e Lite)  
+**Última atualização:** 20 de dezembro de 2026  
+**Aplicativo:** Roquetify 5.2.6 (Desktop Windows / Web Local / Android Normal e Lite)  
 **Página do projeto:** https://roquetify.movprime.dpdns.org/
 
 ---

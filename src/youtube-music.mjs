@@ -16,6 +16,9 @@
 const INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 const PLAYER_URL = "https://www.youtube.com/youtubei/v1/player";
 const SEARCH_URL = "https://music.youtube.com/youtubei/v1/search";
+const NATIVE_FETCH_YT = globalThis.fetch;
+const ehFetchNativoYt = () =>
+  globalThis.fetch === NATIVE_FETCH_YT || globalThis.fetch?.__roquetifyNativeTap === true;
 
 /**
  * Clients em ordem de confiabilidade medida. Não reordenar sem medir de novo.
@@ -85,14 +88,23 @@ const UA_NAVEGADOR =
 const TTL_DO_VISITOR_DATA_MS = 4 * 60 * 60 * 1000;
 // Limita somente uma requisição travada, nunca o tempo de uso do app.
 const PRAZO_DE_REQUISICAO_MS = 10_000;
+const PRAZO_PRODUCAO_RAPIDO_MS = 3_500;
+
+function decodificarVisitorData(bruto) {
+  let valor = String(bruto ?? "").trim();
+  if (valor.includes("%")) {
+    try { valor = decodeURIComponent(valor); } catch (erroDecode) { void erroDecode; }
+  }
+  return valor;
+}
 
 /** As duas fontes conhecidas de visitorData, em ordem de preferência. */
 const FONTES_DE_VISITOR_DATA = [
   {
     nome: "music.youtube.com",
     url: "https://music.youtube.com/",
-    // A home do YT Music traz o valor dentro do JSON de bootstrap.
-    extrair: (texto) => (texto.match(/"visitorData":"([^"]+)"/) ?? [])[1] ?? ""
+    // A home do YT Music traz o valor dentro do JSON de bootstrap (muitas vezes com `%3D%3D`).
+    extrair: (texto) => decodificarVisitorData((texto.match(/"visitorData":"([^"]+)"/) ?? [])[1] ?? "")
   },
   {
     // Fonte alternativa, usada pelo Liner e YouTube.js quando a primeira falha.
@@ -106,21 +118,67 @@ const FONTES_DE_VISITOR_DATA = [
       try {
         const dados = JSON.parse(limpo);
         const estruturado = dados?.[0]?.[2]?.[0]?.[0]?.[13];
-        if (typeof estruturado === "string" && estruturado.length >= 16) return estruturado;
+        if (typeof estruturado === "string" && estruturado.length >= 16) return decodificarVisitorData(estruturado);
       } catch { /* cai no regex */ }
-      return (String(texto ?? "").match(/Cgt[a-zA-Z0-9_-]{20,}={0,2}/) ?? [])[0] ?? "";
+      return decodificarVisitorData(
+        (String(texto ?? "").match(/Cgt[a-zA-Z0-9_-]{20,}(?:%[0-9A-Fa-f]{2}|=){0,4}/) ?? [])[0] ?? ""
+      );
     }
   }
 ];
 
+async function pegarVisitorDataViaWebRemix(signal) {
+  for (let tentativa = 0; tentativa < 2; tentativa += 1) {
+    if (signal?.aborted) return "";
+    try {
+      const response = await fetch(`${SEARCH_URL}?key=${INNERTUBE_KEY}&prettyPrint=false&alt=json`, {
+        method: "POST",
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(PRAZO_PRODUCAO_RAPIDO_MS)])
+          : AbortSignal.timeout(PRAZO_PRODUCAO_RAPIDO_MS),
+        headers: {
+          "content-type": "application/json",
+          "user-agent": UA_NAVEGADOR,
+          origin: "https://music.youtube.com",
+          "x-goog-api-format-version": "2",
+          "x-youtube-client-name": "67",
+          "x-youtube-client-version": SEARCH_CLIENT.clientVersion
+        },
+        body: JSON.stringify({
+          context: { client: SEARCH_CLIENT },
+          query: "music",
+          params: MUSIC_ONLY_PARAMS
+        })
+      });
+      if (response.ok) {
+        const payload = await response.json();
+        const valor = decodificarVisitorData(payload?.responseContext?.visitorData ?? "");
+        if (valor.length >= 16 && valor.length <= 120) return valor;
+      }
+    } catch (erroWebRemixVd) {
+      if (signal?.aborted) return "";
+      void erroWebRemixVd;
+    }
+    if (tentativa === 0 && !signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+  return "";
+}
+
 /**
  * Busca um visitorData novo, tentando cada fonte até uma devolver valor.
  *
- * Duas fontes, não uma: a home do YT Music é HTML grande e pode mudar de
- * forma; o `sw.js_data` é texto curto. Se as duas caírem, devolve "" e quem
- * chamou decide — nunca inventa um valor.
+ * Em produção (`ehFetchNativoYt() === true`), obtém primeiro o `visitorData`
+ * curto (~44 chars) de `responseContext.visitorData` do `WEB_REMIX` JSON, evitando
+ * o token HTML de ~448 chars de `music.youtube.com/` que aciona `LOGIN_REQUIRED` e `302 /sorry`.
  */
 export async function pegarVisitorData(signal) {
+  if (signal?.aborted) return "";
+  if (ehFetchNativoYt()) {
+    const viaWebRemix = await pegarVisitorDataViaWebRemix(signal);
+    if (viaWebRemix) return viaWebRemix;
+  }
   for (const fonte of FONTES_DE_VISITOR_DATA) {
     if (signal?.aborted) return "";
     try {
@@ -135,7 +193,10 @@ export async function pegarVisitorData(signal) {
         }
       });
       if (!resposta.ok) continue;
-      const valor = fonte.extrair(await resposta.text());
+      let valor = fonte.extrair(await resposta.text());
+      if (valor.includes("%")) {
+        try { valor = decodeURIComponent(valor); } catch (erroDecode) { void erroDecode; }
+      }
       if (valor) return valor;
     } catch {
       // Tenta a próxima fonte. Uma fonte fora do ar não é motivo para
@@ -157,7 +218,9 @@ export async function pegarVisitorData(signal) {
 async function visitorDataAtual(signal) {
   if (signal?.aborted) return "";
   const idade = Date.now() - visitorDataObtidoEm;
-  if (visitorDataCache && idade < TTL_DO_VISITOR_DATA_MS) return visitorDataCache;
+  if (visitorDataCache && idade < TTL_DO_VISITOR_DATA_MS && (!ehFetchNativoYt() || visitorDataCache.length <= 120)) {
+    return visitorDataCache;
+  }
 
   if (!visitorDataEmVoo) {
     visitorDataEmVoo = (async () => {
@@ -182,6 +245,19 @@ async function visitorDataAtual(signal) {
       (erro) => { limpar(); reject(erro); }
     );
   });
+}
+
+/**
+ * Pré-aquece o visitorData em background no arranque para tirar ~500 ms do primeiro play.
+ * Compartilha `visitorDataEmVoo` via `visitorDataAtual()`, usando `WEB_REMIX` JSON em produção.
+ */
+export async function aquecerVisitorData() {
+  try {
+    return await visitorDataAtual();
+  } catch (erro) {
+    void erro;
+    return "";
+  }
 }
 
 /**
@@ -350,11 +426,12 @@ async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirPar
       // gravado), o campo indesejado não vaza para o YouTube.
       if (corpo.context.serviceIntegrityDimensions) delete corpo.context.serviceIntegrityDimensions;
 
+      const prazoPlayerMs = ehFetchNativoYt() ? PRAZO_PRODUCAO_RAPIDO_MS : PRAZO_DE_REQUISICAO_MS;
       const response = await fetch(`${PLAYER_URL}?key=${INNERTUBE_KEY}&prettyPrint=false&alt=json`, {
         method: "POST",
         signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(PRAZO_DE_REQUISICAO_MS)])
-          : AbortSignal.timeout(PRAZO_DE_REQUISICAO_MS),
+          ? AbortSignal.any([signal, AbortSignal.timeout(prazoPlayerMs)])
+          : AbortSignal.timeout(prazoPlayerMs),
         headers: cabecalhos,
         body: JSON.stringify(corpo)
       });
@@ -510,7 +587,7 @@ export function escolherParaGravar(formatos = []) {
  * Busca faixas no catálogo do YouTube Music.
  * A busca do WEB_REMIX continua funcionando — só o player dele morreu.
  */
-export async function searchYouTubeMusic(query, limit, signal) {
+export async function searchYouTubeMusic(query, limit = 20, signal) {
   const clean = String(query ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
   if (clean.length < 2) return [];
 
@@ -533,7 +610,18 @@ export async function searchYouTubeMusic(query, limit, signal) {
 
   if (!response.ok) return [];
   const payload = await response.json();
+  const vdBusca = decodificarVisitorData(payload?.responseContext?.visitorData ?? "");
+  if (
+    vdBusca.length >= 16
+    && vdBusca.length <= 120
+    && (!visitorDataCache || visitorDataCache.length > 120 || (Date.now() - visitorDataObtidoEm) >= TTL_DO_VISITOR_DATA_MS)
+  ) {
+    visitorDataCache = vdBusca;
+    visitorDataObtidoEm = Date.now();
+    visitorDataGeracao += 1;
+  }
 
+  const limiteSeguro = Number.isFinite(Number(limit)) ? Math.max(1, Number(limit)) : 20;
   const seen = new Set();
   return collectTracks(payload)
     .filter((track) => {
@@ -541,7 +629,7 @@ export async function searchYouTubeMusic(query, limit, signal) {
       seen.add(track.videoId);
       return true;
     })
-    .slice(0, Math.max(1, limit));
+    .slice(0, limiteSeguro);
 }
 
 /**

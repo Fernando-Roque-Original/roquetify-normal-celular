@@ -57,6 +57,207 @@ public class ColecaoMusical {
     private static final String UA = "Roquetify/5.1.0 (Android)";
     static volatile String apiBaseUrl = "https://api.deezer.com";
 
+    private static final Pattern PAT_CREDITOS_PAREN =
+            Pattern.compile("(?iu)[\\(\\[]\\s*(?:feat\\.?|ft\\.?|featuring|participa[c\\u00e7][a\\u00e3]o|prod\\.?|produced\\s+by)\\b[^\\)\\]]*[\\)\\]]");
+    private static final Pattern PAT_CREDITOS_SUFIXO =
+            Pattern.compile("(?iu)\\b(?:feat\\.?|ft\\.?|featuring|participa[c\\u00e7][a\\u00e3]o|prod\\.?|produced\\s+by)\\s+.+$");
+    private static final Pattern PAT_TIMESTAMPS =
+            Pattern.compile("\\b\\d{1,2}:\\d{2}\\b");
+
+    private static final Pattern PAT_SEQ_V =
+            Pattern.compile("(?iu)(?:^|[\\s(\\[\\-\\u2013\\u2014/:|])v\\.?\\s*([1-9]\\d*)(?:\\.0)?(?=$|[\\s)\\]\\-\\u2013\\u2014/:|,.!?])");
+    private static final Pattern PAT_SEQ_VERSAO =
+            Pattern.compile("(?iu)\\b(?:ver(?:s[a\\u00e3]o|sion|\\.)?)\\s*([1-9]\\d?)(?:\\.0)?\\b");
+    private static final Pattern PAT_SEQ_PONTO_ZERO =
+            Pattern.compile("(?iu)(?:^|[\\s(\\[\\-\\u2013\\u2014/:|])([2-9])\\.0(?=$|[\\s)\\]\\-\\u2013\\u2014/:|,.!?])");
+    private static final Pattern PAT_SEQ_PARTE =
+            Pattern.compile("(?iu)\\b(?:pt\\.?|part(?:e)?)\\s*([1-9]\\d?|x|ix|viii|vii|vi|v|iv|iii|ii|i)\\b");
+    private static final Pattern PAT_DIGITO_SEQUENCIA =
+            Pattern.compile("\\b[2-9]\\b");
+    private static final Pattern PAT_SUFIXO_NUMERICO_PROPRIO =
+            Pattern.compile("^(.+?[a-z]{2,}[a-z0-9\\s'\\u2019\\u00b4`-]*)\\s+([2-9])(?=\\s*(?:[-\\u2013\\u2014|/:(\\[\\]].*)?$)(?!\\s*-?\\s*bits?\\b)");
+    private static final Pattern PAT_PREFIXO_NUMERO_CATALOGO =
+            Pattern.compile("\\b(?:no|num|numero|number|track|faixa)\\.?$");
+
+    static final Pattern PAT_VERSAO_ESTILO_ALTERADA = Pattern.compile(
+            "(?iu)\\b(?:vers[a\\u00e3]o\\s+(metal|rock|ac[u\\u00fa]stic[ao]|forr[o\\u00f3]|piseiro|brega|funk|pagode|sertanej[oa]|trap|drill|phonk|lofi|lo-fi|piano|estendida|alternativa)"
+            + "|(radio|extended|alternate|metal|rock|lofi|lo-fi)\\s+version)\\b"
+    );
+
+    private static String limparCreditosParaSequencia(String textoBruto) {
+        if (textoBruto == null || textoBruto.isEmpty()) return "";
+        String t = PAT_CREDITOS_PAREN.matcher(textoBruto).replaceAll(" ");
+        t = PAT_CREDITOS_SUFIXO.matcher(t).replaceAll(" ");
+        t = PAT_TIMESTAMPS.matcher(t).replaceAll(" ");
+        return t;
+    }
+
+    private static String dobrarAcentosECaixa(String textoBruto) {
+        String limpo = limparCreditosParaSequencia(textoBruto);
+        if (limpo.isEmpty()) return "";
+        String nfd = java.text.Normalizer.normalize(limpo, java.text.Normalizer.Form.NFD);
+        return nfd.replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .toLowerCase(java.util.Locale.ROOT)
+                .trim();
+    }
+
+    private static String normalizarPalavrasBase(String textoBruto) {
+        String d = dobrarAcentosECaixa(textoBruto);
+        if (d.isEmpty()) return "";
+        return d.replaceAll("[^a-z0-9]+", " ").trim();
+    }
+
+    private static int romanoOuInteiroParaSequencia(String token) {
+        if (token == null || token.isEmpty()) return 0;
+        String t = token.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.matches("\\d+")) {
+            try { return Integer.parseInt(t); } catch (NumberFormatException e) { return 0; }
+        }
+        if ("i".equals(t)) return 1;
+        if ("ii".equals(t)) return 2;
+        if ("iii".equals(t)) return 3;
+        if ("iv".equals(t)) return 4;
+        if ("v".equals(t)) return 5;
+        if ("vi".equals(t)) return 6;
+        if ("vii".equals(t)) return 7;
+        if ("viii".equals(t)) return 8;
+        if ("ix".equals(t)) return 9;
+        if ("x".equals(t)) return 10;
+        return 0;
+    }
+
+    /**
+     * Extrai marcador explicito de sequencia/edicao numerada no titulo bruto
+     * (`V2..V9`, `Ver. 2`, `Versao 2`, `Version 2`, `2.0`, `Pt. 2`, `Part 2`, `Parte 2`, `Part II`).
+     * `V1` / `Pt. 1` normaliza para `""` (compativel com o original sem numero, mas incompativel com `V2+`).
+     */
+    public static String extrairMarcadorDeSequencia(String textoBruto) {
+        String texto = limparCreditosParaSequencia(textoBruto);
+        if (texto.trim().isEmpty()) return "";
+        Matcher mv = PAT_SEQ_V.matcher(texto);
+        if (mv.find()) {
+            int n = romanoOuInteiroParaSequencia(mv.group(1));
+            return n >= 2 ? ("v" + n) : "";
+        }
+        Matcher mver = PAT_SEQ_VERSAO.matcher(texto);
+        if (mver.find()) {
+            int n = romanoOuInteiroParaSequencia(mver.group(1));
+            return n >= 2 ? ("v" + n) : "";
+        }
+        Matcher mpz = PAT_SEQ_PONTO_ZERO.matcher(texto);
+        if (mpz.find()) {
+            int n = romanoOuInteiroParaSequencia(mpz.group(1));
+            return n >= 2 ? ("v" + n) : "";
+        }
+        Matcher mpt = PAT_SEQ_PARTE.matcher(texto);
+        if (mpt.find()) {
+            int n = romanoOuInteiroParaSequencia(mpt.group(1));
+            return n >= 2 ? ("pt" + n) : "";
+        }
+        return "";
+    }
+
+    /**
+     * Detecta sequencia por sufixo numerico simples (`"<TituloBase> 2".."<TituloBase> 9"`),
+     * espelhando `detectarSequenciaSufixoNumerico` em `src/marcadores-de-versao.mjs`.
+     */
+    public static String detectarSequenciaSufixoNumerico(String consultaBruta, String candidatoBruto) {
+        String baseConsulta = normalizarPalavrasBase(consultaBruta);
+        String candidatoDobrado = dobrarAcentosECaixa(candidatoBruto);
+        if (baseConsulta.isEmpty() || candidatoDobrado.isEmpty()) return "";
+        if (PAT_DIGITO_SEQUENCIA.matcher(baseConsulta).find()) return "";
+
+        String[] partes = baseConsulta.split("\\s+");
+        StringBuilder padraoBase = new StringBuilder();
+        int count = 0;
+        for (String p : partes) {
+            if (p.isEmpty()) continue;
+            if (count > 0) padraoBase.append("[\\s'\\u2019\\u00b4`-]+");
+            padraoBase.append(Pattern.quote(p));
+            count++;
+        }
+        if (count == 0) return "";
+
+        Pattern re = Pattern.compile(
+                "(?:^|[^a-z0-9])" + padraoBase
+                + "\\s+([2-9])(?=\\s*(?:[-\\u2013\\u2014|/:(\\[\\]]|$))(?!\\s*-?\\s*bits?\\b)"
+        );
+        Matcher m = re.matcher(candidatoDobrado);
+        if (!m.find()) return "";
+        return "v" + m.group(1);
+    }
+
+    /** Extrai a classe normalizada de versao de estilo/edicao alterada (ex.: `VERSAO METAL` -> `metal`), ou `""`. */
+    public static String extrairEdicaoEstiloAlterada(String textoBruto) {
+        if (textoBruto == null || textoBruto.isEmpty()) return "";
+        Matcher m = PAT_VERSAO_ESTILO_ALTERADA.matcher(textoBruto);
+        if (!m.find()) return "";
+        String qual = m.group(1) != null ? m.group(1) : m.group(2);
+        if (qual == null || qual.isEmpty()) return "";
+        String norm = dobrarAcentosECaixa(qual).replace("-", "");
+        if (norm.startsWith("acustic")) return "acustica";
+        if (norm.startsWith("sertanej")) return "sertanejo";
+        if ("estendida".equals(norm)) return "extended";
+        if ("alternativa".equals(norm)) return "alternate";
+        return norm;
+    }
+
+    public static boolean temVersaoEstiloAlterada(String textoBruto) {
+        return !extrairEdicaoEstiloAlterada(textoBruto).isEmpty();
+    }
+
+    public static boolean edicoesEstiloCompativeis(String consultaBruta, String candidatoBruto) {
+        return extrairEdicaoEstiloAlterada(consultaBruta)
+                .equals(extrairEdicaoEstiloAlterada(candidatoBruto));
+    }
+
+    /**
+     * Verifica se o titulo pedido e o candidato pertencem a mesma sequencia numerada,
+     * incluindo tanto marcadores explicitos (`V2`, `Pt. 2`, `Versao 2`, `2.0`) quanto
+     * sufixos numericos diretos (`"Tipo Tobi"` vs `"Tipo Tobi 2"`).
+     */
+    public static boolean sequenciasCompativeis(String consultaBruta, String candidatoBruto) {
+        String seqPedida = extrairMarcadorDeSequencia(consultaBruta);
+        String seqObtida = extrairMarcadorDeSequencia(candidatoBruto);
+
+        if (seqPedida.isEmpty()) {
+            String consultaDobrada = dobrarAcentosECaixa(consultaBruta);
+            Matcher mProp = PAT_SUFIXO_NUMERICO_PROPRIO.matcher(consultaDobrada);
+            if (mProp.find()) {
+                String prefixo = mProp.group(1).trim();
+                if (!PAT_PREFIXO_NUMERO_CATALOGO.matcher(prefixo).find()
+                        && !PAT_DIGITO_SEQUENCIA.matcher(normalizarPalavrasBase(prefixo)).find()) {
+                    String seqSufixoPedido = "v" + mProp.group(2);
+                    if (!seqObtida.isEmpty()) {
+                        String basePrefixo = normalizarPalavrasBase(prefixo);
+                        String baseCand = normalizarPalavrasBase(candidatoBruto);
+                        if (!basePrefixo.isEmpty() && (" " + baseCand + " ").contains(" " + basePrefixo + " ")) {
+                            seqPedida = seqSufixoPedido;
+                        }
+                    } else {
+                        seqPedida = seqSufixoPedido;
+                        seqObtida = detectarSequenciaSufixoNumerico(prefixo, candidatoBruto);
+                    }
+                }
+            }
+        }
+
+        if (seqPedida.isEmpty() && seqObtida.isEmpty()) {
+            String sufCand = detectarSequenciaSufixoNumerico(consultaBruta, candidatoBruto);
+            if (!sufCand.isEmpty()) return false;
+            String sufCons = detectarSequenciaSufixoNumerico(candidatoBruto, consultaBruta);
+            if (!sufCons.isEmpty()) return false;
+            return true;
+        }
+        return seqPedida.equals(seqObtida);
+    }
+
+    /** Verifica compatibilidade conjunta de sequencia numerada (`V2`, `2`, `Pt. 2`) e edicao de estilo (`VERSAO METAL`, etc.). */
+    public static boolean versoesCompativeis(String consultaBruta, String candidatoBruto) {
+        return sequenciasCompativeis(consultaBruta, candidatoBruto)
+                && edicoesEstiloCompativeis(consultaBruta, candidatoBruto);
+    }
+
     /**
      * *Monta a resposta JSON de uma colecao do Deezer.*
      *

@@ -52,8 +52,6 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -74,40 +72,29 @@ public class ServicoDeMedia extends Service {
     public static final String CANAL = "roquetify_media";
     public static final int ID_NOTA = 4711;
 
-    private static final String ACao_TOCAR = "com.roquetify.desktop.TOCAR";
-    private static final String ACAO_PAUSAR = "com.roquetify.desktop.PAUSAR";
-    private static final String ACAO_ALTERNAR = "com.roquetify.desktop.ALTERNAR";
-    private static final String ACAO_SEGUINTE = "com.roquetify.desktop.SEGUINTE";
-    private static final String ACAO_ANTERIOR = "com.roquetify.desktop.ANTERIOR";
-    private static final String ACAO_FECHAR = "com.roquetify.desktop.FECHAR";
+    static final String ACao_TOCAR = "com.roquetify.desktop.TOCAR";
+    static final String ACAO_PAUSAR = "com.roquetify.desktop.PAUSAR";
+    static final String ACAO_ALTERNAR = "com.roquetify.desktop.ALTERNAR";
+    static final String ACAO_SEGUINTE = "com.roquetify.desktop.SEGUINTE";
+    static final String ACAO_ANTERIOR = "com.roquetify.desktop.ANTERIOR";
+    static final String ACAO_FECHAR = "com.roquetify.desktop.FECHAR";
+
+    private static final int COD_ANTERIOR = 101;
+    private static final int COD_PAUSAR = 102;
+    private static final int COD_TOCAR = 103;
+    private static final int COD_SEGUINTE = 104;
+    private static final int COD_ALTERNAR = 105;
+    private static final int COD_FECHAR = 106;
+    private static final long HOLDOFF_COMANDO_MS = 900L;
 
     private MediaSession sessao;
     private final Handler principal = new Handler(Looper.getMainLooper());
-    private AudioManager audioManager;
-    private AudioFocusRequest pedidoFocoAudio;
-    private boolean temFocoAudio = false;
     private boolean noisyRegistado = false;
+    private boolean controlesRegistados = false;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
-
-    private final AudioManager.OnAudioFocusChangeListener ouvinteFocoAudio =
-            new AudioManager.OnAudioFocusChangeListener() {
-                @Override
-                public void onAudioFocusChange(int focusChange) {
-                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS
-                            || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                        temFocoAudio = false;
-                        if (aTocar) {
-                            aTocar = false;
-                            ultimoATocar = false;
-                            ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
-                            libertarLocks();
-                            mandarParaAPagina("pausar");
-                            publicar();
-                        }
-                    }
-                }
-            };
+    private Boolean estadoAlvoUtilizador = null;
+    private long segurarEstadoAlvoAteMs = 0L;
 
     private final BroadcastReceiver receptorNoisy = new BroadcastReceiver() {
         @Override
@@ -116,13 +103,18 @@ public class ServicoDeMedia extends Service {
             if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) return;
             android.util.Log.i("Roquetify", "audio becoming noisy — pausando");
             if (aTocar) {
-                aTocar = false;
-                ultimoATocar = false;
-                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
-                libertarLocks();
-                abandonarFocoAudio();
-                mandarParaAPagina("pausar");
-                publicar();
+                aplicarEstadoReproducaoPorComando(false, "pausar");
+            }
+        }
+    };
+
+    private final BroadcastReceiver receptorControles = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context contexto, Intent intent) {
+            if (intent == null) return;
+            String accao = intent.getAction();
+            if (accao != null && !accao.isEmpty()) {
+                executarAccao(accao);
             }
         }
     };
@@ -193,24 +185,69 @@ public class ServicoDeMedia extends Service {
         if (p != null) p.enviarParaAPagina(accao);
     }
 
+    private void aplicarEstadoReproducaoPorComando(boolean novoATocar, String eventoPagina) {
+        long agora = android.os.SystemClock.elapsedRealtime();
+        aTocar = novoATocar;
+        ultimoATocar = novoATocar;
+        ultimoInstanteMs = agora;
+        estadoAlvoUtilizador = Boolean.valueOf(novoATocar);
+        segurarEstadoAlvoAteMs = agora + HOLDOFF_COMANDO_MS;
+        aplicarEstadoLocksEFoco(novoATocar);
+        mandarParaAPagina(eventoPagina);
+        publicar();
+    }
+
+    /**
+     * Executa uma accao de transporte (`com.roquetify.desktop.*`) sempre na thread
+     * principal, partilhada entre os botoes da notificacao (`PendingIntent.getBroadcast`),
+     * `MediaSession.Callback`, `ReceptorDeBotoes` e `onStartCommand`.
+     */
+    public void executarAccao(final String accao) {
+        if (accao == null || accao.isEmpty()) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            principal.post(() -> executarAccao(accao));
+            return;
+        }
+        android.util.Log.i("Roquetify", "ServicoDeMedia executarAccao: " + accao);
+        if (ACao_TOCAR.equals(accao) || "TOCAR".equals(accao)) {
+            aplicarEstadoReproducaoPorComando(true, "tocar");
+        } else if (ACAO_PAUSAR.equals(accao) || "PAUSAR".equals(accao)) {
+            aplicarEstadoReproducaoPorComando(false, "pausar");
+        } else if (ACAO_ALTERNAR.equals(accao) || "ALTERNAR".equals(accao)) {
+            boolean alvo = !aTocar;
+            aplicarEstadoReproducaoPorComando(alvo, alvo ? "tocar" : "pausar");
+        } else if (ACAO_SEGUINTE.equals(accao) || "SEGUINTE".equals(accao)) {
+            estadoAlvoUtilizador = null;
+            segurarEstadoAlvoAteMs = 0L;
+            mandarParaAPagina("seguinte");
+        } else if (ACAO_ANTERIOR.equals(accao) || "ANTERIOR".equals(accao)) {
+            estadoAlvoUtilizador = null;
+            segurarEstadoAlvoAteMs = 0L;
+            mandarParaAPagina("anterior");
+        } else if (ACAO_FECHAR.equals(accao) || "FECHAR".equals(accao)) {
+            pararTudo();
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         instancia = this;
         criarCanal();
         registarNoisy();
+        registarControles();
 
         sessao = new MediaSession(this, "Roquetify");
         sessao.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         sessao.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay()   { aTocar = true;  ultimoATocar = true;  ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(true);  mandarParaAPagina("tocar");    publicar(); }
-            @Override public void onPause()  { aTocar = false; ultimoATocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(false); mandarParaAPagina("pausar");   publicar(); }
-            @Override public void onSkipToNext()     { mandarParaAPagina("seguinte"); }
-            @Override public void onSkipToPrevious() { mandarParaAPagina("anterior"); }
+            @Override public void onPlay()   { executarAccao(ACao_TOCAR); }
+            @Override public void onPause()  { executarAccao(ACAO_PAUSAR); }
+            @Override public void onSkipToNext()     { executarAccao(ACAO_SEGUINTE); }
+            @Override public void onSkipToPrevious() { executarAccao(ACAO_ANTERIOR); }
             @Override public void onFastForward()    { mandarParaAPagina("avancar10"); }
             @Override public void onRewind()         { mandarParaAPagina("recuar"); }
-            @Override public void onStop()   { aTocar = false; ultimoATocar = false; ultimoInstanteMs = android.os.SystemClock.elapsedRealtime(); aplicarEstadoLocksEFoco(false); mandarParaAPagina("parar");    publicar(); }
+            @Override public void onStop()   { aplicarEstadoReproducaoPorComando(false, "parar"); }
             @Override public void onSeekTo(long pos) {
                 posicaoMs = pos;
                 ultimaPosicaoMs = pos;
@@ -256,13 +293,33 @@ public class ServicoDeMedia extends Service {
      * @param posicaoMs a posicao actual
      * @param aTocar    se esta' a tocar
      */
-    public void actualizar(String titulo, String artista, String capaUrl,
-                           long duracaoMs, long posicaoMs, boolean aTocar) {
-        this.titulo = titulo == null ? "" : titulo;
+    public void actualizar(final String titulo, final String artista, final String capaUrl,
+                           final long duracaoMs, final long posicaoMs, final boolean aTocar) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            principal.post(() -> actualizar(titulo, artista, capaUrl, duracaoMs, posicaoMs, aTocar));
+            return;
+        }
+        String novoTitulo = titulo == null ? "" : titulo;
+        boolean trocouFaixa = !novoTitulo.isEmpty() && !novoTitulo.equals(this.titulo);
+        long agora = android.os.SystemClock.elapsedRealtime();
+        boolean aTocarEfetivo = aTocar;
+        if (trocouFaixa) {
+            estadoAlvoUtilizador = null;
+            segurarEstadoAlvoAteMs = 0L;
+        } else if (estadoAlvoUtilizador != null) {
+            if (aTocar == estadoAlvoUtilizador.booleanValue() || agora >= segurarEstadoAlvoAteMs) {
+                estadoAlvoUtilizador = null;
+                segurarEstadoAlvoAteMs = 0L;
+            } else {
+                aTocarEfetivo = estadoAlvoUtilizador.booleanValue();
+            }
+        }
+
+        this.titulo = novoTitulo;
         this.artista = artista == null ? "" : artista;
         this.duracaoMs = duracaoMs;
         this.posicaoMs = posicaoMs;
-        this.aTocar = aTocar;
+        this.aTocar = aTocarEfetivo;
 
         boolean capaMudou = capaUrl != null && !capaUrl.isEmpty() && !capaUrl.equals(this.capaUrl);
         this.capaUrl = capaUrl == null ? "" : capaUrl;
@@ -288,31 +345,11 @@ public class ServicoDeMedia extends Service {
         // =====================================================================
         // ***SO' SE PUBLICA O QUE MUDOU.***
         // =====================================================================
-        // ***MEDIDO no emulador, a cada segundo:***
-        //
-        //     W MediaPlayerWrapper: onPlaybackStateChanged():
-        //       com.roquetify.desktop tried to update with no new data
-        //
-        // *A causa: o `MainActivity` chama `actualizar(...)` a **cada
-        // `timeupdate`** (≈4× por segundo), e esta funcao fazia **sempre**:*
-        //
-        //     sessao.setMetadata(construirMetadata(null));   <- mesma metadata
-        //     publicar();                                     <- notificacao NOVA
-        //
-        // *O Android reclama com razao — **nao havia dado novo nenhum**.*
-        //
-        // *Cura: compara-se com o que ja' esta' publicado, e so' se mexe no
-        // que mudou de facto. *A posicao **nao** conta como mudanca: o
-        // `PlaybackState` ja' leva `setState(..., posicaoMs, velocidade)` e o
-        // sistema extrapola o tempo sozinho — *e' para isso que serve a
-        // velocidade.*
-        // =====================================================================
         boolean textoMudou = !this.titulo.equals(ultimoTitulo)
                 || !this.artista.equals(ultimoArtista)
                 || this.duracaoMs != ultimaDuracao;
         boolean tocarMudou = this.aTocar != ultimoATocar;
 
-        long agora = android.os.SystemClock.elapsedRealtime();
         long esperada = ultimoATocar
                 ? (ultimaPosicaoMs + Math.max(0, agora - ultimoInstanteMs))
                 : ultimaPosicaoMs;
@@ -325,7 +362,7 @@ public class ServicoDeMedia extends Service {
 
         if (!textoMudou && !tocarMudou) {
             // *So' a posicao saltou (seek): actualiza apenas o PlaybackState sem re-notificar.*
-            principal.post(() -> atualizarEstadoReproducao());
+            atualizarEstadoReproducao();
             return;
         }
 
@@ -334,12 +371,9 @@ public class ServicoDeMedia extends Service {
         ultimaDuracao = this.duracaoMs;
         ultimoATocar = this.aTocar;
 
-        final boolean tocandoAgora = this.aTocar;
-        principal.post(() -> {
-            aplicarEstadoLocksEFoco(tocandoAgora);
-            if (sessao != null) sessao.setMetadata(construirMetadata(null));
-            publicar();
-        });
+        aplicarEstadoLocksEFoco(this.aTocar);
+        if (sessao != null) sessao.setMetadata(construirMetadata(null));
+        publicar();
     }
 
     /**
@@ -438,11 +472,11 @@ public class ServicoDeMedia extends Service {
                 .setShowActionsInCompactView(0, 1, 2);
         nb.setStyle(estilo);
 
-        nb.addAction(acao(android.R.drawable.ic_media_previous, "Anterior", ACAO_ANTERIOR, 1));
+        nb.addAction(acao(android.R.drawable.ic_media_previous, "Anterior", ACAO_ANTERIOR, COD_ANTERIOR));
         nb.addAction(aTocar
-                ? acao(android.R.drawable.ic_media_pause, "Pausar", ACAO_PAUSAR, 2)
-                : acao(android.R.drawable.ic_media_play, "Tocar", ACao_TOCAR, 2));
-        nb.addAction(acao(android.R.drawable.ic_media_next, "Seguinte", ACAO_SEGUINTE, 3));
+                ? acao(android.R.drawable.ic_media_pause, "Pausar", ACAO_PAUSAR, COD_PAUSAR)
+                : acao(android.R.drawable.ic_media_play, "Tocar", ACao_TOCAR, COD_TOCAR));
+        nb.addAction(acao(android.R.drawable.ic_media_next, "Seguinte", ACAO_SEGUINTE, COD_SEGUINTE));
 
         Notification nota = nb.build();
 
@@ -471,18 +505,20 @@ public class ServicoDeMedia extends Service {
         }
     }
 
-    private Notification.Action acao(int icone, String titulo, String accao, int codigo) {
-        Intent i = new Intent(this, ServicoDeMedia.class).setAction(accao);
-        PendingIntent pi = PendingIntent.getService(this, codigo, i,
-                Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+    private Notification.Action acao(int icone, String titulo, String accao, int codigoUnico) {
+        Intent i = new Intent(accao).setPackage(getPackageName());
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getBroadcast(this, codigoUnico, i, flags);
         return new Notification.Action.Builder(icone, titulo, pi).build();
     }
 
     private PendingIntent pendenteParaActivity() {
         Intent abre = new Intent(this, MainActivity.class);
         abre.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        return PendingIntent.getActivity(this, 0, abre,
-                Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        return PendingIntent.getActivity(this, 0, abre, flags);
     }
 
     private void criarCanal() {
@@ -499,38 +535,43 @@ public class ServicoDeMedia extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null) {
-            String a = intent.getAction();
-            if (ACao_TOCAR.equals(a)) {
-                aTocar = true;
-                ultimoATocar = true;
-                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
-                aplicarEstadoLocksEFoco(true);
-                mandarParaAPagina("tocar");
-                publicar();
-            }
-            if (ACAO_PAUSAR.equals(a)) {
-                aTocar = false;
-                ultimoATocar = false;
-                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
-                aplicarEstadoLocksEFoco(false);
-                mandarParaAPagina("pausar");
-                publicar();
-            }
-            if (ACAO_ALTERNAR.equals(a)) {
-                aTocar = !aTocar;
-                ultimoATocar = aTocar;
-                ultimoInstanteMs = android.os.SystemClock.elapsedRealtime();
-                aplicarEstadoLocksEFoco(aTocar);
-                mandarParaAPagina("alternar");
-                publicar();
-            }
-            if (ACAO_SEGUINTE.equals(a))    { mandarParaAPagina("seguinte"); }
-            if (ACAO_ANTERIOR.equals(a))    { mandarParaAPagina("anterior"); }
-            if (ACAO_FECHAR.equals(a))      { pararTudo(); }
+        if (intent != null && intent.getAction() != null) {
+            executarAccao(intent.getAction());
         }
         // *`START_STICKY`: *se o sistema matar o servico, ele volta.*
         return START_STICKY;
+    }
+
+    private void registarControles() {
+        if (controlesRegistados) return;
+        try {
+            IntentFilter filtro = new IntentFilter();
+            filtro.addAction(ACao_TOCAR);
+            filtro.addAction(ACAO_PAUSAR);
+            filtro.addAction(ACAO_ALTERNAR);
+            filtro.addAction(ACAO_SEGUINTE);
+            filtro.addAction(ACAO_ANTERIOR);
+            filtro.addAction(ACAO_FECHAR);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receptorControles, filtro, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(receptorControles, filtro);
+            }
+            controlesRegistados = true;
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "registarControles: " + t);
+        }
+    }
+
+    private void desregistarControles() {
+        if (!controlesRegistados) return;
+        try {
+            unregisterReceiver(receptorControles);
+        } catch (Throwable t) {
+            android.util.Log.w("Roquetify", "desregistarControles: " + t);
+        } finally {
+            controlesRegistados = false;
+        }
     }
 
     private void registarNoisy() {
@@ -559,64 +600,22 @@ public class ServicoDeMedia extends Service {
         }
     }
 
+    /**
+     * Gere apenas WakeLock e WifiLock.
+     *
+     * IMPORTANTE: NAO chamar `AudioManager.requestAudioFocus(...)` aqui!
+     * O `<audio>` corre dentro do Chromium WebView, cujo `AudioFocusDelegate`
+     * ja' pede `AUDIOFOCUS_GAIN` com o seu proprio `OnAudioFocusChangeListener`.
+     * Como o `MediaFocusControl` do Android arbitra foco por listener (`clientId`)
+     * e nao por UID/pacote, um segundo `requestAudioFocus` neste servico rouba o
+     * foco ao WebView (~250 ms apos o play, no primeiro `timeupdate`), enviando
+     * `AUDIOFOCUS_LOSS` ao Chromium e pausando a musica sozinho!
+     */
     private void aplicarEstadoLocksEFoco(boolean tocando) {
         if (tocando) {
-            pedirFocoAudio();
             adquirirLocks();
         } else {
             libertarLocks();
-            abandonarFocoAudio();
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void pedirFocoAudio() {
-        try {
-            if (audioManager == null) {
-                audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            }
-            if (audioManager == null || temFocoAudio) return;
-            int res;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (pedidoFocoAudio == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                    pedidoFocoAudio = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attrs)
-                            .setAcceptsDelayedFocusGain(false)
-                            .setOnAudioFocusChangeListener(ouvinteFocoAudio, principal)
-                            .build();
-                }
-                res = audioManager.requestAudioFocus(pedidoFocoAudio);
-            } else {
-                res = audioManager.requestAudioFocus(
-                        ouvinteFocoAudio,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN);
-            }
-            temFocoAudio = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-        } catch (Throwable t) {
-            android.util.Log.w("Roquetify", "pedirFocoAudio: " + t);
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void abandonarFocoAudio() {
-        try {
-            if (audioManager == null || !temFocoAudio) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (pedidoFocoAudio != null) {
-                    audioManager.abandonAudioFocusRequest(pedidoFocoAudio);
-                }
-            } else {
-                audioManager.abandonAudioFocus(ouvinteFocoAudio);
-            }
-        } catch (Throwable t) {
-            android.util.Log.w("Roquetify", "abandonarFocoAudio: " + t);
-        } finally {
-            temFocoAudio = false;
         }
     }
 
@@ -691,8 +690,10 @@ public class ServicoDeMedia extends Service {
     public void pararTudo() {
         aTocar = false;
         ultimoATocar = false;
+        estadoAlvoUtilizador = null;
+        segurarEstadoAlvoAteMs = 0L;
         libertarLocks();
-        abandonarFocoAudio();
+        desregistarControles();
         if (sessao != null) {
             sessao.setActive(false);
             sessao.release();
@@ -712,8 +713,10 @@ public class ServicoDeMedia extends Service {
         if (instancia == this) instancia = null;
         aTocar = false;
         ultimoATocar = false;
+        estadoAlvoUtilizador = null;
+        segurarEstadoAlvoAteMs = 0L;
         libertarLocks();
-        abandonarFocoAudio();
+        desregistarControles();
         desregistarNoisy();
         if (sessao != null) {
             sessao.setActive(false);

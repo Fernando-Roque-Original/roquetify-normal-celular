@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 5 rounded Roquetify soundbars centered inside the 66x66 (21..87) adaptive safe zone -->
+    <!-- Bar 0: x=34, width=6.4 (r=3.2), height=14.4 (y=46.8..61.2) -->
+    <path
+        android:fillColor="#F2F6FA"
+        android:pathData="M30.8,50.0A3.2,3.2 0 0,1 37.2,50.0L37.2,58.0A3.2,3.2 0 0,1 30.8,58.0Z" />
+    <!-- Bar 1: x=44, width=6.4 (r=3.2), height=28.8 (y=39.6..68.4) -->
+    <path
+        android:fillColor="#1ED760"
+        android:pathData="M40.8,42.8A3.2,3.2 0 0,1 47.2,42.8L47.2,65.2A3.2,3.2 0 0,1 40.8,65.2Z" />
+    <!-- Bar 2: x=54 (hero center peak), width=6.4 (r=3.2), height=42.0 (y=33.0..75.0) -->
+    <path
+        android:fillColor="#52F28B"
+        android:pathData="M50.8,36.2A3.2,3.2 0 0,1 57.2,36.2L57.2,71.8A3.2,3.2 0 0,1 50.8,71.8Z" />
+    <!-- Bar 3: x=64, width=6.4 (r=3.2), height=22.4 (y=42.8..65.2) -->
+    <path
+        android:fillColor="#1ED760"
+        android:pathData="M60.8,46.0A3.2,3.2 0 0,1 67.2,46.0L67.2,62.0A3.2,3.2 0 0,1 60.8,62.0Z" />
+    <!-- Bar 4: x=74, width=6.4 (r=3.2), height=11.6 (y=48.2..59.8) -->
+    <path
+        android:fillColor="#F2F6FA"
+        android:pathData="M70.8,51.4A3.2,3.2 0 0,1 77.2,51.4L77.2,56.6A3.2,3.2 0 0,1 70.8,56.6Z" />
+</vector>

@@ -263,7 +263,7 @@ export function desenharBarraOndulada(canvas, opcoes = {}) {
       ctx.moveTo(inicioX, centroY);
       ctx.lineTo(progressoX, centroY);
     } else {
-      const passo = 1.5;
+      const passo = (progressoX - inicioX) > 360 ? 3 : 2;
       ctx.moveTo(inicioX, centroY);
       for (let x = inicioX + passo; x < progressoX; x += passo) {
         const y = calcularPontoDaOnda({
@@ -292,7 +292,7 @@ export function desenharBarraOndulada(canvas, opcoes = {}) {
 
   ctx.save();
   ctx.shadowColor = temaClaro ? "rgba(18, 22, 32, 0.18)" : "rgba(0, 0, 0, 0.35)";
-  ctx.shadowBlur = 3;
+  ctx.shadowBlur = 0;
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 1;
   tracarRetanguloArredondado(ctx, thumbX, thumbY, thumbW, thumbH, 2);

@@ -1,3 +1,5 @@
+import { compararVersoes } from "./marcadores-de-versao.mjs";
+
 /**
  * Converte LRC em linhas { time, text } (segundos). O último offset válido
  * desloca todos os tempos em milissegundos, inclusive linhas anteriores a ele.
@@ -343,12 +345,20 @@ export function gerarCandidatosDeBuscaDeLetra({ trackName = "", artistName = "" 
   };
 
   // 1. Título e artista limpos (remove "- Topic", VEVO, "(Official Video)", etc.)
-  adicionar(tituloLimpo || brutoTitulo, artistaLimpo || brutoArtista, "limpo");
+  const baseTitulo = tituloLimpo || brutoTitulo;
+  adicionar(baseTitulo, artistaLimpo || brutoArtista, "limpo");
+
+  // 1b. Subtítulo entre parênteses/colchetes no fim (ex.: "Tipo Tobi V2 - (Rikudou)" -> "Tipo Tobi V2"),
+  // preservando integralmente a compatibilidade de versão/sequência.
+  const semSubtitulo = baseTitulo.replace(/\s*(?:[-–—]\s*)?[\(\[][^\)\]]+[\)\]]\s*$/, "").trim();
+  if (semSubtitulo.length >= 2 && semSubtitulo !== baseTitulo && compararVersoes(brutoTitulo, semSubtitulo).compativel) {
+    adicionar(semSubtitulo, artistaLimpo || brutoArtista, "sem-subtitulo");
+  }
 
   // 2. Divisão "Artista Real - Título Real" dentro do título (uploaders como 7clouds, canais de rap/lyrics)
   const tituloSemRuido = limparTituloParaLetra(brutoTitulo, "");
   const matchSplit = tituloSemRuido.match(/^(.{2,70}?)\s+[-–—]\s+(.{2,120})$/);
-  if (matchSplit) {
+  if (matchSplit && !/^[\(\[].*[\)\]]$/.test(matchSplit[2].trim())) {
     const esquerda = limparArtistaParaLetra(matchSplit[1]);
     const direita = limparTituloParaLetra(matchSplit[2], esquerda);
     const esqPrincipal = artistaPrincipalParaLetra(esquerda);

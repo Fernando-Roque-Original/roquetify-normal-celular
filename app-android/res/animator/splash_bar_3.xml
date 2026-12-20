@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="245"
+    android:interpolator="@android:interpolator/accelerate_decelerate"
+    android:propertyName="scaleY"
+    android:repeatCount="2"
+    android:repeatMode="reverse"
+    android:startOffset="165"
+    android:valueFrom="0.74"
+    android:valueTo="1.22"
+    android:valueType="floatType" />

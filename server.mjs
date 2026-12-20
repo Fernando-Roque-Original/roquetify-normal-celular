@@ -24,7 +24,7 @@ import {
   // ele testa um a um ate achar um que toca, entao a ordem E o resultado.
   rankYouTubeMatches
 } from "./src/providers.js";
-import { isVideoId, resolveYouTubeAudio, searchYouTubeMusic, topTracksDoArtista } from "./src/youtube-music.mjs";
+import { aquecerVisitorData, isVideoId, limparVisitorData, resolveYouTubeAudio, searchYouTubeMusic, topTracksDoArtista } from "./src/youtube-music.mjs";
 // *A BUSCA EXPANDIDA usa o YouTube normal (`www.youtube.com`, client `WEB`).*
 // *Medido: o InnerTube do YouTube Music so' devolve cartoes de musica, sem
 // `lengthText` — e o do YouTube devolve `videoRenderer` com duracao E canal.*
@@ -72,8 +72,10 @@ import {
   gerarCandidatosDeBuscaDeLetra,
   converterParaLetraSimples
 } from "./src/lyrics.mjs";
+import { compararVersoes } from "./src/marcadores-de-versao.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+const NATIVE_FETCH = globalThis.fetch;
 
 // Carrega apenas a configuracao local do backend. O arquivo .env fica fora
 // do controle de versao e nunca e servido ao navegador.
@@ -1261,15 +1263,55 @@ async function youtubeEmbeddable(videoId, signal) {
   }
 }
 
+async function validarCandidatoViaInnerTube(videoId, signal, query, catalogEvidence) {
+  const innerAudio = await obterOuResolverYouTubeAudio(videoId, signal, false);
+  if (!innerAudio?.url || innerAudio.isLive || innerAudio.playbackScope === "preview") return null;
+  const candidate = {
+    videoId,
+    type: "tracks",
+    name: String(innerAudio.title ?? ""),
+    creator: String(innerAudio.author ?? ""),
+    durationSeconds: Number(innerAudio.duration) || 0
+  };
+  if (!recordingIdentityMatches(candidate, query, catalogEvidence)) return null;
+  return candidate;
+}
+
 async function youtubePlayable(videoId, signal, query, catalogEvidence) {
+  if (ehFetchNativoDeProducao()) {
+    try {
+      return await validarCandidatoViaInnerTube(videoId, signal, query, catalogEvidence);
+    } catch (erroInnerDireto) {
+      void erroInnerDireto;
+      return false;
+    }
+  }
   try {
-    const html = await (await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
+    const watchResp = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
       signal,
       headers: { "user-agent": USER_AGENT, accept: "text/html" }
-    })).text();
+    });
+    if (!watchResp.ok) {
+      return (await validarCandidatoViaInnerTube(videoId, signal, query, catalogEvidence).catch((erroInner) => {
+        void erroInner;
+        return null;
+      })) ?? false;
+    }
+    const html = await watchResp.text();
     const match = html.match(/ytInitialPlayerResponse\s*=\s*(\{.*?\});/);
-    if (!match) return false;
+    if (!match) {
+      return (await validarCandidatoViaInnerTube(videoId, signal, query, catalogEvidence).catch((erroInner) => {
+        void erroInner;
+        return null;
+      })) ?? false;
+    }
     const payload = JSON.parse(match[1]);
+    if (payload?.playabilityStatus?.status === "LOGIN_REQUIRED") {
+      return (await validarCandidatoViaInnerTube(videoId, signal, query, catalogEvidence).catch((erroInner) => {
+        void erroInner;
+        return null;
+      })) ?? false;
+    }
     if (payload?.playabilityStatus?.status !== "OK") return false;
     const details = payload.videoDetails ?? {};
     const candidate = { videoId, type: "tracks", name: String(details.title ?? ""), creator: String(details.author ?? ""),
@@ -1277,9 +1319,13 @@ async function youtubePlayable(videoId, signal, query, catalogEvidence) {
     if (details.isLiveContent || !recordingIdentityMatches(candidate, query, catalogEvidence)) return null;
     if (payload?.videoDetails?.isLiveContent === false && payload?.playabilityStatus?.reason) return false;
     if (await youtubeEmbeddable(videoId, signal)) return candidate;
-    const innerAudio = await resolveYouTubeAudio(videoId, signal).catch(() => null);
+    const innerAudio = await obterOuResolverYouTubeAudio(videoId, signal, false).catch((erroInnerFallback) => {
+      void erroInnerFallback;
+      return null;
+    });
     return (innerAudio?.url && !innerAudio.isLive && innerAudio.playbackScope !== "preview") ? candidate : null;
-  } catch {
+  } catch (erroPlayable) {
+    void erroPlayable;
     return false;
   }
 }
@@ -1291,9 +1337,11 @@ async function collectYouTubeCandidates(query, signal) {
   const collected = [];
   const seen = new Set();
   for (const variant of variants) {
+    if (signal?.aborted) break;
+    const variantSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500);
     try {
       const html = await (await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(variant)}`, {
-        signal,
+        signal: variantSignal,
         headers: { "user-agent": USER_AGENT, accept: "text/html" }
       })).text();
       const matches = html.match(/"videoId":"([A-Za-z0-9_-]{11})"/g) ?? [];
@@ -1325,7 +1373,7 @@ async function collectYouTubeCandidates(query, signal) {
         ` ${erro?.name ?? '?'} ${erro?.message ?? erro}`
       );
     }
-    if (collected.length >= 24) break;
+    if (collected.length >= 12) break;
   }
   return collected;
 }
@@ -1386,7 +1434,22 @@ async function searchYouTubeDirect(title, artist, signal, durationSeconds = 0, i
   // de que ISRC incorreto nunca substitui a obra/artista pedidos.
   let isrcIds = null;
   const isrcBruto = String(isrc ?? "").trim();
-  if (ISRC_RE.test(isrcBruto) && !signal?.aborted) {
+  const temIsrcValido = ISRC_RE.test(isrcBruto);
+  const tentativas = consultasEmProgressao(title, artist);
+  if (!tentativas.length && !temIsrcValido) return "";
+
+  let promessaPrimeiraBusca = null;
+  let primeiroMusicSignal = null;
+
+  if (temIsrcValido && !signal?.aborted) {
+    if (tentativas.length > 0) {
+      const primeiraConsulta = `${tentativas[0].titulo} ${tentativas[0].artista}`.trim();
+      primeiroMusicSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000);
+      promessaPrimeiraBusca = searchYouTubeMusic(primeiraConsulta, 20, primeiroMusicSignal).then(
+        (tracks) => ({ ok: true, tracks }),
+        (erro) => ({ ok: false, erro })
+      );
+    }
     const isrcLimpo = isrcBruto.replace(/-/g, "").toUpperCase();
     const isrcSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(2500)]) : AbortSignal.timeout(2500);
     try {
@@ -1400,9 +1463,10 @@ async function searchYouTubeDirect(title, artist, signal, durationSeconds = 0, i
       const passamIsrc = mapeadosIsrc.filter(t => recordingDurationMatches(durationSeconds, t.durationSeconds));
       const candidatosIsrc = passamIsrc.length ? passamIsrc : mapeadosIsrc;
       const rankedIsrc = rankYouTubeMatches(candidatosIsrc, { title, artist, durationSeconds });
+      const isrcPlayableSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000);
       for (const { item } of rankedIsrc.slice(0, 2)) {
-        if (isrcSignal.aborted) break;
-        const checked = await youtubePlayable(item.videoId, isrcSignal, { title, artist, durationSeconds }, item);
+        if (isrcPlayableSignal.aborted) break;
+        const checked = await youtubePlayable(item.videoId, isrcPlayableSignal, { title, artist, durationSeconds }, item);
         if (checked) {
           return {
             ...checked,
@@ -1420,32 +1484,6 @@ async function searchYouTubeDirect(title, artist, signal, durationSeconds = 0, i
     signal?.throwIfAborted();
   }
 
-  // ==========================================================================
-  // AS CONSULTAS EM PROGRESSAO — o titulo COMPLETO primeiro, o nucleo depois
-  // ==========================================================================
-  // MEDIDO em 20/10/2026, na playlist real do operador (100 faixas do Spotify):
-  // **98 resolviam `full` e 2 nao.** Investigadas as duas, 8 variantes cada:
-  //
-  //   "DEIXA OS GAROTOS BRIGAR BEAT SÉRIE GOLD" / "Dj Cabide"
-  //       completo          -> NENHUM   3.749 ms
-  //       "DEIXA OS GAROTOS" -> **full   1.648 ms**
-  //
-  //   "Dick do Gramacho (Briga de Rua) - Remasterizado | 2020" / "DJ LEO KGUEY"
-  //       completo           -> NENHUM  11.020 ms
-  //       "Dick do Gramacho" -> **full   1.499 ms**
-  //
-  // **As duas EXISTEM na fonte.** O Spotify carrega o nome com sufixo de
-  // catalogo que o YouTube nao tem (`- Remasterizado`, `| 2020`, `SÉRIE GOLD`),
-  // e a consulta longa **acha candidatos que o ranker rejeita** — e o resolver
-  // cai pela cascata ate desistir. **E o mesmo mecanismo do defeito da virgula
-  // no artista.**
-  //
-  // **A ORDEM NAO E NEGOCIAVEL.** O titulo completo vem PRIMEIRO: encurtar
-  // antes faria o app achar a versao errada quando a certa existe com o nome
-  // longo (`"Song (Live at Coachella)"` viraria `"Song"` — a de estudio).
-  // `consultasEmProgressao` garante a ordem, e tem teste proprio.
-  const tentativas = consultasEmProgressao(title, artist);
-
   // **Sem titulo nao ha consulta.** Uma consulta em branco acha qualquer coisa
   // (ver o comentario em `server.mjs:370`), e o app tocaria uma musica aleatoria
   // dizendo que achou a pedida.
@@ -1455,7 +1493,15 @@ async function searchYouTubeDirect(title, artist, signal, durationSeconds = 0, i
   for (const [indice, tentativa] of tentativas.entries()) {
     // **A partir da segunda tentativa, o resultado e SEMPRE aceito se vier.**
     // Nao se re-tenta o completo: a primeira passada ja o cobriu.
-    const resultado = await buscarDirectoUmaConsulta(tentativa.titulo, tentativa.artista, signal, durationSeconds, isrcIds);
+    const resultado = await buscarDirectoUmaConsulta(
+      tentativa.titulo,
+      tentativa.artista,
+      signal,
+      durationSeconds,
+      isrcIds,
+      indice === 0 ? promessaPrimeiraBusca : null,
+      indice === 0 ? primeiroMusicSignal : null
+    );
     if (resultado) {
       if (indice > 0) {
         // Registra quando o nucleo foi o que resolveu — sem isso nao ha como
@@ -1477,13 +1523,20 @@ async function searchYouTubeDirect(title, artist, signal, durationSeconds = 0, i
  * cascata.** O comportamento interno nao mudou: catalogo de musicas primeiro,
  * filtro de duracao com as duas portas, gate caro na ordem do melhor placar.
  */
-async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds = 0, isrcIds = null) {
+async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds = 0, isrcIds = null, promessaPrevia = null, sinalPrevio = null) {
   const consulta = `${title} ${artist}`.trim();
   // Catalogo de músicas primeiro; vídeos genéricos continuam como fallback.
   // Um provedor indisponível não pode consumir sozinho o prazo da rota.
-  const musicSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000);
+  const musicSignal = sinalPrevio ?? (signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000));
   try {
-    const tracks = await searchYouTubeMusic(consulta, 20, musicSignal);
+    let tracks;
+    if (promessaPrevia) {
+      const resultadoPrevio = await promessaPrevia;
+      if (!resultadoPrevio.ok) throw resultadoPrevio.erro;
+      tracks = resultadoPrevio.tracks;
+    } else {
+      tracks = await searchYouTubeMusic(consulta, 20, musicSignal);
+    }
     const mapeados = tracks.map(track => ({ videoId: track.videoId, name: track.title,
       creator: track.artist, artistNames: track.artistNames, durationSeconds: Number(track.duration) || 0 }));
 
@@ -1524,9 +1577,10 @@ async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds =
         return hitB - hitA || b.score - a.score;
       });
     }
+    const playableSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(6500)]) : AbortSignal.timeout(6500);
     for (const { item } of ranked.slice(0, 3)) {
-      if (musicSignal.aborted) break;
-      const checked = await youtubePlayable(item.videoId, musicSignal, { title, artist, durationSeconds }, item);
+      if (playableSignal.aborted) break;
+      const checked = await youtubePlayable(item.videoId, playableSignal, { title, artist, durationSeconds }, item);
       if (checked) {
         // Quando o filtro de duracao foi dispensado, o resultado e marcado.
         // Sem isso a interface nao teria como saber que a duracao divergiu —
@@ -1562,7 +1616,7 @@ async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds =
     // 3 quando eu esperava 2, e as DUAS hipoteses que levantei antes (o
     // comentario que cita o padrao, o regex que nao casa) estavam ERRADAS. O
     // terceiro era este — escrito `catch { }`, com espaco antes da chave.
-    const ehTetoCatalogo = erro?.name === 'AbortError' || musicSignal?.aborted;
+    const ehTetoCatalogo = erro?.name === 'AbortError' || musicSignal?.aborted || signal?.aborted;
     if (!ehTetoCatalogo) {
       console.warn(
         `[catalogo] busca de musicas indisponivel, seguindo para a busca generica` +
@@ -1571,6 +1625,38 @@ async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds =
     }
   }
   signal?.throwIfAborted();
+  if (ehFetchNativoDeProducao()) {
+    try {
+      const videoSearchSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500);
+      const videos = await searchYouTubeVideos(consulta, 12, videoSearchSignal);
+      const candidatosVideo = videos
+        .filter((v) => v && !v.isLive && isVideoId(v.videoId))
+        .map((v) => ({
+          videoId: v.videoId,
+          name: v.title,
+          creator: v.channel || "YouTube",
+          durationSeconds: Number(v.duration) || 0,
+          type: "tracks"
+        }));
+      if (candidatosVideo.length) {
+        const passamVideo = candidatosVideo.filter((v) => recordingDurationMatches(durationSeconds, v.durationSeconds));
+        const baseVideo = passamVideo.length ? passamVideo : candidatosVideo;
+        const rankedVideo = rankYouTubeMatches(baseVideo, { title, artist, durationSeconds });
+        const videoPlayableSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(6500)]) : AbortSignal.timeout(6500);
+        for (const { item } of rankedVideo.slice(0, 3)) {
+          if (videoPlayableSignal.aborted) break;
+          const checked = await youtubePlayable(item.videoId, videoPlayableSignal, { title, artist, durationSeconds });
+          if (checked) {
+            return { ...checked, matchMethod: "youtube-video-search" };
+          }
+        }
+      }
+    } catch (erroVideoInner) {
+      if (signal?.aborted) throw erroVideoInner;
+      void erroVideoInner;
+    }
+    signal?.throwIfAborted();
+  }
   const candidates = await collectYouTubeCandidates(consulta, signal);
   if (!candidates.length) return "";
 
@@ -1676,12 +1762,14 @@ async function buscarDirectoUmaConsulta(title, artist, signal, durationSeconds =
   // e alcancado porque ele VEM PRIMEIRO, nao porque tivemos sorte com o corte.
   const avaliados = [];
   const TENTATIVAS_DE_TOCAR = 3;
-  for (const { videoId } of fila) {
+  for (const [indiceFila, { videoId, score }] of fila.entries()) {
     if (signal?.aborted) break;
     if (avaliados.length >= TENTATIVAS_DE_TOCAR) break;
     const checked = await youtubePlayable(videoId, signal, { title, artist, durationSeconds });
     if (!checked) continue;
     avaliados.push({ videoId, meta: checked });
+    const proximoScore = fila[indiceFila + 1]?.score ?? -Infinity;
+    if (indiceFila === 0 && score - proximoScore >= 20 && recordingDurationMatches(durationSeconds, checked.durationSeconds)) break;
   }
   if (!avaliados.length) return "";
   const melhor = chooseYouTubeMatch(avaliados.map((a) => a.meta), { title, artist });
@@ -1989,6 +2077,7 @@ async function resolverYouTubeAudioComLoudness(videoId, signal, preferirParaGrav
       }
       return response;
     };
+    loudnessTapWrapper.__roquetifyNativeTap = (base === NATIVE_FETCH);
     globalThis.fetch = loudnessTapWrapper;
   }
   loudnessTapCount += 1;
@@ -2016,6 +2105,100 @@ async function resolverYouTubeAudioComLoudness(videoId, signal, preferirParaGrav
   }
 }
 
+const inFlightAudioResolves = new Map();
+
+function ehFetchNativoDeProducao() {
+  return globalThis.fetch === NATIVE_FETCH
+    || (loudnessTapCount > 0 && globalThis.fetch === loudnessTapWrapper && loudnessTapBaseFetch === NATIVE_FETCH);
+}
+
+async function obterOuResolverYouTubeAudio(videoId, signal, preferirMp4 = false) {
+  if (!isVideoId(videoId) || signal?.aborted) return null;
+  const key = preferirMp4 ? `ytmusic-audio:m4a:${videoId}` : `ytmusic-audio:${videoId}`;
+  const emCache = cachedYouTubeAudio(key);
+  if (emCache) return emCache;
+
+  let entrada = inFlightAudioResolves.get(key);
+  if (!entrada) {
+    const interno = new AbortController();
+    const novaEntrada = { promessa: null, interno, interessados: 0 };
+    novaEntrada.promessa = (async () => {
+      const sinalCombinado = AbortSignal.any([interno.signal, AbortSignal.timeout(12000)]);
+      const res = await resolverYouTubeAudioComLoudness(videoId, sinalCombinado, preferirMp4);
+      if (res) remember(key, res);
+      return res;
+    })().finally(() => {
+      if (inFlightAudioResolves.get(key) === novaEntrada) {
+        inFlightAudioResolves.delete(key);
+      }
+    });
+    inFlightAudioResolves.set(key, novaEntrada);
+    entrada = novaEntrada;
+  }
+
+  entrada.interessados += 1;
+  if (!signal) {
+    try {
+      return await entrada.promessa;
+    } finally {
+      entrada.interessados = Math.max(0, entrada.interessados - 1);
+    }
+  }
+  if (signal.aborted) {
+    entrada.interessados = Math.max(0, entrada.interessados - 1);
+    if (entrada.interessados <= 0) {
+      if (inFlightAudioResolves.get(key) === entrada) {
+        inFlightAudioResolves.delete(key);
+      }
+      entrada.interno.abort();
+    }
+    return null;
+  }
+  return new Promise((resolve, reject) => {
+    let desanexado = false;
+    const soltarInteressado = (foiAbort) => {
+      if (desanexado) return;
+      desanexado = true;
+      signal.removeEventListener("abort", aoCancelar);
+      entrada.interessados = Math.max(0, entrada.interessados - 1);
+      if (foiAbort && entrada.interessados <= 0) {
+        if (inFlightAudioResolves.get(key) === entrada) {
+          inFlightAudioResolves.delete(key);
+        }
+        entrada.interno.abort();
+      }
+    };
+    const aoCancelar = () => {
+      soltarInteressado(true);
+      resolve(null);
+    };
+    signal.addEventListener("abort", aoCancelar, { once: true });
+    entrada.promessa.then(
+      (valor) => {
+        soltarInteressado(false);
+        resolve(valor);
+      },
+      (erro) => {
+        soltarInteressado(false);
+        reject(erro);
+      }
+    );
+  });
+}
+
+function youTubeMusicPrewarm(url, response) {
+  const videoId = String(url.searchParams.get("videoId") ?? "").trim();
+  if (!isVideoId(videoId)) return sendJson(response, 400, { error: "Vídeo inválido." });
+  const key = `ytmusic-audio:${videoId}`;
+  const jaEmCache = Boolean(cachedYouTubeAudio(key));
+  if (!jaEmCache) {
+    void obterOuResolverYouTubeAudio(videoId, AbortSignal.timeout(8000), false).catch((erroPre) => {
+      void erroPre;
+    });
+  }
+  return sendJson(response, 200, { ok: true, cached: jaEmCache });
+}
+
 /** Resolve a URL do vídeo, respeitando a expiração assinada e o teto do cache. */
 async function youTubeMusicStream(url, request, response) {
   const videoId = String(url.searchParams.get("videoId") ?? "").trim();
@@ -2026,14 +2209,13 @@ async function youTubeMusicStream(url, request, response) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      resolved = await resolverYouTubeAudioComLoudness(videoId, controller.signal);
+      resolved = await obterOuResolverYouTubeAudio(videoId, controller.signal, false);
     } catch (erroResolve) {
       void erroResolve;
       resolved = null;
     }
     finally { clearTimeout(timer); }
     if (!resolved) return sendJson(response, 502, { error: "Nenhum áudio disponível para esta faixa." });
-    remember(key, resolved);
   }
 
   // =========================================================================
@@ -2242,14 +2424,13 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
   const key = preferirMp4 ? `ytmusic-audio:m4a:${videoId}` : `ytmusic-audio:${videoId}`;
   let resolved = cachedYouTubeAudio(key);
   if (!resolved) {
-    try { resolved = await resolverYouTubeAudioComLoudness(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4); }
+    try { resolved = await obterOuResolverYouTubeAudio(videoId, signal, preferirMp4); }
     catch (erroResolveStream) {
       void erroResolveStream;
       resolved = null;
     }
     if (signal.aborted) return;
     if (!resolved) return sendJson(response, 502, { error: "Nenhum áudio disponível para esta faixa." });
-    remember(key, resolved);
   }
 
   // Traduz o range pedido pelo navegador num range FECHADO.
@@ -2361,7 +2542,13 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
     if (signal.aborted) { await upstream.body?.cancel(); return; }
     if ([401, 403, 410].includes(upstream.status)) {
       await upstream.body?.cancel();
+      limparVisitorData();
       esquece(key);
+      const emVooAntigo = inFlightAudioResolves.get(key);
+      if (emVooAntigo) {
+        inFlightAudioResolves.delete(key);
+        emVooAntigo.interno.abort();
+      }
       resolved = await resolverYouTubeAudioComLoudness(videoId, AbortSignal.any([signal, AbortSignal.timeout(12000)]), preferirMp4);
       if (signal.aborted) return;
       if (!resolved) return sendJson(response, 502, { error: "Não foi possível renovar o áudio desta faixa." });
@@ -2680,6 +2867,7 @@ async function downloadParaFicheiro(url, request, response) {
       if ([401, 403, 410].includes(upstream.status) && !renovado) {
         renovado = true;
         try { await upstream.body?.cancel(); } catch (erroCancel) { void erroCancel; }
+        limparVisitorData();
         esquece(key);
         resolved = await resolveYouTubeAudio(
           videoId,
@@ -3001,7 +3189,11 @@ async function escreverSemDesperdicar(response, corpo, clienteSaiu) {
     const bloco = corpo.subarray(posicao, Math.min(posicao + TAMANHO_DA_ESCRITA, corpo.length));
     if (!response.write(bloco)) {
       await new Promise((ok) => {
-        const encerrar = () => { response.off("drain", aoDrenar); ok(); };
+        const encerrar = () => {
+          response.off("drain", aoDrenar);
+          response.off("close", encerrar);
+          ok();
+        };
         const aoDrenar = () => encerrar();
         response.once("drain", aoDrenar);
         response.once("close", encerrar);
@@ -3372,14 +3564,15 @@ async function resolveMusic(url, request, response, recordingCandidates, localLi
   const durationSeconds = Number(url.searchParams.get("durationSeconds") ?? 0);
   if (!title || !artist || !Number.isFinite(durationSeconds) || durationSeconds < 0) return sendJson(response, 400, { error: "Faixa inválida para resolução." });
 
-  if (!isrc && catalogSource === "deezer" && /^\d{4,16}$/.test(remoteId)) {
-    const dzIsrcKey = `deezer-isrc:${remoteId}`;
+  const cleanRemoteId = remoteId.replace(/^deezer:/i, "");
+  if (!isrc && catalogSource === "deezer" && /^\d{4,16}$/.test(cleanRemoteId)) {
+    const dzIsrcKey = `deezer-isrc:${cleanRemoteId}`;
     const cachedDzIsrc = cachedValue(dzIsrcKey, 24 * 60 * 60 * 1000);
     if (typeof cachedDzIsrc === "string") {
       isrc = cachedDzIsrc;
     } else {
       try {
-        const dzTrack = await requestJson(`https://api.deezer.com/track/${encodeURIComponent(remoteId)}`, AbortSignal.timeout(1200));
+        const dzTrack = await requestJson(`https://api.deezer.com/track/${encodeURIComponent(cleanRemoteId)}`, AbortSignal.timeout(1200));
         const achado = String(dzTrack?.isrc ?? "").trim().slice(0, 32);
         remember(dzIsrcKey, achado);
         if (achado) isrc = achado;
@@ -4544,10 +4737,12 @@ export function escolherCandidatoLrcLib(lista, { trackName = "", artistName = ""
     const instrumental = Boolean(cand.instrumental);
     if (!temSync && !temPlain && !instrumental) continue;
 
-    const candTitulo = normalizarTextoLrcLib(cand.trackName ?? cand.name);
+    const candBruto = String(cand.trackName ?? cand.name ?? "");
+    const candTitulo = normalizarTextoLrcLib(candBruto);
     const candArtista = normalizarTextoLrcLib(cand.artistName);
     if (alvoTitulo && candTitulo && !candTitulo.includes(alvoTitulo) && !alvoTitulo.includes(candTitulo)) continue;
     if (alvoArtista && candArtista && !candArtista.includes(alvoArtista) && !alvoArtista.includes(candArtista)) continue;
+    if (trackName && candBruto && !compararVersoes(trackName, candBruto).compativel) continue;
 
     let score = 0;
     if (alvoTitulo && candTitulo === alvoTitulo) score += 20;
@@ -4604,8 +4799,10 @@ export function escolherCandidatoLrcLibPorTitulo(lista, { trackName = "", durati
     const temPlain = typeof cand.plainLyrics === "string" && cand.plainLyrics.trim().length > 0;
     if (!temSync && !temPlain) continue;
 
-    const candNorm = normalizarTextoMusical(limparTituloCanonica(cand.trackName || cand.name || ""));
+    const candBruto = String(cand.trackName || cand.name || "");
+    const candNorm = normalizarTextoMusical(limparTituloCanonica(candBruto));
     if (candNorm !== alvoNorm) continue;
+    if (trackName && candBruto && !compararVersoes(trackName, candBruto).compativel) continue;
 
     const candDur = Number(cand.duration);
     if (durEsperada > 0) {
@@ -4745,7 +4942,12 @@ async function findLyrics(url, response) {
     };
     const artistLimpoOnda13 = limparArtistaParaLetra(artistaLimpoCache) || artistaLimpoCache;
     if (apiResponse.ok) {
-      lyrics = await apiResponse.json();
+      const candidatoDireto = await apiResponse.json();
+      const nomeDireto = String(candidatoDireto?.trackName ?? candidatoDireto?.name ?? "");
+      const alvoVersaoDireta = limpoCache ?? trackName;
+      if (!nomeDireto || compararVersoes(alvoVersaoDireta, nomeDireto).compativel) {
+        lyrics = candidatoDireto;
+      }
     } else if (apiResponse.status === 404 && !sobrecarregado) {
       const buscaTrack = limpoCache ?? trackName;
       const buscaArtist = artistLimpoOnda13;
@@ -4780,6 +4982,20 @@ async function findLyrics(url, response) {
           lyrics = escolherCandidatoLrcLibPorTitulo(listaPorTitulo, { trackName: tituloCan, duration });
         } else if (respPorTitulo.status === 503) {
           sobrecarregado = true;
+        }
+        const semSubtituloCan = tituloCan.replace(/\s*(?:[-–—]\s*)?[\(\[][^\)\]]+[\)\]]\s*$/, "").trim();
+        if (!lyrics && !sobrecarregado && semSubtituloCan.length >= 2 && semSubtituloCan !== tituloCan
+          && compararVersoes(tituloCan, semSubtituloCan).compativel) {
+          const respSemSub = await fetchLrcLib(
+            `https://lrclib.net/api/search?track_name=${encodeURIComponent(semSubtituloCan)}`,
+            controller.signal
+          );
+          if (respSemSub.ok) {
+            const listaSemSub = await respSemSub.json().catch(() => []);
+            lyrics = escolherCandidatoLrcLibPorTitulo(listaSemSub, { trackName: semSubtituloCan, duration });
+          } else if (respSemSub.status === 503) {
+            sobrecarregado = true;
+          }
         }
       }
     }
@@ -6483,6 +6699,7 @@ export function createRoquetifyServer({
     if (url.pathname === "/api/music-search") return searchMusic(url, request, response, spotifyAuth);
     if (url.pathname === "/api/music-candidates") return recordingRequest(url, request, response, recordingCandidates);
     if (url.pathname === "/api/music-resolve") return resolveMusic(url, request, response, recordingCandidates, localLibrary);
+    if (url.pathname === "/api/ytmusic-prewarm" && request.method === "GET") return youTubeMusicPrewarm(url, response);
     if (url.pathname === "/api/ytmusic-audio" || url.pathname === "/api/ytmusic-resolve") return youTubeMusicStream(url, request, response);
     // Proxy dos bytes. O <audio> usa ESTA rota; a de cima só devolve a URL.
     if (url.pathname === "/api/ytmusic-stream") return youTubeMusicProxy(url, request, response);
@@ -6677,6 +6894,7 @@ export function startRoquetifyServer({ port = defaultPort, host = defaultHost } 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
+      if (ehFetchNativoDeProducao()) void aquecerVisitorData();
       const address = server.address();
       const actualPort = typeof address === "object" && address ? address.port : port;
       resolve({ server, origin: `http://${host}:${actualPort}` });

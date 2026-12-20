@@ -63,13 +63,15 @@ public class ReceptorDeBotoes extends BroadcastReceiver {
         if (accao == null) return;
 
         android.util.Log.i("Roquetify", "botao de media: " + accao);
+        String accaoCompleta = "com.roquetify.desktop." + accao;
+        ServicoDeMedia viva = ServicoDeMedia.instancia();
+        if (viva != null) {
+            viva.executarAccao(accaoCompleta);
+            return;
+        }
         try {
             Intent servico = new Intent(contexto, ServicoDeMedia.class)
-                    .setAction("com.roquetify.desktop." + accao);
-            // *`startService` e nao `startForegroundService`:* *o servico ja'
-            // esta' em primeiro plano (arrancou no `onCreate` da Activity), e
-            // um `startForegroundService` num servico **ja' em primeiro plano**
-            // reinicia o relogio dos 5 segundos sem necessidade.*
+                    .setAction(accaoCompleta);
             contexto.startService(servico);
         } catch (Throwable t) {
             android.util.Log.w("Roquetify", "botao sem servico: " + t);

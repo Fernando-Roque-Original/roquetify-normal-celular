@@ -395,7 +395,14 @@ function pontuarYouTube(items, { title = "", artist = "", durationSeconds = 0 } 
   // become interchangeable just because both belong to the remix class.
   let workTitle = String(title);
   for (const { termo } of MARCADORES) workTitle = workTitle.replace(new RegExp(termo.source, `${termo.flags}g`), " ");
-  workTitle = workTitle.replace(/\b(?:original|album|single|deluxe) version\b/gi, " ");
+  workTitle = workTitle
+    .replace(/\b(?:original|album|single|deluxe) version\b/gi, " ")
+    .replace(/\b(?:ver(?:s[aã]o|sion|\.)?)\s*[1-9]\d*(?:\.0)?\b/gi, " ")
+    .replace(/\bv\.?\s*[1-9]\d*(?:\.0)?\b/gi, " ")
+    .replace(/(?:^|[^.\d])[2-9]\.0\b/g, " ")
+    .replace(/\b(?:pt\.?|parte)\s*(?:[1-9]\d*|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b/gi, " ")
+    .replace(/\bpart\s+(?:[1-9]\d*|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b/gi, " ")
+    .replace(/\bpart\.\s*(?:[1-9]\d*|x|ix|viii|vii|vi|iv|iii|ii)\b/gi, " ");
   const requiredWords = (comparable(workTitle) || wantedTitle).split(" ").filter(Boolean);
   const scored = (Array.isArray(items) ? items : []).filter(Boolean).map((item, index) => {
     const candidateTitle = comparable(item.name);

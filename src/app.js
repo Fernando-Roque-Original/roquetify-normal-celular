@@ -383,6 +383,24 @@ const recentSection = byId("recent-section");
 const recentList = byId("recent-list");
 const clearRecent = byId("clear-recent");
 const sourceStatus = byId("source-status");
+function sincronizarTituloSourceStatus() {
+  if (!sourceStatus) return;
+  const texto = String(sourceStatus.textContent ?? "").trim();
+  if (sourceStatus.title !== texto) {
+    sourceStatus.title = texto;
+  }
+}
+sincronizarTituloSourceStatus();
+if (sourceStatus && typeof MutationObserver === "function") {
+  const observadorSourceStatus = new MutationObserver(() => {
+    sincronizarTituloSourceStatus();
+  });
+  observadorSourceStatus.observe(sourceStatus, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+}
 const installButton = byId("install-app");
 const favoriteCount = byId("favorite-count");
 // ===========================================================================
@@ -576,18 +594,93 @@ let vtrEstudioUltimoMs = 0;
 let tokenFilaContextual = 0;
 let ordemDeEntradaDaFila = [];
 
+const ONDA_INTERVALO_DESENHO_MS = 32;
 let waveformBarrasAtual = gerarWaveformDaFaixa("roquetify", 48);
 let waveformFracaoAtual = 0;
 let ondaFaseAtual = 0;
 let ondaAmplitudeAtual = 0;
 let ondaRafId = 0;
 let ondaUltimoMs = 0;
+let ondaUltimoDesenhoMs = 0;
+let corMarcaCache = "";
+const dimensoesWaveformCache = new WeakMap();
+
+function lerCorMarcaCacheada() {
+  if (!corMarcaCache) {
+    corMarcaCache = (getComputedStyle?.(document.documentElement)?.getPropertyValue("--brand") || "").trim() || "#1ed760";
+  }
+  return corMarcaCache;
+}
+
+function invalidarDimensoesWaveform() {
+  if (playerWaveform) dimensoesWaveformCache.delete(playerWaveform);
+  if (vtrWaveform) dimensoesWaveformCache.delete(vtrWaveform);
+}
+
+let duracaoDoGiroCacheS = 0;
+
+if (document.documentElement && typeof MutationObserver === "function") {
+  const observadorCorMarca = new MutationObserver(() => {
+    corMarcaCache = "";
+    duracaoDoGiroCacheS = 0;
+    if (!ondaRafId) pintarWaveforms();
+  });
+  observadorCorMarca.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["style", "data-theme", "class"],
+  });
+}
+
+if (typeof globalThis.ResizeObserver === "function") {
+  const observadorWaveforms = new globalThis.ResizeObserver((entradas) => {
+    for (const entrada of entradas) {
+      const cr = entrada.contentRect;
+      const largura = Math.round(cr?.width ?? entrada.target?.clientWidth ?? 0);
+      const altura = Math.round(cr?.height ?? entrada.target?.clientHeight ?? 0);
+      dimensoesWaveformCache.set(entrada.target, { largura, altura });
+    }
+    sincronizarAnimacaoDaBarraOndulada();
+  });
+  if (playerWaveform) observadorWaveforms.observe(playerWaveform);
+  if (vtrWaveform) observadorWaveforms.observe(vtrWaveform);
+}
+
+function vitrineAbertaSemTdz() {
+  try {
+    if (typeof vitrineEstaAbertaAgora === "function") return vitrineEstaAbertaAgora();
+  } catch { /* antes da inicializacao da vitrine */ }
+  const vtrNodo = byId("vitrine");
+  return Boolean(vtrNodo && !vtrNodo.hidden);
+}
+
+function seekPendenteSemTdz() {
+  try {
+    return Boolean(seekController?.pending);
+  } catch {
+    return false;
+  }
+}
+
+function obterCanvasWaveformAtivo() {
+  return vitrineAbertaSemTdz() ? vtrWaveform : playerWaveform;
+}
+
+function canvasWaveformTemAreaVisivel(canvas) {
+  if (!canvas) return false;
+  const cache = dimensoesWaveformCache.get(canvas);
+  if (cache) return cache.largura > 0 && cache.altura > 0;
+  const largura = Number(canvas.clientWidth ?? canvas.width) || 0;
+  const altura = Number(canvas.clientHeight ?? canvas.height) || 0;
+  dimensoesWaveformCache.set(canvas, { largura, altura });
+  return largura > 0 && altura > 0;
+}
 
 function pintarWaveformNoCanvas(canvas, _barras, fracao) {
   if (!canvas || typeof canvas.getContext !== "function") return;
+  if (!canvasWaveformTemAreaVisivel(canvas)) return;
   const tema = document.documentElement?.dataset?.theme ?? "";
   const temaClaro = tema === "hazy" || tema === "paper" || tema === "mint";
-  const corMarca = (getComputedStyle?.(document.documentElement)?.getPropertyValue("--brand") || "").trim() || "#1ed760";
+  const corMarca = lerCorMarcaCacheada();
   const f = Math.max(0, Math.min(1, Number(fracao) || 0));
 
   const estLoop = loopAB.estado();
@@ -614,6 +707,14 @@ function pintarWaveformNoCanvas(canvas, _barras, fracao) {
 }
 
 function sincronizarAnimacaoDaBarraOndulada() {
+  const alvoCanvas = obterCanvasWaveformAtivo();
+  if (!alvoCanvas || !canvasWaveformTemAreaVisivel(alvoCanvas)) {
+    if (ondaRafId) {
+      cancelAnimationFrame(ondaRafId);
+      ondaRafId = 0;
+    }
+    return;
+  }
   const reduzido = typeof movimentoReduzido === "function" && movimentoReduzido();
   const tocando = document.body?.classList?.contains("is-tocando") === true && !document.hidden && !reduzido;
   if (reduzido) {
@@ -636,9 +737,20 @@ function sincronizarAnimacaoDaBarraOndulada() {
   }
   if (ondaRafId || typeof requestAnimationFrame !== "function") return;
   ondaUltimoMs = performance.now();
+  ondaUltimoDesenhoMs = 0;
   const passoOnda = (agora) => {
+    const canvasVisivel = obterCanvasWaveformAtivo();
+    if (!canvasVisivel || !canvasWaveformTemAreaVisivel(canvasVisivel)) {
+      ondaRafId = 0;
+      return;
+    }
+    if (ondaUltimoDesenhoMs && (agora - ondaUltimoDesenhoMs) < ONDA_INTERVALO_DESENHO_MS) {
+      ondaRafId = requestAnimationFrame(passoOnda);
+      return;
+    }
     const dt = Math.min(0.08, Math.max(0.004, (agora - ondaUltimoMs) / 1000));
     ondaUltimoMs = agora;
+    ondaUltimoDesenhoMs = agora;
     const alvo = (document.body?.classList?.contains("is-tocando") === true && !document.hidden && !(typeof movimentoReduzido === "function" && movimentoReduzido())) ? 1 : 0;
     ondaAmplitudeAtual += (alvo - ondaAmplitudeAtual) * Math.min(1, dt * 8.5);
     if (ondaAmplitudeAtual > 0.015) {
@@ -658,8 +770,9 @@ function sincronizarAnimacaoDaBarraOndulada() {
 
 function pintarWaveforms(fracao = waveformFracaoAtual) {
   waveformFracaoAtual = Math.max(0, Math.min(1, Number(fracao) || 0));
-  pintarWaveformNoCanvas(playerWaveform, waveformBarrasAtual, waveformFracaoAtual);
-  pintarWaveformNoCanvas(vtrWaveform, waveformBarrasAtual, waveformFracaoAtual);
+  const alvo = obterCanvasWaveformAtivo();
+  if (!alvo || !canvasWaveformTemAreaVisivel(alvo)) return;
+  pintarWaveformNoCanvas(alvo, waveformBarrasAtual, waveformFracaoAtual);
 }
 
 function atualizarWaveformDaFaixa(item) {
@@ -712,7 +825,10 @@ function definirProgresso(valor) {
   const n = Number(v);
   const fracao = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
   playerProgress.style.setProperty("--progresso", `${fracao}%`);
-  pintarWaveforms(fracao / 100);
+  const novaFracao = fracao / 100;
+  waveformFracaoAtual = novaFracao;
+  if (ondaRafId !== 0 && !seekPendenteSemTdz()) return;
+  pintarWaveforms(novaFracao);
 }
 
 const playerVolume = byId("player-volume");
@@ -1113,6 +1229,52 @@ function salvarMiniPlayer(ligado) {
 }
 
 let miniPlayerEnabled = lerMiniPlayerSalvo();
+
+const CHAVE_ORIGEM_MINI_VITRINE = "roquetify:mini-origem-vitrine:v1";
+
+function normalizarOrigemMiniVitrine(bruto) {
+  if (!bruto || typeof bruto !== "object") return null;
+  const cenaBruta = typeof bruto.cena === "string" ? bruto.cena.trim() : "";
+  return {
+    aberta: Boolean(bruto.aberta),
+    cena: ROTULOS_CENA_VITRINE[cenaBruta] ? cenaBruta : "padrao",
+    estudio: Boolean(bruto.estudio),
+  };
+}
+
+function lerOrigemMiniVitrine() {
+  for (const armazem of [globalThis.sessionStorage, globalThis.localStorage]) {
+    try {
+      const texto = armazem?.getItem?.(CHAVE_ORIGEM_MINI_VITRINE);
+      if (!texto) continue;
+      const lido = normalizarOrigemMiniVitrine(JSON.parse(texto));
+      if (lido) return lido;
+    } catch { /* armazenamento indisponivel */ }
+  }
+  return null;
+}
+
+function salvarOrigemMiniVitrine(origem) {
+  const norm = normalizarOrigemMiniVitrine(origem);
+  miniPlayerOrigemVitrine = norm;
+  const serializado = norm ? JSON.stringify(norm) : null;
+  for (const armazem of [globalThis.sessionStorage, globalThis.localStorage]) {
+    try {
+      if (serializado) armazem?.setItem?.(CHAVE_ORIGEM_MINI_VITRINE, serializado);
+      else armazem?.removeItem?.(CHAVE_ORIGEM_MINI_VITRINE);
+    } catch { /* armazenamento indisponivel */ }
+  }
+}
+
+let miniPlayerOrigemVitrine = lerOrigemMiniVitrine();
+let idFaixaSelecionada = "";
+let linhaFaixaSelecionada = null;
+let audioAguardandoStream = false;
+const animacoesMiniaturaPorLinha = new WeakMap();
+const linhasComAnimacaoAtiva = new Set();
+const SVG_NS_MINIATURA = "http://www.w3.org/2000/svg";
+const DURACOES_EQ_MINIATURA_MS = [760, 920, 680, 840];
+const ATRASOS_EQ_MINIATURA_MS = [0, 220, 410, 130];
 let collectionRequest;
 const collectionMemory = new Map();
 // ===========================================================================
@@ -3559,6 +3721,7 @@ function abrirArtistaDaFaixa(item) {
 if (playerArtist) {
   playerArtist.classList.add("artista-clicavel");
   playerArtist.addEventListener("click", () => {
+    if (ehViewportCelular()) return;
     if (currentTrack) abrirArtistaDaFaixa(currentTrack);
   });
 }
@@ -4729,6 +4892,241 @@ function abrirOMenuDeContexto(actions, event) {
   actions[0]?.focus();
 }
 
+function ehViewportCelular() {
+  const w = Number(globalThis.innerWidth);
+  const h = Number(globalThis.innerHeight);
+  if (w > 0 && w <= 760) return true;
+  if (h > 0 && h <= 500 && globalThis.matchMedia?.("(pointer: coarse)")?.matches === true) return true;
+  return false;
+}
+
+function faixaPodeTocarOuResolver(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.streamUrl) return true;
+  const temIdentidade = Boolean(
+    item.remoteId ||
+    item.videoId ||
+    item.spotifyUri ||
+    (String(item.name ?? "").trim() && String(item.creator ?? "").trim())
+  );
+  if (!temIdentidade) return false;
+  const fonteNorm = String(item.source ?? "").trim().toLowerCase();
+  if (!fonteNorm) return true;
+  return [
+    "spotify", "spotify-public", "spotify-embed", "deezer", "youtube", "youtube-music",
+    "soundcloud", "bandcamp", "audius", "imported", "playlist-import", "itunes",
+    "musicbrainz", "biblioteca-usuario",
+  ].includes(fonteNorm) || Boolean(item.remoteId || item.videoId || item.spotifyUri || (item.name && item.creator));
+}
+
+const PREWARM_VIDEO_IDS_MAX = 120;
+const HOVER_PREWARM_DELAY_MS = 120;
+const HOVER_RESOLVE_DELAY_MS = 160;
+const HOVER_RESOLVE_CACHE_MAX = 50;
+const HOVER_RESOLVE_TTL_MS = 10 * 60 * 1000;
+const prewarmVideoIdsSent = new Set();
+const hoverResolveCache = new Map();
+const alvoHoverPreAquecimento = new WeakMap();
+
+function extrairVideoIdYtMusic(valor) {
+  if (typeof valor !== "string") return "";
+  const bruto = valor.startsWith("ytmusic:") ? valor.slice("ytmusic:".length).trim() : valor.trim();
+  return bruto.length === 11 && /^[A-Za-z0-9_-]+$/.test(bruto) ? bruto : "";
+}
+
+function aquecerVideoYtMusic(videoIdOuStream) {
+  const videoId = extrairVideoIdYtMusic(videoIdOuStream);
+  if (!videoId || prewarmVideoIdsSent.has(videoId)) return false;
+  while (prewarmVideoIdsSent.size >= PREWARM_VIDEO_IDS_MAX) {
+    const maisAntigo = prewarmVideoIdsSent.values().next().value;
+    if (maisAntigo === undefined) break;
+    prewarmVideoIdsSent.delete(maisAntigo);
+  }
+  prewarmVideoIdsSent.add(videoId);
+  try {
+    Promise.resolve(fetch(`/api/ytmusic-prewarm?videoId=${encodeURIComponent(videoId)}`)).catch(() => {});
+  } catch {
+    // Pre-aquecimento e opcional.
+  }
+  return true;
+}
+
+function chavePreResolucaoDeHover(item) {
+  if (!item || typeof item !== "object") return "";
+  const nome = String(item.name ?? "").trim();
+  const criador = String(item.creator ?? item.artist ?? item.sourceCreator ?? "").trim();
+  const idEstavel = String(
+    item.id || item.remoteId || item.videoId || item.spotifyUri || (nome || criador ? `${nome}-${criador}` : "")
+  ).trim();
+  if (!idEstavel && !nome) return "";
+  const duracao = Math.round(Number(item.catalogDurationSeconds ?? item.durationSeconds) || 0);
+  const sufixoManual = item.manualRecording && item.videoId ? `|manual:${item.videoId}` : "";
+  return `${idEstavel}|${nome}|${criador}|${duracao}${sufixoManual}`;
+}
+
+function normalizarItemParaPreResolucao(itemBruto) {
+  if (!itemBruto || typeof itemBruto !== "object" || itemBruto.isLive || itemBruto.offlinePlayback) return null;
+  let item = itemBruto;
+  if (!item.streamUrl) {
+    if (!faixaPodeTocarOuResolver(item)) return null;
+    const idResolvivel = item.id || item.remoteId || item.videoId || item.spotifyUri || `${item.name ?? ""}-${item.creator ?? ""}`;
+    item = {
+      ...item,
+      id: item.id || idResolvivel,
+      streamUrl: `resolve:${idResolvivel}`,
+      playbackType: "youtube-resolve",
+      fullOnly: true,
+    };
+  }
+  const escolha = typeof recordingChoices?.get === "function" ? recordingChoices.get(item) : null;
+  if (escolha && typeof withRecordingChoice === "function") {
+    try { item = withRecordingChoice(item, escolha); } catch { /* escolha invalida */ }
+  }
+  if (item.playbackType !== "youtube-resolve") return null;
+  return item;
+}
+
+function iniciarPreResolucaoDeHover(itemBruto) {
+  const item = normalizarItemParaPreResolucao(itemBruto);
+  if (!item) return null;
+  const chave = chavePreResolucaoDeHover(item);
+  if (!chave) return null;
+  const agora = Date.now();
+  const existente = hoverResolveCache.get(chave);
+  if (existente && (agora - existente.at) < HOVER_RESOLVE_TTL_MS) {
+    existente.promise.then((res) => {
+      if (typeof res?.streamUrl === "string" && res.streamUrl.startsWith("ytmusic:")) {
+        aquecerVideoYtMusic(res.streamUrl);
+      }
+    }).catch(() => {});
+    return existente.promise;
+  }
+  if (existente) hoverResolveCache.delete(chave);
+  while (hoverResolveCache.size >= HOVER_RESOLVE_CACHE_MAX) {
+    const maisAntiga = hoverResolveCache.keys().next().value;
+    if (maisAntiga === undefined) break;
+    hoverResolveCache.delete(maisAntiga);
+  }
+  let promessaBase;
+  try {
+    promessaBase = Promise.resolve(remoteService.resolve(item));
+  } catch (erro) {
+    promessaBase = Promise.reject(erro);
+  }
+  const promise = promessaBase
+    .then((resolvido) => {
+      if (!resolvido || typeof resolvido !== "object" || (!resolvido.streamUrl && !resolvido.videoId)) {
+        hoverResolveCache.delete(chave);
+        return null;
+      }
+      if (typeof resolvido.streamUrl === "string" && resolvido.streamUrl.startsWith("ytmusic:")) {
+        aquecerVideoYtMusic(resolvido.streamUrl);
+      }
+      return resolvido;
+    })
+    .catch(() => {
+      hoverResolveCache.delete(chave);
+      return null;
+    });
+  hoverResolveCache.set(chave, { at: agora, promise });
+  return promise;
+}
+
+function invalidarPreResolucaoDeHover(item) {
+  const chave = chavePreResolucaoDeHover(item);
+  if (chave) hoverResolveCache.delete(chave);
+}
+
+async function consumirPreResolucaoDeHover(item, signal) {
+  if (!item || item._tentouFallbackPublico) return null;
+  const chave = chavePreResolucaoDeHover(item);
+  if (!chave) return null;
+  const entrada = hoverResolveCache.get(chave);
+  if (!entrada) return null;
+  if ((Date.now() - entrada.at) >= HOVER_RESOLVE_TTL_MS) {
+    hoverResolveCache.delete(chave);
+    return null;
+  }
+  if (signal?.aborted) return null;
+  try {
+    let aguardar = entrada.promise;
+    if (signal && typeof signal.addEventListener === "function") {
+      aguardar = new Promise((resolve, reject) => {
+        const aoAbortar = () => resolve(null);
+        signal.addEventListener("abort", aoAbortar, { once: true });
+        entrada.promise.then(
+          (val) => {
+            signal.removeEventListener?.("abort", aoAbortar);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener?.("abort", aoAbortar);
+            reject(err);
+          }
+        );
+      });
+    }
+    const resolvido = await aguardar;
+    if (signal?.aborted) return null;
+    if (!resolvido || typeof resolvido !== "object" || (!resolvido.streamUrl && !resolvido.videoId)) {
+      hoverResolveCache.delete(chave);
+      return null;
+    }
+    return resolvido;
+  } catch {
+    hoverResolveCache.delete(chave);
+    return null;
+  }
+}
+
+function vincularPreAquecimentoDeHover(elemento, itemOuGetter) {
+  if (!elemento || typeof elemento.addEventListener !== "function") return elemento;
+  const jaVinculado = alvoHoverPreAquecimento.has(elemento);
+  alvoHoverPreAquecimento.set(elemento, itemOuGetter);
+  if (jaVinculado) return elemento;
+  let timerHover = null;
+  const cancelarTimerHover = () => {
+    if (timerHover !== null) {
+      clearTimeout(timerHover);
+      timerHover = null;
+    }
+  };
+  elemento.addEventListener("pointerenter", (evento) => {
+    cancelarTimerHover();
+    if (evento?.pointerType !== "mouse" || ehViewportCelular()) return;
+    const fonteItem = alvoHoverPreAquecimento.get(elemento);
+    const item = typeof fonteItem === "function" ? fonteItem() : fonteItem;
+    if (!item || typeof item !== "object" || item.isLive || item.offlinePlayback) return;
+    const escolha = typeof recordingChoices?.get === "function" ? recordingChoices.get(item) : null;
+    const alvo = (escolha && typeof withRecordingChoice === "function")
+      ? (() => { try { return withRecordingChoice(item, escolha); } catch { return item; } })()
+      : item;
+    const stream = typeof alvo.streamUrl === "string" ? alvo.streamUrl : "";
+    if (stream.startsWith("ytmusic:")) {
+      const videoId = extrairVideoIdYtMusic(stream);
+      if (!videoId || prewarmVideoIdsSent.has(videoId)) return;
+      timerHover = setTimeout(() => {
+        timerHover = null;
+        if (ehViewportCelular()) return;
+        aquecerVideoYtMusic(videoId);
+      }, HOVER_PREWARM_DELAY_MS);
+      return;
+    }
+    const precisaResolver = alvo.playbackType === "youtube-resolve"
+      || (!stream && faixaPodeTocarOuResolver(alvo));
+    if (precisaResolver) {
+      timerHover = setTimeout(() => {
+        timerHover = null;
+        if (ehViewportCelular()) return;
+        iniciarPreResolucaoDeHover(alvo);
+      }, HOVER_RESOLVE_DELAY_MS);
+    }
+  });
+  elemento.addEventListener("pointerleave", cancelarTimerHover);
+  elemento.addEventListener("pointercancel", cancelarTimerHover);
+  return elemento;
+}
+
 function makeAlbumCard(item) {
   const card = document.createElement("article");
   card.className = "album-card";
@@ -4779,6 +5177,7 @@ function makeAlbumCard(item) {
     artist.className = "artista-clicavel";
     artist.title = `Ver artista ${item.creator}`;
     artist.addEventListener("click", (ev) => {
+      if (ehViewportCelular()) return;
       ev.stopPropagation();
       abrirArtistaDaFaixa(item);
     });
@@ -4805,6 +5204,27 @@ function makeAlbumCard(item) {
       actions.append(btnParecidos);
     }
     card.append(actions);
+  }
+  const ehColecaoSemStream = !item.streamUrl && ["artists", "albums", "playlists"].includes(String(item.type ?? ""));
+  const podeTocarCartao = Boolean(item.streamUrl || (!ehColecaoSemStream && faixaPodeTocarOuResolver(item)));
+  if (podeTocarCartao) {
+    vincularPreAquecimentoDeHover(card, item);
+  }
+  if (podeTocarCartao || ehColecaoSemStream) {
+    card.classList.add("album-card--clicavel");
+    card.addEventListener("click", (evento) => {
+      if (evento.target.closest("button, a, input, select, textarea")) return;
+      if (!ehViewportCelular() && evento.target.closest(".artista-clicavel")) return;
+      if (podeTocarCartao) {
+        tocarFaixaDeLista(item, visiblePlayableTracks);
+      } else if (item.localPlaylistId) {
+        window.location.hash = `#/playlist/${encodeURIComponent(item.localPlaylistId)}`;
+      } else if (item.remoteId) {
+        navigateCollection(item);
+      } else if (item.name) {
+        navigateSearch(item.name, "all");
+      }
+    });
   }
   return card;
 }
@@ -4960,6 +5380,7 @@ function makeCard(item) {
       actions.append(createFavoriteButton(item, "track-like"), more);
     }
     card.classList.add("result-card--clicavel");
+    vincularPreAquecimentoDeHover(card, item);
     card.addEventListener("click", (evento) => {
       if (evento.target.closest("button, a, input, select, textarea")) return;
       tocarFaixaDeLista(item, visiblePlayableTracks);
@@ -4999,7 +5420,267 @@ function makeCard(item) {
   return card;
 }
 
-function makeTrackRow(item, index) {
+function selecionarLinhaDeFaixa(row, itemId = "") {
+  const selecionadas = document.querySelectorAll(".track-row.is-selected, .library-row.is-selected");
+  for (const anterior of selecionadas) {
+    if (anterior !== row) {
+      anterior.classList.remove("is-selected");
+      anterior.setAttribute("aria-selected", "false");
+    }
+  }
+  if (linhaFaixaSelecionada && linhaFaixaSelecionada !== row) {
+    linhaFaixaSelecionada.classList.remove("is-selected");
+    linhaFaixaSelecionada.setAttribute("aria-selected", "false");
+  }
+  linhaFaixaSelecionada = row || null;
+  idFaixaSelecionada = String(itemId || row?.dataset?.itemId || "");
+  if (row) {
+    row.classList.add("is-selected");
+    row.setAttribute("aria-selected", "true");
+  }
+}
+
+function acionarToqueOuPausaDaLinha(item, aoTocarNova) {
+  if (!item) return;
+  if (pendingTrack && pendingTrack.id && pendingTrack.id === item.id) {
+    pauseActive();
+    return;
+  }
+  if (currentTrack && currentTrack.id && currentTrack.id === item.id) {
+    if (activePaused()) playActive();
+    else pauseActive();
+    return;
+  }
+  aoTocarNova?.();
+}
+
+function criarOverlayMiniaturaDeFaixa() {
+  const overlay = document.createElement("span");
+  overlay.className = "track-thumb-overlay";
+  overlay.setAttribute("aria-hidden", "true");
+
+  const svgPlay = document.createElementNS(SVG_NS_MINIATURA, "svg");
+  svgPlay.setAttribute("class", "track-thumb-icon track-thumb-icon--play");
+  svgPlay.setAttribute("viewBox", "0 0 24 24");
+  svgPlay.setAttribute("width", "18");
+  svgPlay.setAttribute("height", "18");
+  svgPlay.setAttribute("aria-hidden", "true");
+  svgPlay.setAttribute("focusable", "false");
+  const pathPlay = document.createElementNS(SVG_NS_MINIATURA, "path");
+  pathPlay.setAttribute("fill", "currentColor");
+  pathPlay.setAttribute("d", "M8 5.5v13l11-6.5-11-6.5z");
+  svgPlay.append(pathPlay);
+
+  const svgPause = document.createElementNS(SVG_NS_MINIATURA, "svg");
+  svgPause.setAttribute("class", "track-thumb-icon track-thumb-icon--pause");
+  svgPause.setAttribute("viewBox", "0 0 24 24");
+  svgPause.setAttribute("width", "18");
+  svgPause.setAttribute("height", "18");
+  svgPause.setAttribute("aria-hidden", "true");
+  svgPause.setAttribute("focusable", "false");
+  const pathPause = document.createElementNS(SVG_NS_MINIATURA, "path");
+  pathPause.setAttribute("fill", "currentColor");
+  pathPause.setAttribute("d", "M6.5 5h3.5v14H6.5V5zm7.5 0h3.5v14H14V5z");
+  svgPause.append(pathPause);
+
+  const svgSpinner = document.createElementNS(SVG_NS_MINIATURA, "svg");
+  svgSpinner.setAttribute("class", "track-thumb-icon track-thumb-icon--spinner");
+  svgSpinner.setAttribute("viewBox", "0 0 24 24");
+  svgSpinner.setAttribute("width", "20");
+  svgSpinner.setAttribute("height", "20");
+  svgSpinner.setAttribute("aria-hidden", "true");
+  svgSpinner.setAttribute("focusable", "false");
+  const trilhaSpinner = document.createElementNS(SVG_NS_MINIATURA, "circle");
+  trilhaSpinner.setAttribute("cx", "12");
+  trilhaSpinner.setAttribute("cy", "12");
+  trilhaSpinner.setAttribute("r", "8.5");
+  trilhaSpinner.setAttribute("fill", "none");
+  trilhaSpinner.setAttribute("stroke", "currentColor");
+  trilhaSpinner.setAttribute("stroke-opacity", "0.28");
+  trilhaSpinner.setAttribute("stroke-width", "2.5");
+  const arcoSpinner = document.createElementNS(SVG_NS_MINIATURA, "path");
+  arcoSpinner.setAttribute("fill", "none");
+  arcoSpinner.setAttribute("stroke", "currentColor");
+  arcoSpinner.setAttribute("stroke-width", "2.5");
+  arcoSpinner.setAttribute("stroke-linecap", "round");
+  arcoSpinner.setAttribute("d", "M12 3.5a8.5 8.5 0 0 1 8.5 8.5");
+  svgSpinner.append(trilhaSpinner, arcoSpinner);
+
+  const eqWrap = document.createElement("span");
+  eqWrap.className = "track-thumb-eq";
+  eqWrap.setAttribute("aria-hidden", "true");
+  for (let i = 1; i <= 4; i += 1) {
+    const barra = document.createElement("i");
+    barra.className = `track-thumb-eq-bar track-thumb-eq-bar--${i}`;
+    eqWrap.append(barra);
+  }
+
+  overlay.append(svgPlay, svgPause, svgSpinner, eqWrap);
+  return overlay;
+}
+
+function montarMiniaturaDeFaixa(image, item, row, { aoTocar, habilitado = true } = {}) {
+  const wrap = document.createElement("span");
+  wrap.className = "track-thumb-wrap";
+  wrap.append(image, criarOverlayMiniaturaDeFaixa());
+  if (habilitado) {
+    wrap.addEventListener("click", (evento) => {
+      evento.stopPropagation();
+      selecionarLinhaDeFaixa(row, item?.id);
+      acionarToqueOuPausaDaLinha(item, aoTocar);
+    });
+  }
+  return wrap;
+}
+
+function vincularSelecaoETecladoNaLinha(row, item, { aoTocar, habilitado = true } = {}) {
+  if (!row.hasAttribute("tabindex")) row.tabIndex = 0;
+  row.setAttribute("aria-selected", row.classList.contains("is-selected") ? "true" : "false");
+  row.addEventListener("click", () => {
+    selecionarLinhaDeFaixa(row, item?.id);
+  });
+  row.addEventListener("focusin", (evento) => {
+    if (evento.target === row) {
+      selecionarLinhaDeFaixa(row, item?.id);
+    }
+  });
+  row.addEventListener("keydown", (evento) => {
+    if (evento.target !== row) return;
+    if ((evento.key === "Enter" || evento.key === " ") && habilitado) {
+      evento.preventDefault();
+      evento.stopPropagation();
+      selecionarLinhaDeFaixa(row, item?.id);
+      acionarToqueOuPausaDaLinha(item, aoTocar);
+    } else if (evento.key === "ArrowDown" || evento.key === "ArrowUp") {
+      const pai = row.parentElement;
+      if (!pai) return;
+      const irmaos = [...pai.querySelectorAll(":scope > .track-row, :scope > .library-row")];
+      const idx = irmaos.indexOf(row);
+      const prox = irmaos[idx + (evento.key === "ArrowDown" ? 1 : -1)];
+      if (prox) {
+        evento.preventDefault();
+        prox.focus();
+        selecionarLinhaDeFaixa(prox, prox.dataset?.itemId);
+      }
+    }
+  });
+}
+
+function obterEstadoAtualDaFaixa(itemId) {
+  if (!itemId) return "inativa";
+  const idPendente = pendingTrack?.id ?? "";
+  if (idPendente && itemId === idPendente) return "carregando";
+  const idAtual = currentTrack?.id || audio?.dataset?.faixaId || "";
+  if (idAtual && itemId === idAtual) {
+    if (audioAguardandoStream) return "carregando";
+    return activePaused() ? "pausada" : "tocando";
+  }
+  return "inativa";
+}
+
+function pausarAnimacoesMiniaturaDaLinha(row) {
+  const reg = animacoesMiniaturaPorLinha.get(row);
+  if (!reg) return;
+  try { reg.spinner?.pause?.(); } catch { /* segue */ }
+  for (const anim of reg.eq ?? []) {
+    try { anim?.pause?.(); } catch { /* segue */ }
+  }
+  linhasComAnimacaoAtiva.delete(row);
+}
+
+function sincronizarWaapiMiniaturaDaLinha(row, estado) {
+  const reduzido = typeof movimentoReduzido === "function" && movimentoReduzido();
+  const podeAnimar = !reduzido && !document.hidden;
+  const animarSpinner = podeAnimar && estado === "carregando";
+  const animarEq = podeAnimar && estado === "tocando";
+
+  if (!animarSpinner && !animarEq) {
+    pausarAnimacoesMiniaturaDaLinha(row);
+    return;
+  }
+
+  let reg = animacoesMiniaturaPorLinha.get(row);
+  if (!reg) {
+    reg = { spinner: null, eq: null };
+    animacoesMiniaturaPorLinha.set(row, reg);
+  }
+
+  if (animarSpinner) {
+    if (!reg.spinner) {
+      const spinnerEl = row.querySelector?.(".track-thumb-icon--spinner");
+      if (spinnerEl && typeof spinnerEl.animate === "function") {
+        try {
+          reg.spinner = spinnerEl.animate(
+            [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
+            { duration: 850, iterations: Infinity, easing: "linear" }
+          );
+        } catch { reg.spinner = null; }
+      }
+    }
+    try { reg.spinner?.play?.(); } catch { /* segue */ }
+    for (const anim of reg.eq ?? []) {
+      try { anim?.pause?.(); } catch { /* segue */ }
+    }
+    linhasComAnimacaoAtiva.add(row);
+    return;
+  }
+
+  try { reg.spinner?.pause?.(); } catch { /* segue */ }
+  if (!reg.eq) {
+    const barras = [...(row.querySelectorAll?.(".track-thumb-eq-bar") ?? [])];
+    if (barras.length > 0) {
+      reg.eq = barras.map((barra, idx) => {
+        if (typeof barra?.animate !== "function") return null;
+        try {
+          return barra.animate(
+            [
+              { transform: "scaleY(0.22)" },
+              { transform: "scaleY(0.94)" },
+              { transform: "scaleY(0.38)" },
+              { transform: "scaleY(1)" },
+              { transform: "scaleY(0.22)" },
+            ],
+            {
+              duration: DURACOES_EQ_MINIATURA_MS[idx % DURACOES_EQ_MINIATURA_MS.length],
+              delay: ATRASOS_EQ_MINIATURA_MS[idx % ATRASOS_EQ_MINIATURA_MS.length],
+              iterations: Infinity,
+              easing: "ease-in-out",
+            }
+          );
+        } catch { return null; }
+      }).filter(Boolean);
+    }
+  }
+  for (const anim of reg.eq ?? []) {
+    try { anim?.play?.(); } catch { /* segue */ }
+  }
+  linhasComAnimacaoAtiva.add(row);
+}
+
+function aplicarEstadoVisualNaLinha(row) {
+  if (!row) return;
+  const itemId = row.dataset?.itemId ?? "";
+  const estado = obterEstadoAtualDaFaixa(itemId);
+  const ehCarregando = estado === "carregando";
+  const ehTocando = estado === "tocando";
+  const ehPausada = estado === "pausada";
+  row.classList.toggle("is-loading", ehCarregando);
+  row.classList.toggle("is-playing", ehTocando);
+  row.classList.toggle("is-paused", ehPausada);
+  if (estado === "inativa") {
+    delete row.dataset.estadoFaixa;
+  } else {
+    row.dataset.estadoFaixa = estado;
+  }
+  if ((!linhaFaixaSelecionada || !linhaFaixaSelecionada.isConnected) && idFaixaSelecionada && itemId === idFaixaSelecionada) {
+    linhaFaixaSelecionada = row;
+    row.classList.add("is-selected");
+    row.setAttribute("aria-selected", "true");
+  }
+  sincronizarWaapiMiniaturaDaLinha(row, estado);
+}
+
+function makeTrackRow(item, index, listaContexto = null) {
   const row = document.createElement("article");
   row.className = "track-row";
   // `data-item-id` aqui também, e não só em makeCard.
@@ -5010,6 +5691,8 @@ function makeTrackRow(item, index) {
   // não achar nenhum card de faixa, embora a seção dissesse "91".
   row.dataset.itemId = item.id;
   registarItens([item]);   // *para o long-press saber o item*
+  const obterFilaAlvo = () => Array.isArray(listaContexto) ? listaContexto : visiblePlayableTracks;
+  const aoTocarLinha = () => tocarFaixaDeLista(item, obterFilaAlvo());
   const number = document.createElement("button");
   number.className = "track-index";
   number.type = "button";
@@ -5017,10 +5700,17 @@ function makeTrackRow(item, index) {
   number.dataset.index = String(index + 1);
   number.textContent = String(index + 1);
   number.disabled = !item.streamUrl;
-  number.addEventListener("click", () => tocarFaixaDeLista(item, visiblePlayableTracks));
+  number.addEventListener("click", () => {
+    selecionarLinhaDeFaixa(row, item.id);
+    acionarToqueOuPausaDaLinha(item, aoTocarLinha);
+  });
   const image = document.createElement("img");
   aplicarCapa(image, item.artworkUrl, item);
   image.alt = "";
+  const thumbWrap = montarMiniaturaDeFaixa(image, item, row, {
+    aoTocar: aoTocarLinha,
+    habilitado: Boolean(item.streamUrl),
+  });
   const copy = document.createElement("div");
   copy.className = "track-copy";
   const title = document.createElement("strong");
@@ -5031,6 +5721,7 @@ function makeTrackRow(item, index) {
     artist.className = "artista-clicavel";
     artist.title = `Ver artista ${item.creator}`;
     artist.addEventListener("click", (ev) => {
+      if (ehViewportCelular()) return;
       ev.stopPropagation();
       abrirArtistaDaFaixa(item);
     });
@@ -5069,7 +5760,11 @@ function makeTrackRow(item, index) {
     connect.addEventListener("click", () => sourceSettings.click());
     actions.append(connect);
   }
-  row.append(number, image, copy, source, duration, actions);
+  row.append(number, thumbWrap, copy, source, duration, actions);
+  vincularSelecaoETecladoNaLinha(row, item, {
+    aoTocar: aoTocarLinha,
+    habilitado: Boolean(item.streamUrl),
+  });
   if (item.streamUrl) {
     // =====================================================================
     // ***O CARD INTEIRO TOCA -- NAO SO O CANTINHO DO NUMERO.***
@@ -5093,12 +5788,14 @@ function makeTrackRow(item, index) {
     row.addEventListener("click", (evento) => {
       // *Se o toque foi num controlo, ele trata de si.*
       if (evento.target.closest("button, a, input, select, textarea")) return;
-      tocarFaixaDeLista(item, visiblePlayableTracks);
+      aoTocarLinha();
     });
     // *O duplo clique continua -- no desktop nao faz mal.*
-    row.addEventListener("dblclick", () => tocarFaixaDeLista(item, visiblePlayableTracks));
+    row.addEventListener("dblclick", () => aoTocarLinha());
     row.addEventListener("contextmenu", (event) => openTrackMenu(event, item));
   }
+  vincularPreAquecimentoDeHover(row, item);
+  aplicarEstadoVisualNaLinha(row);
   return row;
 }
 
@@ -5405,6 +6102,7 @@ function renderAllResults(result) {
   const actions = document.createElement("div");
   actions.className = "hero-actions";
   if (result.topResult.streamUrl) {
+    vincularPreAquecimentoDeHover(heroSection, result.topResult);
     actions.append(
       createPlayButton(result.topResult, "Ouvir agora"),
       createQueueButton(result.topResult),
@@ -5444,6 +6142,7 @@ function renderAllResults(result) {
   }
   resultsContent.replaceChildren(fragment);
   updateFavoriteUI();
+  atualizarSpotlightTocando();
 }
 
 function renderCategoryResults(result, append = false) {
@@ -5471,6 +6170,7 @@ function renderCategoryResults(result, append = false) {
   }
   resultsContent.replaceChildren(section);
   updateFavoriteUI();
+  atualizarSpotlightTocando();
 }
 
 function renderLoading() {
@@ -5796,11 +6496,20 @@ function ligarNavegacaoDoCarrossel(carrossel, btnPrev, btnNext) {
       carrossel.scrollLeft = arrasteScrollInicio - dx;
     }
   });
+  let ultimoArrasteCarrosselMs = 0;
   const encerrarArraste = () => {
     if (!arrasteAtivo) return;
+    if (arrastou) ultimoArrasteCarrosselMs = performance.now();
     arrasteAtivo = false;
+    arrastou = false;
     carrossel.classList.remove("is-arrastando");
   };
+  carrossel.addEventListener("click", (ev) => {
+    if (ultimoArrasteCarrosselMs > 0 && performance.now() - ultimoArrasteCarrosselMs < 140) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  }, true);
   carrossel.addEventListener("pointerup", encerrarArraste);
   carrossel.addEventListener("pointercancel", encerrarArraste);
   carrossel.addEventListener("pointerleave", encerrarArraste);
@@ -6091,7 +6800,7 @@ function montarOTopoDaHome() {
   const alvoDaHome = views.home ?? byId("home-view");
   if (!alvoDaHome) return;
 
-  montarHomeDoSpotify(alvoDaHome, {
+  const topoHome = montarHomeDoSpotify(alvoDaHome, {
       chips: [
         { id: "tudo", rotulo: "Tudo" },
         { id: "musicas", rotulo: "Músicas" },
@@ -6152,6 +6861,10 @@ function montarOTopoDaHome() {
         },
       })),
   });
+  for (const btnAtalho of topoHome?.querySelectorAll?.(".home-atalho[data-item-id]") ?? []) {
+    const itemAtalho = itensPorId.get(btnAtalho.dataset.itemId ?? "");
+    if (itemAtalho) vincularPreAquecimentoDeHover(btnAtalho, itemAtalho);
+  }
 }
 
 async function renderHome() {
@@ -6214,6 +6927,7 @@ async function renderHome() {
       featuredArt.replaceChildren(image);
     }
     playFeatured.disabled = false;
+    vincularPreAquecimentoDeHover(playFeatured, () => featuredTrack);
     // ***O `#2640`: *a fatia DESLOCA-SE* *— *e nao e' sempre o comeco do feed.
     const inicioDaRotacao = deslocamentoDaRotacao(homeTracks.length);
     const daVez = fatiaCircular(homeTracks, inicioDaRotacao, 12);
@@ -6789,7 +7503,7 @@ function renderPlaylist(id, { manterFiltro = false } = {}) {
   const faixas = termo
     ? todasFaixas.filter((f) => normalizeText(`${f.name ?? ""} ${f.creator ?? ""} ${f.albumName ?? f.album ?? ""}`).includes(termo))
     : todasFaixas;
-  visiblePlayableTracks = faixas.filter((item) => item.streamUrl);
+  visiblePlayableTracks = faixas.filter(faixaPodeTocarOuResolver);
 
   const duracaoTotalSeg = todasFaixas.reduce((acc, f) => acc + (Number(f?.durationSeconds) > 0 ? Number(f.durationSeconds) : 0), 0);
   playlistKind.textContent = curtidas ? "Coleção" : "Playlist";
@@ -6907,6 +7621,7 @@ function renderPlaylist(id, { manterFiltro = false } = {}) {
     remover: !curtidas,
     reordenavel: !curtidas && !termo && todasFaixas.length > 1,
   }));
+  atualizarSpotlightTocando();
 }
 
 // ===========================================================================
@@ -6978,11 +7693,22 @@ function listaDeFaixas(faixas, lista, { remover = false, eLocal = null, reordena
     const row = document.createElement("article");
     row.className = "library-row";
     row.dataset.itemId = item.id ?? "";
+    registarItens([item]);
+    const aoTocarLinha = () => playTrack(item, faixas);
     const number = document.createElement("span");
     number.textContent = String(index + 1).padStart(2, "0");
+    number.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selecionarLinhaDeFaixa(row, item.id);
+      acionarToqueOuPausaDaLinha(item, aoTocarLinha);
+    });
     const image = document.createElement("img");
     aplicarCapa(image, item.artworkUrl, item);
     image.alt = "";
+    const thumbWrap = montarMiniaturaDeFaixa(image, item, row, {
+      aoTocar: aoTocarLinha,
+      habilitado: true,
+    });
     const copy = document.createElement("div");
     copy.className = "library-row-copy";
     const title = document.createElement("strong");
@@ -6993,6 +7719,7 @@ function listaDeFaixas(faixas, lista, { remover = false, eLocal = null, reordena
       artist.className = "artista-clicavel";
       artist.title = `Ver artista ${item.creator}`;
       artist.addEventListener("click", (ev) => {
+        if (ehViewportCelular()) return;
         ev.stopPropagation();
         abrirArtistaDaFaixa(item);
       });
@@ -7196,7 +7923,16 @@ function listaDeFaixas(faixas, lista, { remover = false, eLocal = null, reordena
       });
       actions.append(descurtir);
     }
-    row.append(number, image, copy, source, actions);
+    row.addEventListener("contextmenu", (event) => openTrackMenu(event, item, faixas));
+    row.addEventListener("click", (evento) => {
+      if (evento.target.closest("button, a, input, select, textarea")) return;
+      if (!ehViewportCelular() && evento.target.closest(".artista-clicavel")) return;
+      aoTocarLinha();
+    });
+    row.append(number, thumbWrap, copy, source, actions);
+    vincularSelecaoETecladoNaLinha(row, item, { aoTocar: aoTocarLinha, habilitado: true });
+    vincularPreAquecimentoDeHover(row, item);
+    aplicarEstadoVisualNaLinha(row);
     return row;
   }));
   return list;
@@ -7438,11 +8174,23 @@ function renderLibrary() {
   list.append(...visibleFavorites.map((item, index) => {
     const row = document.createElement("article");
     row.className = "library-row";
+    row.dataset.itemId = item.id ?? "";
+    registarItens([item]);
+    const aoTocarLinha = () => playTrack(item, visibleFavorites);
     const number = document.createElement("span");
     number.textContent = String(index + 1).padStart(2, "0");
+    number.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      selecionarLinhaDeFaixa(row, item.id);
+      acionarToqueOuPausaDaLinha(item, aoTocarLinha);
+    });
     const image = document.createElement("img");
     aplicarCapa(image, item.artworkUrl, item);
     image.alt = "";
+    const thumbWrap = montarMiniaturaDeFaixa(image, item, row, {
+      aoTocar: aoTocarLinha,
+      habilitado: true,
+    });
     const copy = document.createElement("div");
     copy.className = "library-row-copy";
     const title = document.createElement("strong");
@@ -7549,10 +8297,19 @@ function renderLibrary() {
       actions.append(more);
     }
     row.addEventListener("contextmenu", (event) => openTrackMenu(event, item, visibleFavorites));
-    row.append(number, image, copy, source, actions);
+    row.addEventListener("click", (evento) => {
+      if (evento.target.closest("button, a, input, select, textarea")) return;
+      if (!ehViewportCelular() && evento.target.closest(".artista-clicavel")) return;
+      aoTocarLinha();
+    });
+    row.append(number, thumbWrap, copy, source, actions);
+    vincularSelecaoETecladoNaLinha(row, item, { aoTocar: aoTocarLinha, habilitado: true });
+    vincularPreAquecimentoDeHover(row, item);
+    aplicarEstadoVisualNaLinha(row);
     return row;
   }));
   libraryContent.replaceChildren(list);
+  atualizarSpotlightTocando();
 }
 
 /**
@@ -7821,6 +8578,7 @@ function renderHistory() {
   }));
   historyContent.replaceChildren(list);
   updateFavoriteUI();
+  atualizarSpotlightTocando();
 }
 
 function collectionSkeleton() {
@@ -8033,6 +8791,7 @@ async function renderCollection(route) {
     // O `#116` — *o `”` era um `"` mal codificado, colado ao travessao.*
     document.title = `${collection?.name ?? "Coleção"} — Roquetify`;
     updateFavoriteUI();
+    atualizarSpotlightTocando();
   } catch (error) {
     if (error.name === "AbortError") return;
     const empty = document.createElement("div");
@@ -8471,6 +9230,7 @@ async function runRoute() {
   else if (route.view === "collection") await renderCollection(route);
   else await renderSearch(route);
   updateFavoriteUI();
+  atualizarSpotlightTocando();
 }
 
 function formatTime(seconds) {
@@ -8768,6 +9528,7 @@ function renderQueue() {
     });
 
     row.append(handle, image, copy, remove);
+    vincularPreAquecimentoDeHover(row, item);
     row.addEventListener("click", () => playTrack(item, queueTracks));
     return row;
   }));
@@ -9705,8 +10466,29 @@ async function playYouTubeVideo(item, request) {
   youtubeProgressTimer = setInterval(updateYouTubeProgress, 500);
 }
 
+function retomarContextoAudioNoGesto() {
+  try { void barramentoAudio?.retomar?.(); } catch { /* barramento indisponivel */ }
+  try {
+    const ctxEq = eqCadeia?.contexto;
+    if (ctxEq && (ctxEq.state === "suspended" || ctxEq.state === "interrupted")) {
+      void ctxEq.resume?.();
+    }
+  } catch { /* eq indisponivel */ }
+}
+
+function restaurarRotuloDockDaFaixaAtual() {
+  if (!currentTrack) return;
+  if (playerTitle) playerTitle.textContent = currentTrack.name ?? "";
+  if (playerArtist) playerArtist.textContent = `${currentTrack.creator ?? ""} · ${nomeDaFonte(currentTrack)}`;
+  if (playerArt) {
+    playerArt.alt = `Capa de ${currentTrack.name ?? ""}`;
+    aplicarCapa(playerArt, currentTrack.artworkUrl, currentTrack);
+  }
+}
+
 function playActive() {
   if (pendingTrack) return;
+  retomarContextoAudioNoGesto();
   if (restoredPlayback && currentTrack) return playTrack(currentTrack, queueTracks);
   if (isSpotifyTrack()) {
     if (spotifyPlayback.duration > 0 && spotifyPlayback.position >= spotifyPlayback.duration - .25) return spotifyController?.restart?.();
@@ -9728,9 +10510,12 @@ function pauseActive() {
     playbackGate.cancel();
     pendingTrack = null;
     playerDock.setAttribute("aria-busy", "false");
+    if (playerDock?.dataset) delete playerDock.dataset.carregando;
+    restaurarRotuloDockDaFaixaAtual();
     atualizarGleamDoDock(false);
     sourceStatus.textContent = "Carregamento cancelado.";
   }
+  audioAguardandoStream = false;
   seekController.cancel();
   pintarOPlayDeTodos("play", "Continuar");
   // =========================================================================
@@ -9942,7 +10727,56 @@ function streamUrlParaAudio(url) {
   return url;
 }
 
+async function buscarCandidatoAlternativoDiferente(faixa, streamUrlQueFalhou, signal) {
+  const titulo = String(faixa?.name ?? "").trim();
+  const artista = String(faixa?.creator || faixa?.artist || faixa?.sourceCreator || titulo).trim();
+  if (!titulo || !artista) return null;
+  try {
+    const params = new URLSearchParams({
+      title: titulo,
+      artist: artista,
+      durationSeconds: String(faixa?.catalogDurationSeconds ?? faixa?.durationSeconds ?? 0),
+    });
+    const resp = await fetch(`/api/music-candidates?${params}`, {
+      signal,
+      headers: remoteService?.headers ? remoteService.headers() : { accept: "application/json" },
+    });
+    if (!resp.ok) return null;
+    const payload = await resp.json().catch(() => ({}));
+    const lista = Array.isArray(payload?.items) ? payload.items : [];
+    const cand = lista.find((c) => /^[\w-]{11}$/.test(c?.videoId ?? "") && `ytmusic:${c.videoId}` !== streamUrlQueFalhou);
+    if (!cand) return null;
+    return {
+      id: `youtube:${cand.videoId}`,
+      videoId: cand.videoId,
+      type: "tracks",
+      name: titulo,
+      creator: artista,
+      streamUrl: `ytmusic:${cand.videoId}`,
+      sourceTitle: cand.name ?? titulo,
+      sourceCreator: cand.creator ?? artista,
+      durationSeconds: Number(cand.durationSeconds) || Number(faixa?.durationSeconds) || 0,
+      playbackType: "audio",
+      source: "youtube-direct",
+      playbackSource: "youtube-music",
+      playbackSourceLabel: "YouTube Music · gravação alternativa",
+      playbackScope: "full",
+      seekable: true,
+      truncatedAt: 0,
+      sourceLabel: "YouTube · gravação alternativa",
+      externalUrl: `https://www.youtube.com/watch?v=${cand.videoId}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate, preResolved } = {}) {
+  retomarContextoAudioNoGesto();
+  const streamOriginalAntesDeResolver = (typeof item?.streamUrl === "string" && !item.streamUrl.startsWith("resolve:"))
+    ? item.streamUrl
+    : String(item?._streamUrlQueFalhou ?? "");
+  let jaResolveuNestaTentativa = Boolean(preResolved);
   // =========================================================================
   // ***O `dataset` DO `<audio>` — o que a Media Session le'.***
   // =========================================================================
@@ -9999,15 +10833,16 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
   // ser resolvida (`remoteId` ou `videoId` de uma fonte conhecida). **Uma faixa
   // sem nada continua recusada** — e agora DIZ isso, em vez de silencio.
   if (!item?.streamUrl) {
-    const podeResolver = Boolean(item?.remoteId || item?.videoId)
-      && ["spotify", "deezer", "youtube", "soundcloud", "bandcamp", "audius", "imported"].includes(String(item?.source ?? ""));
+    const podeResolver = faixaPodeTocarOuResolver(item);
     if (!podeResolver) {
       notify(`${item?.name ?? "Esta faixa"} não tem uma fonte de áudio. Use "Buscar" para encontrá-la.`);
       return;
     }
+    const idResolvivel = item.id || item.remoteId || item.videoId || item.spotifyUri || `${item.name ?? ""}-${item.creator ?? ""}`;
     item = {
       ...item,
-      streamUrl: `resolve:${item.id}`,
+      id: item.id || idResolvivel,
+      streamUrl: `resolve:${idResolvivel}`,
       playbackType: "youtube-resolve",
       // **O ADR-003 nao e opcional.** Uma faixa importada de catalogo so toca se
       // a resolucao devolver a gravacao COMPLETA — e `:2882` recusa previa e
@@ -10031,8 +10866,26 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
   item = setQueue(sourceQueue, item);
   pendingTrack = item;
   recordingTarget = item;
+  const dockEstavaVisivelAntes = Boolean(playerDock && !playerDock.hidden);
   playerDock.setAttribute("aria-busy", "true");
+  if (playerDock?.dataset) playerDock.dataset.carregando = "true";
+  if (playerTitle) playerTitle.textContent = item.name ?? "";
+  if (playerArtist) {
+    const criadorCarregando = String(item.creator ?? "").trim();
+    playerArtist.textContent = criadorCarregando ? `${criadorCarregando} · Carregando…` : "Carregando…";
+  }
+  if (playerArt) {
+    playerArt.alt = `Capa de ${item.name ?? ""}`;
+    aplicarCapa(playerArt, item.artworkUrl, item);
+  }
+  if (playerDock) {
+    const estavaOculto = playerDock.hidden;
+    playerDock.hidden = false;
+    if (estavaOculto && typeof invalidarDimensoesWaveform === "function") invalidarDimensoesWaveform();
+  }
+  if (vitrine?.estaAberta?.()) vitrine.atualizar();
   atualizarGleamDoDock(true);
+  atualizarSpotlightTocando();
   sourceStatus.textContent = `Preparando ${item.name}…`;
   try {
   const restoring = restoredPlayback?.key === occurrenceKey(item);
@@ -10041,7 +10894,7 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
   if (restorePositionListener) audio.removeEventListener("loadedmetadata", restorePositionListener);
   restorePositionListener = null;
   let offline = null;
-  try { if (!(previousManual && !choice)) offline = await offlineAudio.read(item); } catch { /* Streaming remains available when storage is unavailable. */ }
+  try { if (!item._tentouFallbackPublico && !(previousManual && !choice)) offline = await offlineAudio.read(item); } catch { /* Streaming remains available when storage is unavailable. */ }
   // Forgetting a choice must not revive it through the catalog-id cache fallback.
   if (offline?.track.manualRecording && !choice && !item.videoId) offline = null;
   if (!request.isCurrent()) return;
@@ -10094,10 +10947,21 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
     void checagem;
   }
   if (item.playbackType === "youtube-resolve") {
+    jaResolveuNestaTentativa = true;
     sourceStatus.textContent = `Resolvendo ${item.name} em fontes públicas…`;
     try {
-      const resolved = preResolved ?? await remoteService.resolve(item, request.signal);
+      let resolved = preResolved
+        ?? (typeof consumirPreResolucaoDeHover === "function" ? await consumirPreResolucaoDeHover(item, request.signal) : null)
+        ?? (request.isCurrent() ? await remoteService.resolve(item, request.signal) : null);
       if (!request.isCurrent()) return;
+      if (item._tentouFallbackPublico && item._streamUrlQueFalhou && resolved?.streamUrl === item._streamUrlQueFalhou) {
+        const substituto = await buscarCandidatoAlternativoDiferente(item, item._streamUrlQueFalhou, request.signal);
+        if (!request.isCurrent()) return;
+        if (!substituto) {
+          throw new Error("A fonte de áudio desta faixa falhou. Tente outra gravação.");
+        }
+        resolved = substituto;
+      }
       if (item.fullOnly && (isPreviewPlayback(resolved, audioScopes) || isPartialPlayback(resolved, audioScopes))) {
         throw new Error("Só foi encontrada uma prévia ou fonte parcial. Ela não substituiu a faixa completa solicitada.");
       }
@@ -10108,6 +10972,7 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
         metadataSource: resolved.metadataSource ?? item.metadataSource ?? item.source,
         playbackSource: resolved.playbackSource ?? resolved.source,
         sourceLabel: resolved.sourceLabel ?? resolved.provider ?? "resolução pública",
+        _tentouFallbackPublico: true,
         // Confia no playbackType que o servidor mandou. Antes forçávamos
         // "youtube" sempre que havia videoId, e o servidor devolvia
         // `youtube:VIDEOID` —” o front montava um iframe do YouTube que não
@@ -10118,6 +10983,16 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
       };
     } catch (error) {
       if (!request.isCurrent() || error.name === "AbortError") return;
+      if (item._tentouFallbackPublico) {
+        const msgFalhaFonte = "A fonte de áudio desta faixa falhou. Tente outra gravação.";
+        sourceStatus.textContent = msgFalhaFonte;
+        if (!item.isLive) {
+          alternativeTrack = { item, sourceQueue, request };
+          if (sourceAlternative) sourceAlternative.hidden = false;
+        }
+        notify(msgFalhaFonte, true);
+        return;
+      }
       notify(error.message, true);
       sourceStatus.textContent = error.message;
       return;
@@ -10337,12 +11212,67 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
     }
     if (resumePosition > 0 && request.isCurrent() && (isYouTubeTrack(item) || isSpotifyTrack(item))) seekActive(resumePosition);
   }
-  catch { if (request.isCurrent()) sourceStatus.textContent = "A reprodução foi bloqueada. Pressione ouvir novamente."; }
+  catch (playError) {
+    if (!request.isCurrent()) return;
+    audioAguardandoStream = false;
+    if (request.signal?.aborted || playError?.name === "AbortError") return;
+    if (playError?.name === "NotAllowedError") {
+      sourceStatus.textContent = "A reprodução foi bloqueada. Pressione ouvir novamente.";
+      if (!ehViewportCelular()) {
+        notify("A reprodução foi bloqueada pelo navegador. Clique em Ouvir novamente.", true);
+      }
+      return;
+    }
+    const falhaDeFonteAudio = !isSpotifyTrack(item) && !isYouTubeTrack(item);
+    if (falhaDeFonteAudio) {
+      if (typeof invalidarPreResolucaoDeHover === "function") invalidarPreResolucaoDeHover(item);
+      if (!item._tentouFallbackPublico && !jaResolveuNestaTentativa && !item.offlinePlayback && !item.isLive && Boolean(item.name)) {
+        const idFallback = item.id || item.remoteId || item.videoId || item.name;
+        const criadorFallback = String(item.creator || item.artist || item.sourceCreator || item.name).trim();
+        sourceStatus.textContent = `Buscando fonte alternativa para ${item.name}…`;
+        return await playTrack(
+          {
+            ...item,
+            id: idFallback,
+            creator: criadorFallback,
+            streamUrl: `resolve:${idFallback}`,
+            playbackType: "youtube-resolve",
+            fullOnly: true,
+            _tentouFallbackPublico: true,
+            _streamUrlQueFalhou: streamOriginalAntesDeResolver,
+          },
+          sourceQueue,
+          { candidate }
+        );
+      }
+      const msgFalhaFonte = item.isLive
+        ? "A rádio não respondeu ou usa um formato incompatível. Tente outra estação."
+        : "A fonte de áudio desta faixa falhou. Tente outra gravação.";
+      sourceStatus.textContent = msgFalhaFonte;
+      if (!item.isLive) {
+        alternativeTrack = { item, sourceQueue, request };
+        if (sourceAlternative) sourceAlternative.hidden = false;
+      }
+      notify(msgFalhaFonte, true);
+      return;
+    }
+    const msgFalhaEmbed = String(playError?.message || "").trim()
+      || "Não foi possível iniciar esta fonte incorporada. Tente outra gravação.";
+    sourceStatus.textContent = msgFalhaEmbed;
+    notify(msgFalhaEmbed, true);
+  }
   } finally {
     if (request.isCurrent()) {
       pendingTrack = null;
       playerDock.setAttribute("aria-busy", "false");
+      if (playerDock?.dataset) delete playerDock.dataset.carregando;
+      if (currentTrack) {
+        restaurarRotuloDockDaFaixaAtual();
+      } else if (!dockEstavaVisivelAntes && playerDock) {
+        playerDock.hidden = true;
+      }
       atualizarGleamDoDock(false);
+      atualizarSpotlightTocando();
     }
   }
 }
@@ -10765,6 +11695,19 @@ for (const destino of destinosDeVolume({
   donoDoVolume.registrar(destino);
 }
 
+audio.addEventListener("loadstart", () => {
+  if (isYouTubeTrack() || isSpotifyTrack()) return;
+  audioAguardandoStream = true;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("playing", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("emptied", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
 audio.addEventListener("play", () => {
   if (isYouTubeTrack() || isSpotifyTrack() || !audioRequest?.isCurrent()) return;
   void barramentoAudio.retomar?.();
@@ -10778,7 +11721,11 @@ audio.addEventListener("play", () => {
   savePlaybackSession();
 });
 audio.addEventListener("pause", () => {
-  if (isYouTubeTrack() || isSpotifyTrack() || !audioRequest?.isCurrent()) return;
+  audioAguardandoStream = false;
+  if (isYouTubeTrack() || isSpotifyTrack() || !audioRequest?.isCurrent()) {
+    atualizarSpotlightTocando();
+    return;
+  }
   pintarOPlayDeTodos("play", "Continuar");
   marcarQueEstaTocando(false);
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
@@ -10958,6 +11905,8 @@ audio.addEventListener("waiting", () => {
   // (a faixa continua sozinha) ou rede caida. Nao da para distinguir AQUI —
   // entao nao se avisa nada. O aviso vem do `stalled`, que e mais teimoso.
   travadaPorRede = true;
+  audioAguardandoStream = true;
+  atualizarSpotlightTocando();
 });
 
 audio.addEventListener("stalled", () => {
@@ -11004,12 +11953,21 @@ window.addEventListener("online", () => {
 });
 
 audio.addEventListener("error", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
   if (isYouTubeTrack() || isSpotifyTrack() || !audioRequest?.isCurrent()) return;
+  if (pendingTrack) return;
   sourceStatus.textContent = currentTrack?.isLive
     ? "A rádio não respondeu ou usa um formato incompatível. Tente outra estação."
     : "A fonte de áudio não respondeu. Tente reproduzir novamente.";
+  if (currentTrack && !currentTrack.isLive) {
+    alternativeTrack = { item: currentTrack, sourceQueue: queueTracks, request: audioRequest };
+    if (sourceAlternative) sourceAlternative.hidden = false;
+  }
 });
 audio.addEventListener("ended", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
   if (isYouTubeTrack() || isSpotifyTrack() || !audioRequest?.isCurrent()) return;
 
   // =========================================================================
@@ -11058,7 +12016,22 @@ playerNext.addEventListener("click", () => playAdjacent(1));
 sourceAlternative.addEventListener("click", () => {
   const candidate = alternativeTrack;
   if (!candidate?.request.isCurrent()) return;
-  playTrack({ ...candidate.item, streamUrl: `resolve:${candidate.item.id}`, playbackType: "youtube-resolve", fullOnly: true }, candidate.sourceQueue);
+  const idAlt = candidate.item.id || candidate.item.remoteId || candidate.item.name;
+  const urlFalha = (typeof candidate.item.streamUrl === "string" && !candidate.item.streamUrl.startsWith("resolve:"))
+    ? candidate.item.streamUrl
+    : String(candidate.item._streamUrlQueFalhou ?? "");
+  playTrack(
+    {
+      ...candidate.item,
+      id: idAlt,
+      streamUrl: `resolve:${idAlt}`,
+      playbackType: "youtube-resolve",
+      fullOnly: true,
+      _tentouFallbackPublico: true,
+      _streamUrlQueFalhou: urlFalha,
+    },
+    candidate.sourceQueue
+  );
 });
 recordingUI = setupRecordingChoice({
   getTrack: () => recordingTarget ?? currentTrack,
@@ -11660,7 +12633,7 @@ playlistDelete?.addEventListener("click", () => {
 
 playlistPlay?.addEventListener("click", () => {
   const lista = acharLista(activeState.id);
-  const faixas = (lista?.faixas ?? []).filter((item) => item?.streamUrl);
+  const faixas = (lista?.faixas ?? []).filter(faixaPodeTocarOuResolver);
   if (faixas.length) playTrack(faixas[0], faixas);
 });
 
@@ -11719,11 +12692,88 @@ function aplicarFaixaDoMini() {
 window.addEventListener("resize", aplicarFaixaDoMini);
 aplicarFaixaDoMini();
 
-async function toggleMiniPlayer(force) {
-  miniPlayerEnabled = typeof force === "boolean" ? force : !miniPlayerEnabled;
-  if (miniPlayerEnabled && vitrine?.estaAberta?.()) {
-    alternarAVitrine();
+function vitrineEstaAbertaAgora() {
+  return Boolean(vitrine?.estaAberta?.()) || Boolean(vitrineEl && !vitrineEl.hidden);
+}
+
+function estudioVitrineEstaAbertoAgora() {
+  return Boolean((vtrEstudioCard && !vtrEstudioCard.hidden) || vitrineEl?.dataset?.estudio === "aberto");
+}
+
+function restaurarEstudioVitrineSalvo(deveAbrir) {
+  if (!vtrEstudioCard) return;
+  if (deveAbrir) {
+    if (vtrEstudioCard.hidden) {
+      if (typeof vtrEstudioToggle?.click === "function" && vtrEstudioToggle.getAttribute("aria-pressed") !== "true") {
+        vtrEstudioToggle.click();
+      } else {
+        if (typeof montarEstudioDaVitrine === "function") montarEstudioDaVitrine();
+        vtrEstudioCard.hidden = false;
+        if (vitrineEl) vitrineEl.dataset.estudio = "aberto";
+        vtrEstudioToggle?.setAttribute("aria-pressed", "true");
+        if (typeof sincronizarEstudioDaVitrine === "function") sincronizarEstudioDaVitrine();
+        if (typeof iniciarLoopEstudioVitrine === "function") iniciarLoopEstudioVitrine();
+      }
+    }
+  } else if (typeof fecharEstudioDaVitrine === "function") {
+    fecharEstudioDaVitrine();
   }
+}
+
+function sincronizarVitrineNaTrocaDoMini(estavaEmMini, ativoAgora, opcoes = {}) {
+  if (typeof invalidarDimensoesWaveform === "function") invalidarDimensoesWaveform();
+  if (typeof invalidarMedidasDoDisco === "function") invalidarMedidasDoDisco();
+  if (ativoAgora) {
+    if (!estavaEmMini || opcoes?.veioDaVitrine) {
+      const veioDaVitrine = Boolean(opcoes?.veioDaVitrine) || vitrineEstaAbertaAgora();
+      const cenaCapturada = typeof opcoes?.cena === "string" && ROTULOS_CENA_VITRINE[opcoes.cena]
+        ? opcoes.cena
+        : (ROTULOS_CENA_VITRINE[cenaVitrineAtual] ? cenaVitrineAtual : (vitrineEl?.dataset?.vitrineCena || "padrao"));
+      const estudioCapturado = typeof opcoes?.estudio === "boolean"
+        ? opcoes.estudio
+        : estudioVitrineEstaAbertoAgora();
+      salvarOrigemMiniVitrine(
+        veioDaVitrine
+          ? { aberta: true, cena: cenaCapturada, estudio: estudioCapturado }
+          : { aberta: false, cena: cenaCapturada, estudio: false }
+      );
+    }
+    if (vitrine?.estaAberta?.()) {
+      alternarAVitrine();
+    } else if (vitrineEl && !vitrineEl.hidden) {
+      vitrineEl.hidden = true;
+    }
+    return;
+  }
+
+  const origem = miniPlayerOrigemVitrine ?? lerOrigemMiniVitrine();
+  salvarOrigemMiniVitrine(null);
+  const forcarAbrir = opcoes?.abrirVitrineAoSair;
+  const deveAbrir = typeof forcarAbrir === "boolean" ? forcarAbrir : Boolean(origem?.aberta);
+  if (deveAbrir) {
+    if (origem?.aberta && origem.cena && typeof aplicarCenaVitrine === "function") {
+      aplicarCenaVitrine(origem.cena);
+    }
+    if (!vitrine?.estaAberta?.()) {
+      alternarAVitrine();
+    } else if (vitrineEl && vitrineEl.hidden) {
+      vitrineEl.hidden = false;
+    }
+    if (origem?.aberta) {
+      restaurarEstudioVitrineSalvo(Boolean(origem.estudio));
+    }
+  } else {
+    if (vitrine?.estaAberta?.()) {
+      alternarAVitrine();
+    } else if (vitrineEl && !vitrineEl.hidden) {
+      vitrineEl.hidden = true;
+    }
+  }
+}
+
+async function toggleMiniPlayer(force, opcoes = {}) {
+  const estavaEmMini = Boolean(miniPlayerEnabled);
+  miniPlayerEnabled = typeof force === "boolean" ? force : !miniPlayerEnabled;
   // **GUARDAR ANTES DE APLICAR.** Se o `setMiniPlayer` do Electron falhar (por
   // exemplo, numa versao sem essa ponte), **o estado do RENDERER ja esta
   // decidido** — e e ele que aplica o CSS. *Guardar depois de um `await` que
@@ -11735,6 +12785,7 @@ async function toggleMiniPlayer(force) {
   aplicarFaixaDoMini();
   miniPlayerToggle.setAttribute("aria-pressed", String(miniPlayerEnabled));
   mostrarIcone(miniPlayerToggle, miniPlayerEnabled ? "on" : "off");
+  sincronizarVitrineNaTrocaDoMini(estavaEmMini, miniPlayerEnabled, opcoes);
   try {
     await window.roquetifyDesktop?.setMiniPlayer?.(miniPlayerEnabled);
     if (miniPlayerEnabled && document.body.dataset.miniLayout && document.body.dataset.miniLayout !== "card") {
@@ -12780,6 +13831,8 @@ byId("vtr-fullscreen-toggle")?.addEventListener("click", () => {
   void alternarTelaCheiaReal();
 });
 byId("vtr-miniplayer-toggle")?.addEventListener("click", async () => {
+  const cenaAntes = cenaVitrineAtual;
+  const estudioAntes = estudioVitrineEstaAbertoAgora();
   try {
     if (document.body.dataset.telaCheia === "true") {
       const ponte = globalThis.roquetifyDesktop;
@@ -12792,14 +13845,15 @@ byId("vtr-miniplayer-toggle")?.addEventListener("click", async () => {
       }
     }
   } catch { /* segue */ }
-  if (vitrine?.estaAberta?.()) {
-    alternarAVitrine();
-  } else if (vitrineEl && !vitrineEl.hidden) {
-    vitrineEl.hidden = true;
-  }
-  await toggleMiniPlayer(true);
+  await toggleMiniPlayer(true, {
+    veioDaVitrine: true,
+    cena: cenaAntes,
+    estudio: estudioAntes,
+  });
 });
 document.addEventListener("fullscreenchange", () => {
+  invalidarMedidasDoDisco();
+  invalidarDimensoesWaveform();
   if (!globalThis.roquetifyDesktop?.janelaAcao) {
     atualizarUiTelaCheia(Boolean(document.fullscreenElement));
   }
@@ -13274,7 +14328,11 @@ document.addEventListener("keydown", (event) => {
   // o `Esc`.*
   } else if (event.key.toLowerCase() === "v" && !typing && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
-    alternarAVitrine();
+    if (miniPlayerEnabled) {
+      void toggleMiniPlayer(false, { abrirVitrineAoSair: true });
+    } else {
+      alternarAVitrine();
+    }
   // =========================================================================
   // 2026-10-25 — O `A` ABRE O PAINEL «AJUSTAR» — e SO' dentro da vitrine
   // =========================================================================
@@ -13531,14 +14589,12 @@ const FOLGA_DA_FILA_DE_VOLTAS = 4;
 
 /** **Le a duracao do giro do CSS** — *para os dois numeros nao divergirem.* */
 function duracaoDoGiroEmSegundos() {
+  if (duracaoDoGiroCacheS > 0) return duracaoDoGiroCacheS;
   const doCss = getComputedStyle(document.documentElement)
     .getPropertyValue("--disco-giro").trim();
   const seg = Number.parseFloat(doCss);
-  // *Se o CSS mudar de unidade ou de nome, cai no numero de ca' — e nao em `NaN`,
-  // que daria `animation-iteration-count: NaN` e **mataria a animacao em
-  // silencio**, que e' o defeito que este ficheiro ja' pagou duas vezes para
-  // aprender a evitar.*
-  return Number.isFinite(seg) && seg > 0 ? seg : DURACAO_DO_GIRO_S;
+  duracaoDoGiroCacheS = Number.isFinite(seg) && seg > 0 ? seg : DURACAO_DO_GIRO_S;
+  return duracaoDoGiroCacheS;
 }
 
 /** **Estende a fila de voltas enquanto houver musica.** */
@@ -14079,6 +15135,7 @@ function aplicarORecorteDaCapa() {
   // saber se esta' velho.*
   // =========================================================================
   ladoQueOPathTem = ladoDoRecorte;
+  invalidarMedidasDoDisco();
 }
 discoToggle?.addEventListener("click", () => {
   const i = MODOS_DO_DISCO.indexOf(modoDoDisco);
@@ -14151,6 +15208,8 @@ if (aroDaCapa && !observadorDaCapa && typeof globalThis.ResizeObserver === "func
 // um deles funcionava e o outro nao. Uso os dois.***
 // ===========================================================================
 function refazerOQueDependeDoTamanho() {
+  invalidarMedidasDoDisco();
+  invalidarDimensoesWaveform();
   // ***O `#301`/`#2565`:*** *uma so' porta para os dois consumidores — assim
   // nao ha' dois sitios a saber da mesma regra, e um deles a esquecer-se.
   try {
@@ -14233,6 +15292,7 @@ window.addEventListener("resize", refazerOQueDependeDoTamanho);
 // sobre um aro colapsado e' pior do que um vigia calado.*
 // ===========================================================================
 relogioDoTamanho = globalThis.setInterval?.(() => {
+  if (!vitrineEstaAbertaAgora()) return;
   const quadrado = aroDaCapa;
   if (!quadrado) return;
   const medida = Math.round(Math.max(quadrado.clientWidth, quadrado.clientHeight));
@@ -14394,49 +15454,56 @@ let observadorDoDisco = null;
  *
  * @returns {{logico: number, escala: number, bitmap: number, bitmapPorLogico: number}|null}
  */
+var cacheMedidasDoDisco = null;
+var medidasDoDiscoSujas = true;
+var dprMedidasDoDisco = 0;
+
+function invalidarMedidasDoDisco() {
+  medidasDoDiscoSujas = true;
+  cacheMedidasDoDisco = null;
+}
+
 function medidasDoDisco() {
   const c = visualizadorCanvas;
   if (!c) return null;
+  if (!vitrineEstaAbertaAgora()) {
+    cacheMedidasDoDisco = null;
+    medidasDoDiscoSujas = true;
+    return null;
+  }
+  const dprBruto = globalThis.devicePixelRatio || 1;
+  const tetoEscala = (typeof ehViewportCelular === "function" && ehViewportCelular()) ? 2 : 2;
+  const escalaAtual = Math.min(tetoEscala, dprBruto);
+  if (
+    !medidasDoDiscoSujas
+    && cacheMedidasDoDisco
+    && cacheMedidasDoDisco.logico > 0
+    && dprMedidasDoDisco === escalaAtual
+    && (!cacheMedidasDoDisco.dom || cacheMedidasDoDisco.dom.isConnected)
+  ) {
+    return cacheMedidasDoDisco;
+  }
   const r = c.getBoundingClientRect();
   const logico = Math.round(r.width);
   // **Zero nao e' um tamanho pequeno: e' a ausencia de medida.**
-  if (!logico) return null;
-  const escala = Math.min(2, globalThis.devicePixelRatio || 1);
+  if (!logico) {
+    cacheMedidasDoDisco = null;
+    medidasDoDiscoSujas = true;
+    return null;
+  }
+  const escala = escalaAtual;
   const bitmap = Math.round(logico * escala);
-  if (!bitmap) return null;
-  // =====================================================================
-  // 2026-10-27 — ***O CARTAO DO ARO: O CLIP E' A CAPA, E NAO O CANVAS***
-  // =====================================================================
-  // *MEDIDO na vitrine (`sondas/o-recorte-contra-a-capa-real.mjs`):*
-  //
-  //     canvas ....... `475x475`     <- *o que o `getBoundingClientRect` da'*
-  //     capa ......... `389x389`     -> `43 px` de margem em cada lado
-  //
-  //     tinta FORA do disco .... `    0 px`      *nada se ve'*
-  //     tinta DENTRO do disco .. `45.792 px`     *tudo debaixo da capa*
-  //
-  // ***E a conta explica as duas riscas amarelas do print:***
-  //
-  //     o disco do recorte .. `475 * 0,985` -> raio `234`
-  //     a capa real ......... `389`         -> raio `194,5`
-  //
-  // *A tinta entre `194,5` e `234` esta' **debaixo da capa** e **fora do
-  // buraco**; e a que passa de `234` so' tem `3,5 px` ate' a borda do canvas.*
-  //
-  // **A cura: o desenho tem de saber o lado do ARO.** *O elemento e' o
-  // `.vitrine-capa-aro` — *o mesmo que recebe o `clip-path` do CSS, e que o
-  // `styles.css:7421` define como `81,9 %` do disco.*
-  //
-  // *E o `tela()` do `visualizador-runtime` entrega-o ao `desenhar`, que o usa
-  // como lado do buraco no `clip(fora, 'evenodd')`.*
-  // =====================================================================
+  if (!bitmap) {
+    cacheMedidasDoDisco = null;
+    medidasDoDiscoSujas = true;
+    return null;
+  }
   const aro = c.closest('.vitrine-disco')?.querySelector('.vitrine-capa-aro');
   const ladoDoAro = aro ? Math.round(aro.getBoundingClientRect().width) : null;
-  // ***E o ELEMENTO, para o pulso nos graves.***
-  // *O runtime escreve `--pulso` no `style` deste no', e o CSS aplica
-  // `transform: scale(var(--pulso, 1))`.* *Sem o elemento, o `--pulso` nao tem
-  // onde ser escrito.*
-  return { logico, escala, bitmap, bitmapPorLogico: bitmap / logico, ladoDoAro, dom: aro ?? null };
+  dprMedidasDoDisco = escala;
+  cacheMedidasDoDisco = { logico, escala, bitmap, bitmapPorLogico: bitmap / logico, ladoDoAro, dom: aro ?? null };
+  medidasDoDiscoSujas = false;
+  return cacheMedidasDoDisco;
 }
 
 /**
@@ -14787,39 +15854,16 @@ function aplicarOVisualizador() {
     // de ontem e' um defeito de um quadro, enquanto um `464` inventado e' um
     // defeito para sempre.*
     // =======================================================================
+    invalidarMedidasDoDisco();
     aplicarAsMedidasDoDisco(medidasDoDisco());
-    // =======================================================================
-    // 2026-10-25 — E O BUFFER PASSA A SEGUIR O DISCO SOZINHO
-    // =======================================================================
-    // ***O operador:*** *«o equalizador deve se adaptar automaticamente ao
-    // tamanho do disco. Se o disco aumentar ou diminuir, o equalizador deve
-    // acompanhar proporcionalmente»* — *e depois, com a dica certa:*
-    //
-    //     «use ResizeObserver para acompanhar as mudancas no tamanho do disco
-    //      e, caso esteja usando Canvas, atualize suas dimensoes reais, a
-    //      escala e o centro de desenho sempre que o container mudar.»
-    //
-    // ***E ele estava a ver o buraco:*** *este bloco — que ja' esta' CERTO (le o
-    // `rect` e o `devicePixelRatio`) — **so' corria quando a preferencia
-    // mudava** (`aplicarOVisualizador` nos botoes e no arranque).* **Se a janela
-    // fosse redimensionada, ou a vitrine fosse de desktop para 360 px, o `rect`
-    // mudava e o buffer ficava no tamanho antigo** — *todas as barras saiam
-    // borradas ou cortadas, e ninguem sabia por que.*
-    //
-    // **O `ResizeObserver` fecha isso:** *ele dispara quando o elemento muda de
-    // tamanho, **independentemente de quem mudou** (janela, tema, `46vh`, o
-    // painel a abrir).* E `observe` e' idempotente para o mesmo elemento —
-    // *observar duas vezes o mesmo alvo nao duplica o aviso.*
-    // =======================================================================
     if (!observadorDoDisco && typeof globalThis.ResizeObserver === "function") {
       observadorDoDisco = new globalThis.ResizeObserver(() => {
-        // ***E o observador passa a usar a MESMA fonte.*** *Antes ele tinha a
-        // sua propria copia da conta — *e uma copia que descartava um
-        // redimensionamento quando o alvo calhava de coincidir com o bitmap.*
-        // *Agora nao ha' duas contas: ha' uma.*
+        invalidarMedidasDoDisco();
         aplicarAsMedidasDoDisco(medidasDoDisco());
       });
       observadorDoDisco.observe(visualizadorCanvas);
+      const aroObservado = visualizadorCanvas.closest(".vitrine-disco")?.querySelector(".vitrine-capa-aro");
+      if (aroObservado) observadorDoDisco.observe(aroObservado);
     }
   }
   pintarOsBotoesDoVisualizador();
@@ -15026,9 +16070,13 @@ function lerAsCoresDaCapa() {
 /** **Pinta um quadro do campo** — *os `64x64` que o CSS amplia.* */
 function pintarOCampoFluido(agoraMs) {
   if (!campoCtx || !campoCanvas) return false;
-  // ***A mesma taxa do anel:*** *`30 Hz`, e nao `60` — *o olho nao distingue, e
-  // *o `fBm` custa.*
-  if (agoraMs - campoUltimoQuadro < INTERVALO_MS) return false;
+  // ***No desktop: `30 Hz` (`INTERVALO_MS`). No celular (`<= 760px` ou paisagem touch):
+  // `~15 Hz` (`INTERVALO_MS * 2`), cortando pela metade os uploads `putImageData` e a
+  // recomposicao do blur de fundo na GPU mobile sem alterar o contrato do `ligarOCampoFluido`.***
+  const intervaloCampo = (typeof ehViewportCelular === "function" && ehViewportCelular())
+    ? INTERVALO_MS * 2
+    : INTERVALO_MS;
+  if (campoUltimoQuadro && (agoraMs - campoUltimoQuadro) < intervaloCampo) return false;
   const dt = campoUltimoQuadro ? (agoraMs - campoUltimoQuadro) / 1000 : 1 / 30;
   campoUltimoQuadro = agoraMs;
 
@@ -15147,8 +16195,11 @@ function pintarOCampoFluido(agoraMs) {
 // como dependencia (para os testes poderem injecta-la); o `app.js` e' quem
 // pergunta ao sistema.*
 // ===========================================================================
+function consultaMovimentoReduzido() {
+  return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+}
 function movimentoReduzido() {
-  return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+  return consultaMovimentoReduzido()?.matches === true;
 }
 
 // **E ele so corre quando a vitrine esta aberta** - *nao ha razao para gastar
@@ -15252,6 +16303,7 @@ const visualizador = criarVisualizador({
   // ***As TRES condicoes:*** *ligado + vitrine aberta + musica TOCANDO.*
   estaTocando: () => !audio.paused && !audio.ended,
   estaVisivel: () => Boolean(vitrine?.estaAberta?.()),
+  corDoTema: () => lerCorMarcaCacheada(),
   // =========================================================================
   // 2026-10-26 — ***E O MOVIMENTO REDUZIDO PARA O LACO (`§8`)***
   // =========================================================================
@@ -15781,6 +16833,19 @@ vtrVisualLigar?.addEventListener("click", () => {
 // *E o `pause` nao o desliga: o `AnalyserNode` fica, e os bytes e' que ficam a
 // zero — que e' o que faz as barras assentarem em vez de desaparecerem.*
 // ===========================================================================
+audio.addEventListener("loadstart", () => {
+  if (isYouTubeTrack() || isSpotifyTrack()) return;
+  audioAguardandoStream = true;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("playing", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("emptied", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
 audio.addEventListener("play", () => {
   pendurarOVisualizadorNoGrafo();
   visualizador.sincronizar();
@@ -15863,6 +16928,8 @@ function alternarAVitrine() {  if (!vitrine) return;
     if (typeof fecharEstudioDaVitrine === "function") fecharEstudioDaVitrine();
     vitrine.fechar();
   } else vitrine.abrir();
+  invalidarMedidasDoDisco();
+  invalidarDimensoesWaveform();
   // **E o `aria-pressed` reflete o estado**, para o leitor de tela saber.
   vitrineToggle?.setAttribute("aria-pressed", vitrine.estaAberta() ? "true" : "false");
   // **E os controles da vitrine se alinham com os do dock** - *senao ela abriria
@@ -15954,11 +17021,14 @@ function alternarAVitrine() {  if (!vitrine) return;
     campoUltimoQuadro = 0;
     ligarOCampoFluido();
     pintarWaveforms();
+    sincronizarAnimacaoDaBarraOndulada();
     agendarIdleCinemaVitrine();
   } else {
     desligarOCampoFluido();
     cancelarIdleCinemaVitrine();
     if (typeof fecharEstudioDaVitrine === "function") fecharEstudioDaVitrine();
+    pintarWaveforms();
+    sincronizarAnimacaoDaBarraOndulada();
   }
   // =========================================================================
   // E O \data-campo\ — que eu escrevi no CSS E ESQUECI DE POR AQUI
@@ -15992,7 +17062,13 @@ function alternarAVitrine() {  if (!vitrine) return;
   // =========================================================================
   document.body.dataset.campo = vitrine.estaAberta() ? "ligado" : "desligado";
 }
-vitrineToggle?.addEventListener("click", alternarAVitrine);
+vitrineToggle?.addEventListener("click", () => {
+  if (miniPlayerEnabled) {
+    void toggleMiniPlayer(false, { abrirVitrineAoSair: true });
+    return;
+  }
+  alternarAVitrine();
+});
 
 // ===========================================================================
 // AS QoL DO CELULAR — long-press, «...» e tocar no mini-player
@@ -17135,17 +18211,8 @@ async function carregarBibliotecaLocalPC() {
         return;
       }
       registarItens(faixas);
-      listEl.replaceChildren(...faixas.map((faixa, idx) => {
-        const row = makeTrackRow(faixa, idx);
-        const btnIdx = row.querySelector(".track-index");
-        if (btnIdx) {
-          const novoBtn = btnIdx.cloneNode(true);
-          novoBtn.addEventListener("click", () => tocarFaixaDeLista(faixa, faixas));
-          btnIdx.replaceWith(novoBtn);
-        }
-        row.addEventListener("dblclick", () => tocarFaixaDeLista(faixa, faixas));
-        return row;
-      }));
+      listEl.replaceChildren(...faixas.map((faixa, idx) => makeTrackRow(faixa, idx, faixas)));
+      atualizarSpotlightTocando();
     }
   } catch {
     // Em ambiente sem servidor local, oculta silenciosamente o painel local.
@@ -19044,6 +20111,8 @@ function aplicarCenaVitrine(cena) {
   if (vtrEl) vtrEl.dataset.vitrineCena = cenaVitrineAtual;
   if (vtrCenaToggle) vtrCenaToggle.textContent = ROTULOS_CENA_VITRINE[cenaVitrineAtual];
   salvarCenaVitrine(localStorage, cenaVitrineAtual);
+  invalidarMedidasDoDisco();
+  invalidarDimensoesWaveform();
   if (cenaVitrineAtual === "cinema") agendarIdleCinemaVitrine();
   else cancelarIdleCinemaVitrine();
 }
@@ -19088,7 +20157,19 @@ function atualizarSpotlightTocando() {
   for (const el of document.querySelectorAll(".album-card[data-item-id], .home-cartao[data-item-id]")) {
     el.classList.toggle("is-playing", Boolean(idAtual) && el.dataset.itemId === idAtual);
   }
+  for (const antiga of [...linhasComAnimacaoAtiva]) {
+    if (!antiga.isConnected) pausarAnimacoesMiniaturaDaLinha(antiga);
+  }
+  for (const linha of document.querySelectorAll(".track-row[data-item-id], .library-row[data-item-id]")) {
+    aplicarEstadoVisualNaLinha(linha);
+  }
 }
+
+try {
+  consultaMovimentoReduzido()?.addEventListener?.("change", () => {
+    atualizarSpotlightTocando();
+  });
+} catch { /* matchMedia indisponivel */ }
 
 function vincularHoverWaveform(trilhaEl, tooltipEl) {
   if (!trilhaEl || !tooltipEl) return;
@@ -19167,7 +20248,7 @@ function construirCatalogoDeComandos() {
       },
     }),
     { id: "acao:shuffle", categoria: "Reprodução", titulo: shuffleEnabled ? "Desativar ordem aleatória (restaurar fila)" : "Ativar ordem aleatória (Fisher-Yates)", executar: () => playerShuffle?.click() },
-    { id: "acao:vitrine", categoria: "Visual", titulo: "Abrir ou fechar Vitrine em tela cheia", atalho: "V", executar: () => alternarAVitrine() },
+    { id: "acao:vitrine", categoria: "Visual", titulo: "Abrir ou fechar Vitrine em tela cheia", atalho: "V", executar: () => { if (miniPlayerEnabled) void toggleMiniPlayer(false, { abrirVitrineAoSair: true }); else alternarAVitrine(); } },
     { id: "acao:cena-vitrine", categoria: "Visual", titulo: `Alternar cena da Vitrine (${ROTULOS_CENA_VITRINE[cenaVitrineAtual]})`, atalho: "C", executar: () => alternarCenaDaVitrine() },
     { id: "acao:estudio-vitrine", categoria: "Estúdio", titulo: "Estúdio Glass na Vitrine (EQ + Espectro + Velocidade/Tom)", atalho: "E", executar: () => { if (!vitrine?.estaAberta?.()) alternarAVitrine(); byId("vtr-estudio-toggle")?.click(); } },
     { id: "acao:exportar-lrc", categoria: "Estúdio", titulo: "Baixar letra sincronizada (.lrc)", executar: () => byId("lyrics-export-lrc")?.click() },
@@ -19393,6 +20474,19 @@ toolsPreservesPitch?.addEventListener("change", () => {
 audio.addEventListener("loadedmetadata", () => {
   aplicarVelocidadeETomNoAudio(audio, tempoPitchEstado);
 });
+audio.addEventListener("loadstart", () => {
+  if (isYouTubeTrack() || isSpotifyTrack()) return;
+  audioAguardandoStream = true;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("playing", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
+audio.addEventListener("emptied", () => {
+  audioAguardandoStream = false;
+  atualizarSpotlightTocando();
+});
 audio.addEventListener("play", () => {
   aplicarVelocidadeETomNoAudio(audio, tempoPitchEstado);
 });
@@ -19427,7 +20521,7 @@ function desenharCanvasDoEstudio(dtMs = INTERVALO_MS) {
   vtrEstudioPicos = atualizarPicosHold(bandasAtuais, vtrEstudioPicos, dtMs);
   const tema = document.documentElement?.dataset?.theme ?? "";
   const temaClaro = tema === "hazy" || tema === "paper" || tema === "mint";
-  const corMarca = (getComputedStyle?.(document.documentElement)?.getPropertyValue("--brand") || "").trim() || "#1ed760";
+  const corMarca = lerCorMarcaCacheada();
   desenharCurvaEEspectroEQ(vtrEqCanvas, {
     bandas: bandasAtuais,
     picos: vtrEstudioPicos,
@@ -19672,6 +20766,7 @@ montarEstudioDaVitrine();
 sincronizarEstudioDaVitrine();
 document.addEventListener("visibilitychange", () => {
   sincronizarAnimacaoDaBarraOndulada();
+  atualizarSpotlightTocando();
   if (document.hidden) {
     desligarOCampoFluido();
     pararLoopEstudioVitrine();
@@ -19757,3 +20852,211 @@ if (typeof window !== "undefined") {
     return false;
   };
 }
+
+const BOOT_SPLASH_STORAGE_KEY = "roquetify:abertura-inicial:v1";
+
+function mostrarSplashAberturaRoquetify(opcoes = {}) {
+  const { duracaoMs = 520, forcar = false, texto } = opcoes || {};
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const ua = String(nav?.userAgent ?? "");
+  if (!forcar && (Boolean(nav?.webdriver) || /RoquetifyAndroid/i.test(ua))) {
+    return null;
+  }
+  if (!document?.body || typeof document.createElement !== "function") {
+    return null;
+  }
+
+  const anterior = document.getElementById("roquetify-boot-splash");
+  if (anterior) anterior.remove();
+
+  let primeiraAbertura = false;
+  try {
+    primeiraAbertura = !localStorage?.getItem?.(BOOT_SPLASH_STORAGE_KEY);
+    localStorage?.setItem?.(BOOT_SPLASH_STORAGE_KEY, "1");
+  } catch { /* armazenamento opcional */ }
+
+  const legenda = typeof texto === "string" && texto.trim()
+    ? texto.trim()
+    : (primeiraAbertura ? "Preparando seu palco musical…" : "Sintonizando seu palco musical…");
+
+  const raiz = document.createElement("div");
+  raiz.id = "roquetify-boot-splash";
+  raiz.className = "roquetify-boot-splash";
+  raiz.setAttribute("aria-hidden", "true");
+  raiz.style.pointerEvents = "none";
+
+  const card = document.createElement("div");
+  card.className = "roquetify-boot-card";
+
+  const emblema = document.createElement("div");
+  emblema.className = "roquetify-boot-emblema";
+
+  const barras = [];
+  for (let i = 0; i < 5; i += 1) {
+    const barra = document.createElement("span");
+    barra.className = "roquetify-boot-barra";
+    emblema.append(barra);
+    barras.push(barra);
+  }
+
+  const titulo = document.createElement("p");
+  titulo.className = "roquetify-boot-titulo";
+  titulo.textContent = "Roquetify";
+
+  const subtitulo = document.createElement("p");
+  subtitulo.className = "roquetify-boot-subtitulo";
+  subtitulo.textContent = legenda;
+
+  const trilha = document.createElement("div");
+  trilha.className = "roquetify-boot-trilha";
+  const capsula = document.createElement("span");
+  capsula.className = "roquetify-boot-capsula";
+  trilha.append(capsula);
+
+  card.append(emblema, titulo, subtitulo, trilha);
+  raiz.append(card);
+  document.body.append(raiz);
+
+  const reduzido = typeof movimentoReduzido === "function" && movimentoReduzido();
+  const animacoes = [];
+
+  if (!reduzido) {
+    if (typeof emblema.animate === "function") {
+      try {
+        const animEmblema = emblema.animate(
+          [
+            { opacity: 0, transform: "scale(0.78)" },
+            { opacity: 1, transform: "scale(1.04)", offset: 0.72 },
+            { opacity: 1, transform: "scale(1)" },
+          ],
+          {
+            duration: 440,
+            iterations: 1,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            fill: "both",
+          }
+        );
+        if (animEmblema) animacoes.push(animEmblema);
+      } catch { /* WAAPI indisponivel */ }
+    }
+
+    const perfisOnda = [
+      ["scaleY(0.48)", "scaleY(1.16)", "scaleY(0.62)", "scaleY(1)"],
+      ["scaleY(0.62)", "scaleY(1.22)", "scaleY(0.46)", "scaleY(1)"],
+      ["scaleY(0.44)", "scaleY(1.18)", "scaleY(0.68)", "scaleY(1)"],
+      ["scaleY(0.66)", "scaleY(1.20)", "scaleY(0.50)", "scaleY(1)"],
+      ["scaleY(0.52)", "scaleY(1.15)", "scaleY(0.60)", "scaleY(1)"],
+    ];
+    barras.forEach((barra, idx) => {
+      if (typeof barra.animate !== "function") return;
+      try {
+        const animBarra = barra.animate(
+          [
+            { transform: perfisOnda[idx][0], opacity: 0.76 },
+            { transform: perfisOnda[idx][1], opacity: 1 },
+            { transform: perfisOnda[idx][2], opacity: 0.82 },
+            { transform: perfisOnda[idx][3], opacity: 0.96 },
+          ],
+          {
+            duration: 440,
+            delay: idx * 70,
+            iterations: 3,
+            easing: "ease-in-out",
+          }
+        );
+        if (animBarra) animacoes.push(animBarra);
+      } catch { /* WAAPI indisponivel */ }
+    });
+
+    if (typeof capsula.animate === "function") {
+      try {
+        const animCapsula = capsula.animate(
+          [
+            { transform: "translateX(-62px)", opacity: 0.55 },
+            { transform: "translateX(150px)", opacity: 1 },
+          ],
+          {
+            duration: 560,
+            iterations: 2,
+            easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          }
+        );
+        if (animCapsula) animacoes.push(animCapsula);
+      } catch { /* WAAPI indisponivel */ }
+    }
+  }
+
+  let encerrado = false;
+  let timerAuto = null;
+  let promessaSaida = null;
+
+  const limparNoFinal = () => {
+    for (const a of animacoes) {
+      try { a?.cancel?.(); } catch { /* segue */ }
+    }
+    animacoes.length = 0;
+    try { raiz.remove(); } catch { /* segue */ }
+  };
+
+  const encerrar = () => {
+    if (encerrado) return promessaSaida;
+    encerrado = true;
+    if (timerAuto !== null) {
+      clearTimeout(timerAuto);
+      timerAuto = null;
+    }
+    if (!reduzido && typeof raiz.animate === "function") {
+      try {
+        const saida = raiz.animate(
+          [
+            { opacity: 1, transform: "scale(1)" },
+            { opacity: 0, transform: "scale(1.04)" },
+          ],
+          {
+            duration: 340,
+            iterations: 1,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            fill: "forwards",
+          }
+        );
+        if (saida?.finished && typeof saida.finished.then === "function") {
+          promessaSaida = saida.finished.then(limparNoFinal, limparNoFinal);
+          return promessaSaida;
+        }
+        promessaSaida = new Promise((resolve) => {
+          setTimeout(() => {
+            limparNoFinal();
+            resolve();
+          }, 345);
+        });
+        return promessaSaida;
+      } catch {
+        limparNoFinal();
+        promessaSaida = Promise.resolve();
+        return promessaSaida;
+      }
+    }
+    limparNoFinal();
+    promessaSaida = Promise.resolve();
+    return promessaSaida;
+  };
+
+  const espera = Math.max(0, Number(duracaoMs) || 520);
+  timerAuto = setTimeout(() => {
+    void encerrar();
+  }, espera);
+
+  return {
+    elemento: raiz,
+    barras,
+    animacoes,
+    reduzido,
+    legenda,
+    encerrar,
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.__roquetifyMostrarSplashAbertura = mostrarSplashAberturaRoquetify;
+}
+mostrarSplashAberturaRoquetify();

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Android 12+ SplashScreen 288dp canvas (192dp visible circle centered at 144,144). -->
+    <!-- Soft pulsing emerald halo around the 92x92 squircle (98..190) -->
+    <group
+        android:name="halo_group"
+        android:pivotX="144"
+        android:pivotY="144">
+        <path
+            android:name="halo_ring"
+            android:strokeColor="#381ED760"
+            android:strokeWidth="1.6"
+            android:strokeAlpha="0.55"
+            android:pathData="M124,93L164,93A31,31 0 0,1 195,124L195,164A31,31 0 0,1 164,195L124,195A31,31 0 0,1 93,164L93,124A31,31 0 0,1 124,93Z" />
+    </group>
+
+    <!-- 92dp x 92dp dark-glass squircle (x=98..190, y=98..190, rx=26) matching TelaAberturaAnimada -->
+    <path
+        android:fillColor="#101521"
+        android:strokeColor="#541ED760"
+        android:strokeWidth="1.5"
+        android:pathData="M124,98L164,98A26,26 0 0,1 190,124L190,164A26,26 0 0,1 164,190L124,190A26,26 0 0,1 98,164L98,124A26,26 0 0,1 124,98Z" />
+
+    <!-- 5 rounded pill soundbars (width=8.2, r=4.1, centers at 119.6, 131.8, 144.0, 156.2, 168.4) -->
+    <!-- Bar 0: center 119.6 (115.5..123.7), base height 19.2 (y=134.4..153.6, yArc=138.5..149.5) -->
+    <group
+        android:name="bar_0"
+        android:pivotX="119.6"
+        android:pivotY="144">
+        <path
+            android:fillColor="#1ED760"
+            android:pathData="M115.5,138.5A4.1,4.1 0 0,1 123.7,138.5L123.7,149.5A4.1,4.1 0 0,1 115.5,149.5Z" />
+    </group>
+
+    <!-- Bar 1: center 131.8 (127.7..135.9), base height 32.0 (y=128.0..160.0, yArc=132.1..155.9) -->
+    <group
+        android:name="bar_1"
+        android:pivotX="131.8"
+        android:pivotY="144">
+        <path
+            android:fillColor="#2CE36D"
+            android:pathData="M127.7,132.1A4.1,4.1 0 0,1 135.9,132.1L135.9,155.9A4.1,4.1 0 0,1 127.7,155.9Z" />
+    </group>
+
+    <!-- Bar 2: center 144.0 (139.9..148.1), base height 44.0 (y=122.0..166.0, yArc=126.1..161.9) -->
+    <group
+        android:name="bar_2"
+        android:pivotX="144.0"
+        android:pivotY="144">
+        <path
+            android:fillColor="#5BF494"
+            android:pathData="M139.9,126.1A4.1,4.1 0 0,1 148.1,126.1L148.1,161.9A4.1,4.1 0 0,1 139.9,161.9Z" />
+    </group>
+
+    <!-- Bar 3: center 156.2 (152.1..160.3), base height 26.8 (y=130.6..157.4, yArc=134.7..153.3) -->
+    <group
+        android:name="bar_3"
+        android:pivotX="156.2"
+        android:pivotY="144">
+        <path
+            android:fillColor="#2CE36D"
+            android:pathData="M152.1,134.7A4.1,4.1 0 0,1 160.3,134.7L160.3,153.3A4.1,4.1 0 0,1 152.1,153.3Z" />
+    </group>
+
+    <!-- Bar 4: center 168.4 (164.3..172.5), base height 16.4 (y=135.8..152.2, yArc=139.9..148.1) -->
+    <group
+        android:name="bar_4"
+        android:pivotX="168.4"
+        android:pivotY="144">
+        <path
+            android:fillColor="#1ED760"
+            android:pathData="M164.3,139.9A4.1,4.1 0 0,1 172.5,139.9L172.5,148.1A4.1,4.1 0 0,1 164.3,148.1Z" />
+    </group>
+</vector>

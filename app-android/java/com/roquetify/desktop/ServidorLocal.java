@@ -44,6 +44,9 @@ final class ServidorLocal {
     private final AssetManager assets;
     private ServerSocket servidor;
     private Thread laco;
+    private final Object oauth4173Lock = new Object();
+    private volatile ServerSocket servidorOAuth4173;
+    private Thread lacoOAuth4173;
     private volatile boolean aCorrer;
     volatile int porta;
 
@@ -118,6 +121,36 @@ final class ServidorLocal {
                     return size() > 128;
                 }
             };
+
+    private static final long CACHE_LETRA_TTL_MS = 6L * 60L * 60L * 1000L;
+    private static final long CACHE_LETRA_NEGATIVO_TTL_MS = 90L * 1000L;
+    private static final Map<String, EntradaCacheJson> cacheLetras =
+            new java.util.LinkedHashMap<String, EntradaCacheJson>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, EntradaCacheJson> eldest) {
+                    return size() > 256;
+                }
+            };
+
+    static void limparCacheLetrasParaTestes() {
+        synchronized (cacheLetras) {
+            cacheLetras.clear();
+        }
+    }
+
+    private static final long URL_AUDIO_CACHE_TTL_MS = 90L * 1000L;
+    private static final class UrlAudioCacheada {
+        final String url;
+        final String ua;
+        final long expiraEm;
+        UrlAudioCacheada(String url, String ua, long expiraEm) {
+            this.url = url;
+            this.ua = ua;
+            this.expiraEm = expiraEm;
+        }
+    }
+    private final Map<String, UrlAudioCacheada> cacheUrlAudio =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     // *O `Context` da app, guardado â€” *a `Downloads.gravar` precisa dele para
     // falar com o `ContentResolver`.*
@@ -306,24 +339,36 @@ final class ServidorLocal {
 
     int porta() { return porta; }
 
+    private static ServerSocket abrirServerSocketLoopback(int portaDesejada, InetAddress loopback) throws IOException {
+        ServerSocket ss = new ServerSocket();
+        try {
+            ss.setReuseAddress(true);
+            ss.bind(new java.net.InetSocketAddress(loopback, portaDesejada), 128);
+            return ss;
+        } catch (IOException e) {
+            try { ss.close(); } catch (IOException ignored) { }
+            throw e;
+        }
+    }
+
     int arrancar() {
         if (aCorrer) return porta;
         try {
             // =================================================================
-            // PORTA FIXA 4173 -> FALLBACK 4174 -> FALLBACK 0
+            // PORTA FIXA 4173 -> FALLBACK 4174 -> FALLBACK 0 (COM SO_REUSEADDR)
             // =================================================================
             // Impede que o Android Lite zere localStorage/IndexedDB a cada abertura
-            // e estabiliza o redirect_uri OAuth (http://127.0.0.1:4173/api/...).
+            // e estabiliza o redirect_uri OAuth (http://127.0.0.1:4173/login e /api/...).
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
             try {
-                servidor = new ServerSocket(4173, 128, loopback);
+                servidor = abrirServerSocketLoopback(4173, loopback);
             } catch (java.net.BindException e4173) {
                 android.util.Log.w(TAG, "porta 4173 ocupada, tentando 4174: " + e4173.getMessage());
                 try {
-                    servidor = new ServerSocket(4174, 128, loopback);
+                    servidor = abrirServerSocketLoopback(4174, loopback);
                 } catch (java.net.BindException e4174) {
                     android.util.Log.w(TAG, "porta 4174 ocupada, usando porta aleatoria: " + e4174.getMessage());
-                    servidor = new ServerSocket(0, 128, loopback);
+                    servidor = abrirServerSocketLoopback(0, loopback);
                 }
             }
             porta = servidor.getLocalPort();
@@ -343,9 +388,84 @@ final class ServidorLocal {
     void parar() {
         aCorrer = false;
         pararLanSyncHostInterno();
+        fecharEscutaOAuth4173();
         try { if (servidor != null) servidor.close(); } catch (IOException ignored) { }
         servidor = null;
         porta = 0;
+    }
+
+    /**
+     * Garante um listener temporario em 127.0.0.1:4173 quando o servidor principal
+     * arrancou numa porta de fallback (!= 4173) e o Spotify OAuth built-in exige
+     * a porta registada 4173 (`http://127.0.0.1:4173/login`).
+     */
+    boolean garantirEscutaOAuth4173() {
+        if (porta == 4173) return true;
+        if (!aCorrer) return false;
+        synchronized (oauth4173Lock) {
+            if (servidorOAuth4173 != null && !servidorOAuth4173.isClosed()) {
+                return true;
+            }
+            try {
+                final ServerSocket ss = abrirServerSocketLoopback(4173, InetAddress.getByName("127.0.0.1"));
+                servidorOAuth4173 = ss;
+                lacoOAuth4173 = new Thread(() -> {
+                    while (aCorrer && !ss.isClosed()) {
+                        try {
+                            Socket cliente = ss.accept();
+                            Thread t = new Thread(() -> tratar(cliente), "roquetify-oauth4173-req");
+                            t.setDaemon(true);
+                            t.start();
+                        } catch (IOException e) {
+                            if (aCorrer && !ss.isClosed()) {
+                                android.util.Log.w(TAG, "accept oauth 4173: " + e.getMessage());
+                            }
+                        }
+                    }
+                }, "roquetify-oauth-4173");
+                lacoOAuth4173.setDaemon(true);
+                lacoOAuth4173.start();
+                android.util.Log.i(TAG, "listener auxiliar Spotify OAuth ativo em http://127.0.0.1:4173");
+                return true;
+            } catch (IOException e) {
+                android.util.Log.w(TAG, "nao foi possivel abrir listener auxiliar 4173: " + e.getMessage());
+                return false;
+            }
+        }
+    }
+
+    void fecharEscutaOAuth4173() {
+        synchronized (oauth4173Lock) {
+            ServerSocket ss = servidorOAuth4173;
+            servidorOAuth4173 = null;
+            lacoOAuth4173 = null;
+            if (ss != null) {
+                try { ss.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    private void agendarFechoOAuth4173SeOcioso() {
+        if (servidorOAuth4173 == null) return;
+        Thread t = new Thread(() -> {
+            try { Thread.sleep(15000L); } catch (InterruptedException ignored) { return; }
+            spLimparExpirados();
+            if (spPendentes.isEmpty()) {
+                fecharEscutaOAuth4173();
+            }
+        }, "roquetify-oauth4173-close");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    int portaCallbackSpotifyPara(String clientId, boolean iniciarEscutaSeNecessario) {
+        if (porta == 4173) return 4173;
+        if (clientId != null && SPOTIFY_DESKTOP_PKCE_CLIENT_ID.equalsIgnoreCase(clientId.trim())) {
+            ServerSocket aux = servidorOAuth4173;
+            if (aux != null && !aux.isClosed()) return 4173;
+            if (iniciarEscutaSeNecessario && garantirEscutaOAuth4173()) return 4173;
+        }
+        return porta;
     }
 
     private void atender() {
@@ -383,8 +503,13 @@ final class ServidorLocal {
             OutputStream saida = s.getOutputStream();
             android.util.Log.i(TAG, metodo + " " + alvo);
 
-            if (alvo.startsWith("/api/")) {
-                responderApi(alvo, metodo, cabecalhos, entrada, saida);
+            if (alvo.startsWith("/api/")
+                    || alvo.equals("/login")
+                    || alvo.startsWith("/login?")
+                    || alvo.startsWith("/login#")) {
+                int hashIdx = alvo.indexOf('#');
+                String alvoApi = hashIdx >= 0 ? alvo.substring(0, hashIdx) : alvo;
+                responderApi(alvoApi, metodo, cabecalhos, entrada, saida);
             } else {
                 String caminho = alvo;
                 int q = caminho.indexOf('?');
@@ -424,6 +549,7 @@ final class ServidorLocal {
         String limpo = semQuery.replace("..", "").replace("\\", "/");
         while (limpo.startsWith("/")) limpo = limpo.substring(1);
         if (limpo.isEmpty()) limpo = "index.html";
+        if ("favicon.ico".equalsIgnoreCase(limpo)) limpo = "icons/roquetify.svg";
         byte[] corpo = null;
         boolean veioDoOta = false;
         java.io.File arqOta = obterArquivoOtaAndroid(limpo);
@@ -440,6 +566,12 @@ final class ServidorLocal {
             // `assets/` do apk -- *logo o caminho aqui e' so' o relativo.*
             // *A primeira versao usava `"assets/" + limpo` e dava **404 em tudo**
             // (medido: `/`, `/styles.css`, `/src/app.js` -> 404).*
+            if (assets == null) {
+                byte[] erro = ("nao encontrado: " + limpo).getBytes(StandardCharsets.UTF_8);
+                cabecalho(saida, "404 Not Found", "text/plain; charset=utf-8", erro.length);
+                saida.write(erro);
+                return;
+            }
             try (InputStream in = assets.open(limpo)) {
                 corpo = lerTudo(in);
             } catch (IOException naoExiste) {
@@ -1083,6 +1215,27 @@ final class ServidorLocal {
         //
         // *Agora e' proxy: pede-se ao googlevideo com um Range FECHADO, e os
         // bytes vem por aqui -- **mesma origem**, sem ORB, sem preflight.*
+        if (caminho.equals("/api/ytmusic-prewarm")) {
+            String vid = param(query, "videoId");
+            if (vid == null || !vid.matches("[A-Za-z0-9_-]{11}")) {
+                jsonErro(saida, 400, "videoId invalido");
+                return;
+            }
+            UrlAudioCacheada hit = cacheUrlAudio.get(chaveCacheUrlAudio(vid, false));
+            boolean cached = hit != null && hit.expiraEm > System.currentTimeMillis()
+                    && hit.url != null && !hit.url.isEmpty();
+            if (!cached) {
+                final String vidPre = vid;
+                Thread tPre = new Thread(() -> {
+                    try { urlDeAudio(vidPre, false); } catch (Throwable ignored) { }
+                }, "rq-prewarm-" + vidPre);
+                tPre.setDaemon(true);
+                tPre.start();
+            }
+            json(saida, "{\"ok\":true,\"cached\":" + cached + "}");
+            return;
+        }
+
         if (caminho.equals("/api/ytmusic-stream")) {
             String vid = param(query, "videoId");
             if (vid.isEmpty()) { jsonErro(saida, 400, "falta videoId"); return; }
@@ -1090,7 +1243,7 @@ final class ServidorLocal {
             try {
                 String alvo2 = urlDeAudio(vid, preferirM4a);
                 if (alvo2 == null) { jsonErro(saida, 404, "sem audio para " + vid); return; }
-                proxyAudio(alvo2, vid, cab, saida);
+                proxyAudio(alvo2, vid, preferirM4a, cab, saida);
             } catch (Exception e) {
                 android.util.Log.w(TAG, "stream falhou: " + e);
                 try { jsonErro(saida, 502, "stream falhou: " + e.getMessage()); } catch (IOException ignored) { }
@@ -1331,7 +1484,8 @@ final class ServidorLocal {
             int poolSz = sPool.size();
             String spDefId = poolSz > 0 ? sPool.get(0).clientId : "";
             String spLabel = poolSz > 0 ? sPool.get(0).label : "";
-            String redirect = "http://127.0.0.1:" + porta + spCallbackPathPara(spDefId);
+            int portaSpStatus = portaCallbackSpotifyPara(spDefId, false);
+            String redirect = "http://127.0.0.1:" + portaSpStatus + spCallbackPathPara(spDefId);
             String accName = (ses != null && ses.accountName != null) ? ses.accountName : "";
             String body = "{\"connected\":" + (ses != null)
                     + ",\"accountName\":\"" + escaparJson(accName) + "\""
@@ -1466,17 +1620,41 @@ final class ServidorLocal {
         if (caminho.equals("/api/music-candidates")) {
             try {
                 String titulo = param(query, "title");
-                String artista = param(query, "artist");
+                String artista = deduplicarCreditosArtista(param(query, "artist"));
                 if (titulo.isEmpty()) {
                     jsonErro(saida, 400, "Faixa ou gravacao invalida.");
                     return;
                 }
                 String consulta = artista.isEmpty() ? titulo : (artista + " " + titulo);
                 String faixas = buscarYoutubeMusic(consulta);
-                // *O `buscarYoutubeMusic` devolve `[{id, videoId, name, creator,
-                // durationSeconds, â€¦}]`.* *O front so' precisa destes campos â€”
-                // mas devolve-se o objecto inteiro, que ja' os tem.*
-                json(saida, "{\"items\":" + (faixas == null || faixas.isEmpty() ? "[]" : faixas) + "}");
+                java.util.List<String> compativeis = new java.util.ArrayList<>();
+                for (String obj : dividirObjetosJson(faixas)) {
+                    String candNome = campoStr(obj, "name");
+                    if (ColecaoMusical.versoesCompativeis(titulo, candNome)
+                            && temPalavrasObrigatoriasDeTitulo(titulo, candNome)) {
+                        compativeis.add(obj);
+                    }
+                }
+                if (compativeis.isEmpty()) {
+                    try {
+                        String vids = buscarYoutubeVideos(consulta);
+                        for (String obj : dividirObjetosJson(vids)) {
+                            String candNome = campoStr(obj, "name");
+                            if (!obj.contains("\"isLive\":true")
+                                    && ColecaoMusical.versoesCompativeis(titulo, candNome)
+                                    && temPalavrasObrigatoriasDeTitulo(titulo, candNome)) {
+                                compativeis.add(obj);
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                }
+                StringBuilder sbCand = new StringBuilder("[");
+                for (int i = 0; i < compativeis.size(); i++) {
+                    if (i > 0) sbCand.append(',');
+                    sbCand.append(compativeis.get(i));
+                }
+                sbCand.append(']');
+                json(saida, "{\"items\":" + sbCand + "}");
             } catch (Exception e) {
                 android.util.Log.w(TAG, "candidates falhou: " + e);
                 jsonErro(saida, 422, "Nao foi possivel consultar gravacoes compativeis.");
@@ -1646,9 +1824,10 @@ final class ServidorLocal {
         // =====================================================================
         if (caminho.equals("/api/music-resolve")) {
             String titulo = param(query, "title");
-            String artista = param(query, "artist");
+            String artista = deduplicarCreditosArtista(param(query, "artist"));
             String isrc = param(query, "isrc");
             int duracaoEsperada = parseIntSeguro(param(query, "durationSeconds"));
+            if (duracaoEsperada <= 0) duracaoEsperada = parseIntSeguro(param(query, "duration"));
             String manual = param(query, "manualVideoId");
             if (!manual.isEmpty()) {
                 json(saida, "{\"item\":{\"id\":\"ytmusic:" + manual + "\",\"videoId\":\"" + manual
@@ -1677,7 +1856,8 @@ final class ServidorLocal {
                         android.util.Log.w(TAG, "resolve ISRC falhou: " + e.getMessage());
                     }
                 }
-                if (melhorIsrc != null && melhorNotaIsrc >= 90) {
+                if (melhorIsrc != null && melhorNotaIsrc >= 90
+                        && ColecaoMusical.versoesCompativeis(titulo, campoStr(melhorIsrc, "name"))) {
                     android.util.Log.i(TAG, "resolve ISRC '" + titulo + "' -> nota " + melhorNotaIsrc
                             + " (" + campoStr(melhorIsrc, "name") + " / " + campoStr(melhorIsrc, "creator") + ")");
                     json(saida, "{\"item\":" + melhorIsrc + "}");
@@ -1687,23 +1867,42 @@ final class ServidorLocal {
                 String consulta = artista.isEmpty() ? titulo : (titulo + " " + artista);
                 String itens = buscarYoutubeMusic(consulta);
                 java.util.List<String> candidatos = dividirObjetosJson(itens);
-                if (candidatos.isEmpty()) {
-                    if (melhorIsrc != null) {
-                        json(saida, "{\"item\":" + melhorIsrc + "}");
-                        return;
-                    }
-                    jsonErro(saida, 404, "nada encontrado para " + consulta);
-                    return;
-                }
                 String melhor = null;
                 int melhorNota = -99999;
                 for (String obj : candidatos) {
+                    if (!ColecaoMusical.versoesCompativeis(titulo, campoStr(obj, "name"))) continue;
                     String vid = campoStr(obj, "videoId");
                     boolean emIsrc = !vid.isEmpty() && isrcIds.contains(vid);
                     int nota = pontuarCandidatoResolve(obj, titulo, artista, duracaoEsperada, emIsrc);
                     if (nota > melhorNota) { melhorNota = nota; melhor = obj; }
                 }
-                if (melhor == null) melhor = candidatos.get(0);
+                if (melhor == null || melhorNota < 55) {
+                    try {
+                        String videos = buscarYoutubeVideos(consulta);
+                        for (String obj : dividirObjetosJson(videos)) {
+                            if (obj.contains("\"isLive\":true")) continue;
+                            if (!ColecaoMusical.versoesCompativeis(titulo, campoStr(obj, "name"))) continue;
+                            String vid = campoStr(obj, "videoId");
+                            boolean emIsrc = !vid.isEmpty() && isrcIds.contains(vid);
+                            int nota = pontuarCandidatoResolve(obj, titulo, artista, duracaoEsperada, emIsrc);
+                            if (nota > melhorNota) { melhorNota = nota; melhor = obj; }
+                        }
+                    } catch (Exception eVid) {
+                        android.util.Log.w(TAG, "resolve fallback videos falhou: " + eVid.getMessage());
+                    }
+                }
+                if (melhorNota < 0) {
+                    melhor = null;
+                }
+                if (melhor == null) {
+                    if (melhorIsrc != null && melhorNotaIsrc >= 0
+                            && ColecaoMusical.versoesCompativeis(titulo, campoStr(melhorIsrc, "name"))) {
+                        json(saida, "{\"item\":" + melhorIsrc + "}");
+                        return;
+                    }
+                    jsonErro(saida, 404, "nada compativel encontrado para " + consulta);
+                    return;
+                }
                 android.util.Log.i(TAG, "resolve '" + consulta + "' -> nota " + melhorNota
                         + " (" + campoStr(melhor, "name") + " / " + campoStr(melhor, "creator") + ")");
                 json(saida, "{\"item\":" + melhor + "}");
@@ -1869,8 +2068,14 @@ final class ServidorLocal {
                 + "main{width:100%;max-width:420px;padding:28px 24px;border-radius:16px;background:#141419;"
                 + "border:1px solid #262630;text-align:center}.badge{width:48px;height:48px;margin:0 auto 16px;"
                 + "border-radius:999px;display:grid;place-items:center;font-size:22px;font-weight:700;color:#0a0a0d;"
-                + "background:" + cor + "}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#c7c7d1;line-height:1.5}</style>"
-                + "</head><body><main><div class=\"badge\">" + icone + "</div><h1>" + t + "</h1><p>" + m + "</p></main></body></html>";
+                + "background:" + cor + "}h1{margin:0 0 10px;font-size:20px}p{margin:0;color:#c7c7d1;line-height:1.5}"
+                + ".btn{margin-top:20px;display:inline-flex;align-items:center;justify-content:center;min-height:44px;"
+                + "padding:0 20px;border-radius:999px;border:0;background:" + cor + ";color:#0a0a0d;"
+                + "font-weight:700;font-size:15px;cursor:pointer}.hint{margin-top:12px;font-size:13px;color:#8e8ea0}</style>"
+                + "</head><body><main><div class=\"badge\">" + icone + "</div><h1>" + t + "</h1><p>" + m + "</p>"
+                + "<button type=\"button\" class=\"btn\" onclick=\"try{window.close();}catch(e){}\">Voltar ao Roquetify</button>"
+                + "<p class=\"hint\">Se esta aba continuar aberta, toque no X no canto superior para voltar ao app.</p>"
+                + "</main></body></html>";
     }
 
     static boolean paramBoolDeJson(String json, String campo) {
@@ -2118,20 +2323,28 @@ final class ServidorLocal {
     static String oauthConfigJsonSanitizado() {
         java.util.List<GoogleOAuthClient> gPool = googlePoolEfetivo();
         java.util.List<SpotifyOAuthClient> sPool = spotifyPoolEfetivo();
-        StringBuilder sb = new StringBuilder(512);
+        boolean temGoogleDefault = !gPool.isEmpty();
+        boolean temSpotifyDefault = !sPool.isEmpty();
+        StringBuilder sb = new StringBuilder(640);
         sb.append("{\"ok\":true")
           .append(",\"googleClientId\":\"").append(escaparJson(oauthGoogleClientId == null ? "" : oauthGoogleClientId)).append('"')
           .append(",\"hasGoogleClientSecret\":").append(oauthGoogleClientSecret != null && !oauthGoogleClientSecret.isEmpty())
           .append(",\"spotifyClientId\":\"").append(escaparJson(oauthSpotifyClientId == null ? "" : oauthSpotifyClientId)).append('"')
-          .append(",\"hasDefaultGoogleClientId\":").append(!gPool.isEmpty())
-          .append(",\"hasDefaultSpotifyClientId\":").append(!sPool.isEmpty())
+          .append(",\"hasGoogleDefault\":").append(temGoogleDefault)
+          .append(",\"hasSpotifyDefault\":").append(temSpotifyDefault)
+          .append(",\"hasDefaultGoogleClientId\":").append(temGoogleDefault)
+          .append(",\"hasDefaultSpotifyClientId\":").append(temSpotifyDefault)
+          .append(",\"activeGoogleIndex\":0")
+          .append(",\"activeSpotifyIndex\":0")
           .append(",\"googlePoolSize\":").append(gPool.size())
           .append(",\"spotifyPoolSize\":").append(sPool.size())
           .append(",\"googleClients\":[");
         for (int i = 0; i < oauthGoogleClients.size(); i++) {
             GoogleOAuthClient gc = oauthGoogleClients.get(i);
             if (i > 0) sb.append(',');
-            sb.append("{\"clientId\":\"").append(escaparJson(gc.clientId)).append('"')
+            String cidEsc = escaparJson(gc.clientId);
+            sb.append("{\"id\":\"").append(cidEsc).append('"')
+              .append(",\"clientId\":\"").append(cidEsc).append('"')
               .append(",\"label\":\"").append(escaparJson(gc.label)).append('"')
               .append(",\"hasSecret\":").append(!gc.clientSecret.isEmpty()).append('}');
         }
@@ -2139,7 +2352,9 @@ final class ServidorLocal {
         for (int i = 0; i < oauthSpotifyClients.size(); i++) {
             SpotifyOAuthClient sc = oauthSpotifyClients.get(i);
             if (i > 0) sb.append(',');
-            sb.append("{\"clientId\":\"").append(escaparJson(sc.clientId)).append('"')
+            String cidEsc = escaparJson(sc.clientId);
+            sb.append("{\"id\":\"").append(cidEsc).append('"')
+              .append(",\"clientId\":\"").append(cidEsc).append('"')
               .append(",\"label\":\"").append(escaparJson(sc.label)).append("\"}");
         }
         sb.append("]}");
@@ -2149,6 +2364,124 @@ final class ServidorLocal {
     void tratarOAuthConfigPost(String corpo, OutputStream saida) throws IOException {
         if (corpo == null || !corpo.trim().startsWith("{")) {
             jsonErroNoStore(saida, 400, "Envie um JSON valido para configurar o OAuth.");
+            return;
+        }
+        String acao = campoTextoNivelTopo(corpo, "action").trim();
+        if (!acao.isEmpty()) {
+            String prov = campoTextoNivelTopo(corpo, "provider").trim();
+            String idAlvo = campoTextoNivelTopo(corpo, "id").trim();
+            String cid = campoTextoNivelTopo(corpo, "clientId").trim();
+            if (idAlvo.isEmpty()) idAlvo = cid;
+            String lbl = campoTextoNivelTopo(corpo, "label").trim();
+
+            if ("google".equalsIgnoreCase(prov)) {
+                if ("add".equalsIgnoreCase(acao)) {
+                    if (cid.length() < 12 || cid.matches(".*\\s.*")) {
+                        jsonErroNoStore(saida, 400, "Google Client ID invalido (minimo 12 caracteres sem espacos).");
+                        return;
+                    }
+                    String csec = localizarValorNivelTopo(corpo, "clientSecret") >= 0
+                            ? campoTextoNivelTopo(corpo, "clientSecret").trim()
+                            : encontrarGoogleSecretNoPool(cid);
+                    if (csec.contains("\r") || csec.contains("\n")) {
+                        jsonErroNoStore(saida, 400, "Google Client Secret contem caracteres invalidos.");
+                        return;
+                    }
+                    for (int i = oauthGoogleClients.size() - 1; i >= 0; i--) {
+                        GoogleOAuthClient ex = oauthGoogleClients.get(i);
+                        if (ex != null && cid.equals(ex.clientId)) oauthGoogleClients.remove(i);
+                    }
+                    oauthGoogleClients.add(0, new GoogleOAuthClient(cid, csec, lbl));
+                    while (oauthGoogleClients.size() > OAUTH_MAX_POOL) {
+                        oauthGoogleClients.remove(oauthGoogleClients.size() - 1);
+                    }
+                    oauthGoogleRr.set(0);
+                } else if ("select".equalsIgnoreCase(acao)) {
+                    if (idAlvo.isEmpty()) {
+                        jsonErroNoStore(saida, 400, "Informe o identificador da credencial Google.");
+                        return;
+                    }
+                    GoogleOAuthClient achado = null;
+                    for (int i = 0; i < oauthGoogleClients.size(); i++) {
+                        GoogleOAuthClient ex = oauthGoogleClients.get(i);
+                        if (ex != null && idAlvo.equals(ex.clientId)) {
+                            achado = oauthGoogleClients.remove(i);
+                            break;
+                        }
+                    }
+                    if (achado == null) {
+                        jsonErroNoStore(saida, 404, "Credencial Google nao encontrada no pool.");
+                        return;
+                    }
+                    oauthGoogleClients.add(0, achado);
+                    oauthGoogleRr.set(0);
+                } else if ("remove".equalsIgnoreCase(acao)) {
+                    for (int i = oauthGoogleClients.size() - 1; i >= 0; i--) {
+                        GoogleOAuthClient ex = oauthGoogleClients.get(i);
+                        if (ex != null && idAlvo.equals(ex.clientId)) oauthGoogleClients.remove(i);
+                    }
+                    if (!idAlvo.isEmpty() && idAlvo.equals(oauthGoogleClientId)) {
+                        oauthGoogleClientId = "";
+                        oauthGoogleClientSecret = "";
+                    }
+                    oauthGoogleRr.set(0);
+                } else {
+                    jsonErroNoStore(saida, 400, "Acao OAuth desconhecida.");
+                    return;
+                }
+            } else if ("spotify".equalsIgnoreCase(prov)) {
+                if ("add".equalsIgnoreCase(acao)) {
+                    if (!spClientIdValido(cid)) {
+                        jsonErroNoStore(saida, 400, "Spotify Client ID invalido (use 32 caracteres hexadecimais).");
+                        return;
+                    }
+                    for (int i = oauthSpotifyClients.size() - 1; i >= 0; i--) {
+                        SpotifyOAuthClient ex = oauthSpotifyClients.get(i);
+                        if (ex != null && cid.equalsIgnoreCase(ex.clientId)) oauthSpotifyClients.remove(i);
+                    }
+                    oauthSpotifyClients.add(0, new SpotifyOAuthClient(cid, lbl));
+                    while (oauthSpotifyClients.size() > OAUTH_MAX_POOL) {
+                        oauthSpotifyClients.remove(oauthSpotifyClients.size() - 1);
+                    }
+                    oauthSpotifyRr.set(0);
+                } else if ("select".equalsIgnoreCase(acao)) {
+                    if (idAlvo.isEmpty()) {
+                        jsonErroNoStore(saida, 400, "Informe o identificador da credencial Spotify.");
+                        return;
+                    }
+                    SpotifyOAuthClient achado = null;
+                    for (int i = 0; i < oauthSpotifyClients.size(); i++) {
+                        SpotifyOAuthClient ex = oauthSpotifyClients.get(i);
+                        if (ex != null && idAlvo.equalsIgnoreCase(ex.clientId)) {
+                            achado = oauthSpotifyClients.remove(i);
+                            break;
+                        }
+                    }
+                    if (achado == null) {
+                        jsonErroNoStore(saida, 404, "Credencial Spotify nao encontrada no pool.");
+                        return;
+                    }
+                    oauthSpotifyClients.add(0, achado);
+                    oauthSpotifyRr.set(0);
+                } else if ("remove".equalsIgnoreCase(acao)) {
+                    for (int i = oauthSpotifyClients.size() - 1; i >= 0; i--) {
+                        SpotifyOAuthClient ex = oauthSpotifyClients.get(i);
+                        if (ex != null && idAlvo.equalsIgnoreCase(ex.clientId)) oauthSpotifyClients.remove(i);
+                    }
+                    if (!idAlvo.isEmpty() && idAlvo.equalsIgnoreCase(oauthSpotifyClientId)) {
+                        oauthSpotifyClientId = "";
+                    }
+                    oauthSpotifyRr.set(0);
+                } else {
+                    jsonErroNoStore(saida, 400, "Acao OAuth desconhecida.");
+                    return;
+                }
+            } else {
+                jsonErroNoStore(saida, 400, "Provedor OAuth desconhecido.");
+                return;
+            }
+            salvarOAuthConfigPersistida(this.contexto);
+            jsonNoStore(saida, oauthConfigJsonSanitizado());
             return;
         }
         String novoGoogleId = oauthGoogleClientId;
@@ -2659,8 +2992,11 @@ final class ServidorLocal {
                     accessToken, refreshToken, pend.clientId, pend.clientSecret, expiraEm, canalTitulo));
             salvarSessoesYtPersistidas(this.contexto);
             if (ehExterno) {
+                String tituloYtOk = (canalTitulo != null && !canalTitulo.isEmpty())
+                        ? ("Conta Google conectada (" + canalTitulo + ")")
+                        : "Conta Google conectada";
                 htmlNoStore(saida, "200 OK", htmlOAuthConcluido(true,
-                        "Conta Google conectada",
+                        tituloYtOk,
                         "Conta Google conectada ao Roquetify! Volte ao aplicativo."));
             } else {
                 String cookie = YT_COOKIE_NOME + "=" + pend.sessionId
@@ -2866,7 +3202,8 @@ final class ServidorLocal {
             String codeChallenge = spCalcularCodeChallenge(codeVerifier);
             String state = ytBase64UrlAleatorio(24);
             String sessionId = ytBase64UrlAleatorio(32);
-            String redirectUri = "http://127.0.0.1:" + porta + spCallbackPathPara(clientId);
+            int portaSp = portaCallbackSpotifyPara(clientId, true);
+            String redirectUri = "http://127.0.0.1:" + portaSp + spCallbackPathPara(clientId);
             String spScope = SPOTIFY_DESKTOP_PKCE_CLIENT_ID.equalsIgnoreCase(clientId)
                     ? "playlist-read-private playlist-read-collaborative user-library-read user-read-private"
                     : "playlist-read-private playlist-read-collaborative user-library-read";
@@ -2982,6 +3319,7 @@ final class ServidorLocal {
         }
         spSessoes.put(pend.sessionId, new SpSessao(accessToken, refreshToken, pend.clientId, expiraEm, idleExpiraEm, accName));
         salvarSessoesSpPersistidas(this.contexto);
+        agendarFechoOAuth4173SeOcioso();
 
         if (ehExterno) {
             String tituloOk = (accName != null && !accName.isEmpty())
@@ -3824,8 +4162,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.5";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-16T22:30:00Z";
+    private static final String APP_UPDATE_VERSION = "5.2.6";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-20T20:45:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -6605,13 +6943,94 @@ final class ServidorLocal {
      *
      * *Sem ele o googlevideo entrega so' os primeiros ~1 MiB.*
      */
+    static String decodificarVisitorDataBruto(String bruto) {
+        if (bruto == null || bruto.isEmpty()) return "";
+        String v = bruto.trim();
+        if (v.contains("\\u") || v.contains("\\/")) {
+            v = desescapar(v).trim();
+        }
+        if (v.contains("%")) {
+            try {
+                v = java.net.URLDecoder.decode(v.replace("+", "%2B"), "UTF-8").trim();
+            } catch (Exception ignored) { }
+        }
+        return v;
+    }
+
+    private String obterVisitorDataViaWebRemix() {
+        HttpURLConnection c = null;
+        try {
+            String corpo = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\","
+                    + "\"clientVersion\":\"1.20250219.01.00\",\"hl\":\"en\",\"gl\":\"US\"}},"
+                    + "\"params\":\"EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D\",\"query\":\"music\"}";
+            URL url = new URL("https://music.youtube.com/youtubei/v1/search?key=" + CHAVE_YOUTUBE + "&prettyPrint=false&alt=json");
+            c = (HttpURLConnection) url.openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(6000);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", UA_VISIONOS);
+            c.setRequestProperty("Origin", "https://music.youtube.com");
+            c.setRequestProperty("X-Goog-Api-Format-Version", "2");
+            c.setRequestProperty("X-YouTube-Client-Name", "67");
+            c.setRequestProperty("X-YouTube-Client-Version", "1.20250219.01.00");
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(corpo.getBytes(StandardCharsets.UTF_8));
+            }
+            if (c.getResponseCode() != 200) return "";
+            String texto;
+            try (InputStream in = c.getInputStream()) {
+                texto = new String(lerTudo(in), StandardCharsets.UTF_8);
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("\"visitorData\"\\s*:\\s*\"([^\"]+)\"").matcher(texto);
+            if (m.find()) {
+                String achado = decodificarVisitorDataBruto(m.group(1));
+                if (achado != null && achado.length() >= 16 && achado.length() <= 120) {
+                    return achado;
+                }
+            }
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "visitorData via WEB_REMIX falhou: " + e.getMessage());
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return "";
+    }
+
+    private void registrarVisitorDataLimpoSeNecessario(String textoJson) {
+        if (textoJson == null || textoJson.isEmpty()) return;
+        long agora = System.currentTimeMillis();
+        if (!visitorData.isEmpty() && visitorData.length() <= 120 && (agora - visitorDataEm) < VISITOR_TTL_MS) return;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"visitorData\"\\s*:\\s*\"([^\"]+)\"").matcher(textoJson);
+        if (!m.find()) return;
+        String achado = decodificarVisitorDataBruto(m.group(1));
+        if (achado == null || achado.length() < 16 || achado.length() > 120) return;
+        synchronized (visitorLock) {
+            visitorData = achado;
+            visitorDataEm = System.currentTimeMillis();
+            visitorGen++;
+        }
+    }
+
     private String obterVisitorData() {
         long agora = System.currentTimeMillis();
-        if (!visitorData.isEmpty() && (agora - visitorDataEm) < VISITOR_TTL_MS) return visitorData;
+        if (!visitorData.isEmpty() && visitorData.length() <= 120 && (agora - visitorDataEm) < VISITOR_TTL_MS) return visitorData;
 
         synchronized (visitorLock) {
             agora = System.currentTimeMillis();
-            if (!visitorData.isEmpty() && (agora - visitorDataEm) < VISITOR_TTL_MS) return visitorData;
+            if (!visitorData.isEmpty() && visitorData.length() <= 120 && (agora - visitorDataEm) < VISITOR_TTL_MS) return visitorData;
+            String viaWebRemix = obterVisitorDataViaWebRemix();
+            if (!viaWebRemix.isEmpty()) {
+                visitorData = viaWebRemix;
+                visitorDataEm = System.currentTimeMillis();
+                visitorGen++;
+                android.util.Log.i(TAG, "visitorData obtido via WEB_REMIX (" + viaWebRemix.length() + " chars)");
+                return viaWebRemix;
+            }
             String[] urls = { "https://music.youtube.com/", "https://www.youtube.com/sw.js_data" };
             for (String u : urls) {
                 HttpURLConnection c = null;
@@ -6638,6 +7057,9 @@ final class ServidorLocal {
                         java.util.regex.Matcher m2 = java.util.regex.Pattern
                                 .compile("(Cgt[a-zA-Z0-9_-]{20,}={0,2})").matcher(texto);
                         if (m2.find()) achado = m2.group(1);
+                    }
+                    if (achado != null && !achado.isEmpty()) {
+                        achado = decodificarVisitorDataBruto(achado);
                     }
                     if (achado != null && !achado.isEmpty()) {
                         visitorData = achado;
@@ -6698,6 +7120,7 @@ final class ServidorLocal {
         try (InputStream in = c.getInputStream()) {
             resposta = new String(lerTudo(in), StandardCharsets.UTF_8);
         }
+        registrarVisitorDataLimpoSeNecessario(resposta);
         return extrairFaixas(resposta);
     }
 
@@ -7009,161 +7432,242 @@ final class ServidorLocal {
      * videos.* *Aqui pede-se `bytes=inicio-fim` com um fim explicito, e o que
      * vier e' repassado.*
      */
-    private void proxyAudio(String urlAudio, String videoId, Map<String, String> cabecalhos, OutputStream saida) throws IOException {
-        String rangeDoCliente = cabecalhos.get("range");
-        long inicio = 0;
-        long fim = -1;
-        if (rangeDoCliente != null) {
-            // *`bytes=0-` (aberto), `bytes=100-200` (fechado), `bytes=-500` (sufixo).*
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("bytes=(\\d*)-(\\d*)").matcher(rangeDoCliente);
-            if (m.find()) {
-                if (!m.group(1).isEmpty()) inicio = Long.parseLong(m.group(1));
-                if (!m.group(2).isEmpty()) fim = Long.parseLong(m.group(2));
-            }
-        }
-        // =====================================================================
-        // ***RANGE ABERTO, E NAO BLOCOS DE 1 MiB*** -- medido
-        // =====================================================================
-        // *O `server.mjs` (L1886-1895) ja' tinha medido isto, e eu repeti o erro:*
-        //
-        //     Range: bytes=0-   numa tacada so .... HTTP 206, 7289512 bytes (TUDO)
-        //     bytes=1241088-... ................... **403**
-        //     bytes=4000000-... ................... **403**
-        //
-        // ***O googlevideo recusa ranges que comecam a MEIO do ficheiro.***
-        // *O meu proxy pedia `bytes=0-1048575`, servia 1 MiB, e o `<audio>`
-        // pedia o bloco seguinte -- `bytes=1048576-2097151` -- **e levava 403**.
-        // Resultado: a musica parava a' primeira metade do primeiro megabyte.*
-        //
-        // *Agora o range vai SEM fim: `bytes=<inicio>-`. E' o unico caso em que
-        // o aberto e' a resposta certa, e e' o que o `server.mjs` faz.*
+    void proxyAudio(String urlAudio, String videoId, Map<String, String> cabecalhos, OutputStream saida) throws IOException {
+        proxyAudio(urlAudio, videoId, false, cabecalhos, saida);
+    }
 
-        URL url = new URL(urlAudio);
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+    private HttpURLConnection abrirConexaoAudioUpstream(String urlStr, String rangeUpstream) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
         c.setRequestMethod("GET");
         c.setConnectTimeout(15000);
         c.setReadTimeout(25000);
-        // =====================================================================
-        // ***BLOCO FECHADO DE 512 KiB*** -- o formato que a medicao aprovou
-        // =====================================================================
-        // *MEDIDO, com o MESMO videoId, em cinco combinacoes de cabecalhos:*
-        //
-        //     UA iOS + range 0- ......... 403
-        //     UA iOS sem range .......... 403
-        //     UA de navegador ........... 403
-        //     sem UA .................... 403
-        //     UA iOS + origin ........... 403
-        //
-        // ***E com `bytes=0-65535` (fechado e pequeno):***
-        //
-        //     IOS 20.10.4 .............. **206, 49152 bytes**
-        //     ANDROID 20.10.38 ......... **206, 49152 bytes**
-        //
-        // *O `Range` aberto (`bytes=0-`) era recusado para este video; o fechado
-        // e pequeno passa.* *Blocos de 512 KiB dao margem ao `<audio>` sem
-        // nunca cair no caso proibido.*
-        // =====================================================================
-        long fimPedido = (fim >= 0) ? fim : inicio + 524288 - 1;
-        String rangeUpstream = "bytes=" + inicio + "-" + fimPedido;
-        // ***SEGUIR OS 302.*** *MEDIDO com o VISIONOS: `bytes=1048576-` e
-        // `bytes=2000000-` respondem **302** -- o googlevideo redirecciona para
-        // outro servidor.* *Sem seguir, o `<audio>` recebia um 302 e parava.*
         c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("Range", rangeUpstream);
-        // ***O UA TEM DE SER O DO CLIENTE QUE GEROU A URL.***
-        // *MEDIDO: a URL era gerada pelo cliente **IOS**, e o proxy pedia com
-        // UA de **ANDROID** -- o googlevideo respondia **403**, sempre, em
-        // qualquer range.* *Agora o UA viaja junto com a URL.*
+        if (rangeUpstream != null && !rangeUpstream.isEmpty()) {
+            c.setRequestProperty("Range", rangeUpstream);
+        }
         c.setRequestProperty("User-Agent", uaDoAudio);
-        // *O visitante tem de acompanhar tambem o pedido dos bytes.*
         String vdAudio = visitorData;
-        if (vdAudio != null && !vdAudio.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", vdAudio);
+        if (vdAudio != null && !vdAudio.isEmpty()) {
+            c.setRequestProperty("X-Goog-Visitor-Id", vdAudio);
+        }
+        return c;
+    }
 
-        int codigo = c.getResponseCode();
-
-        // =====================================================================
-        // ***403 -> RENOVAR A URL E TENTAR OUTRA VEZ*** -- e o que o server.mjs faz
-        // =====================================================================
-        // *O `server.mjs` (L1956-1965) faz exactamente isto:*
-        //
-        //     if ([401, 403, 410].includes(upstream.status)) {
-        //       esquece(key);
-        //       resolved = await resolveYouTubeAudio(videoId);   // RENOVA
-        //       upstream = await openUpstream();                 // TENTA DE NOVO
-        //     }
-        //
-        // *A URL do googlevideo expira, e a mesma URL nao serve dois pedidos
-        // separados em muitos videos.* *Eu estava a reutiliza-la e a levar 403
-        // no segundo bloco -- **era esta a causa.***
-        // =====================================================================
-        // *MEDIDO: os blocos 1 e 2 passam; o 3.o leva 502.*
-        // *A URL serve cerca de dois pedidos e depois expira.*
-        // *Por isso renova-se SEMPRE que o inicio for > 0 -- *cada bloco novo
-        // com uma URL nova.*
-        // *So' se renova quando ha' RECUSA.* *A versao anterior renovava sempre
-        // que `inicio > 0`, o que gastava um pedido `player` por bloco -- sem
-        // necessidade, porque o VISIONOS ja' entrega todos os blocos.*
-        if (codigo == 401 || codigo == 403 || codigo == 410) {
-            android.util.Log.i(TAG, "proxyAudio: " + codigo + " -- a renovar a URL");
-            String nova = urlDeAudio(videoId);
-            if (nova != null && !nova.equals(urlAudio)) {
-                URL u2 = new URL(nova);
-                c = (HttpURLConnection) u2.openConnection();
-                c.setRequestMethod("GET");
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(25000);
-                c.setRequestProperty("Range", rangeUpstream);
-                c.setRequestProperty("User-Agent", uaDoAudio);
-                codigo = c.getResponseCode();
-                android.util.Log.i(TAG, "proxyAudio (renovada) -> HTTP " + codigo);
+    private static long extrairTotalContentRange(String contentRange) {
+        if (contentRange == null || contentRange.isEmpty()) return -1L;
+        int barra = contentRange.lastIndexOf('/');
+        if (barra > 0 && barra + 1 < contentRange.length()) {
+            String resto = contentRange.substring(barra + 1).trim();
+            if (!"*".equals(resto)) {
+                try {
+                    long t = Long.parseLong(resto);
+                    return t > 0 ? t : -1L;
+                } catch (NumberFormatException ignored) { }
             }
         }
+        return -1L;
+    }
 
-        android.util.Log.i(TAG, "proxyAudio -> HTTP " + codigo
-                + "  " + rangeUpstream
-                + "  len=" + c.getHeaderField("Content-Length"));
+    void proxyAudio(String urlAudio, String videoId, boolean preferirM4a,
+                    Map<String, String> cabecalhos, OutputStream saida) throws IOException {
+        String rangeDoCliente = cabecalhos != null ? cabecalhos.get("range") : null;
+        if (rangeDoCliente == null && cabecalhos != null) {
+            rangeDoCliente = cabecalhos.get("Range");
+        }
+        if (rangeDoCliente != null && rangeDoCliente.trim().isEmpty()) {
+            rangeDoCliente = null;
+        }
 
-        if (codigo != 200 && codigo != 206) {
-            jsonErro(saida, 502, "googlevideo respondeu " + codigo);
+        // =====================================================================
+        // PEDIDO SEM `Range` (ex.: `fetch('/api/ytmusic-stream')` em `offlineAudio.save`)
+        // =====================================================================
+        // O `offline-audio.mjs` faz `fetch()` sem cabecalho `Range` e exige o
+        // ficheiro COMPLETO numa unica resposta HTTP 200 (recusando HTTP 206
+        // parcial com `Download incompleto`). Como o googlevideo exige blocos
+        // fechados de 512 KiB, buscamos todos os blocos internamente e
+        // entregamos um unico stream continuo `HTTP/1.1 200 OK`.
+        if (rangeDoCliente == null) {
+            String urlAtual = urlAudio;
+            long cursor = 0L;
+            long total = -1L;
+            boolean cabecalhoEnviado = false;
+            byte[] buf = new byte[65536];
+            int blocos = 0;
+
+            while (blocos < 512) {
+                blocos++;
+                long fimBloco = (total > 0L)
+                        ? Math.min(cursor + 524288L - 1L, total - 1L)
+                        : (cursor + 524288L - 1L);
+                if (total > 0L && cursor >= total) break;
+                String rangeUpstream = "bytes=" + cursor + "-" + fimBloco;
+
+                HttpURLConnection c = null;
+                try {
+                    c = abrirConexaoAudioUpstream(urlAtual, rangeUpstream);
+                    int codigo = c.getResponseCode();
+                    if (codigo == 401 || codigo == 403 || codigo == 410) {
+                        android.util.Log.i(TAG, "proxyAudio(full): " + codigo + " em bloco " + blocos + " -- a renovar visitorData e URL");
+                        c.disconnect();
+                        c = null;
+                        invalidarVisitorData(visitorGen);
+                        cacheUrlAudio.clear();
+                        String nova = urlDeAudio(videoId, preferirM4a);
+                        if (nova != null && !nova.isEmpty()) {
+                            urlAtual = nova;
+                            c = abrirConexaoAudioUpstream(urlAtual, rangeUpstream);
+                            codigo = c.getResponseCode();
+                        }
+                    }
+                    if (codigo == 416 && cursor > 0L) {
+                        break;
+                    }
+                    if (codigo != 200 && codigo != 206 || c == null) {
+                        if (!cabecalhoEnviado) {
+                            jsonErro(saida, 502, "googlevideo respondeu " + codigo);
+                        }
+                        return;
+                    }
+
+                    String cr = c.getHeaderField("Content-Range");
+                    long totalCr = extrairTotalContentRange(cr);
+                    if (totalCr > 0L) total = totalCr;
+
+                    if (!cabecalhoEnviado) {
+                        String tipo = c.getContentType();
+                        if (tipo == null || (!tipo.startsWith("audio") && !tipo.startsWith("video"))) {
+                            tipo = "audio/mp4";
+                        }
+                        if (total <= 0L && codigo == 200) {
+                            long cl = c.getContentLengthLong();
+                            if (cl > 0L) total = cl;
+                        }
+                        StringBuilder sb = new StringBuilder(192);
+                        sb.append("HTTP/1.1 200 OK\r\n");
+                        sb.append("Content-Type: ").append(tipo).append("\r\n");
+                        if (total > 0L) {
+                            sb.append("Content-Length: ").append(total).append("\r\n");
+                        }
+                        sb.append("Accept-Ranges: bytes\r\n");
+                        sb.append("Cache-Control: no-store\r\n");
+                        sb.append("Connection: close\r\n\r\n");
+                        saida.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                        cabecalhoEnviado = true;
+                    }
+
+                    long lidosNeste = 0L;
+                    try (InputStream in = c.getInputStream()) {
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            saida.write(buf, 0, n);
+                            lidosNeste += n;
+                        }
+                    }
+                    long esperadoBloco = fimBloco - cursor + 1L;
+                    cursor += lidosNeste;
+                    if (lidosNeste <= 0L) break;
+                    if (codigo == 200) break;
+                    if (total > 0L && cursor >= total) break;
+                    if (total <= 0L && cr == null) break;
+                    if (total <= 0L && lidosNeste < esperadoBloco) break;
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }
+            android.util.Log.i(TAG, "proxyAudio(full) enviou " + cursor + " bytes em " + blocos + " blocos");
             return;
         }
 
-        String tipo = c.getContentType();
-        if (tipo == null || !tipo.startsWith("audio") && !tipo.startsWith("video")) tipo = "audio/mp4";
-        String contentRange = c.getHeaderField("Content-Range");
-        long total = -1;
-        if (contentRange != null) {
-            int barra = contentRange.lastIndexOf('/');
-            if (barra > 0) {
-                try { total = Long.parseLong(contentRange.substring(barra + 1).trim()); } catch (Exception ignored) { }
-            }
+        // =====================================================================
+        // PEDIDO COM `Range` (`<audio>` tag ou `Downloads.descarregarPara`)
+        // =====================================================================
+        long inicio = 0L;
+        long fim = -1L;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("bytes=(\\d*)-(\\d*)").matcher(rangeDoCliente);
+        if (m.find()) {
+            if (!m.group(1).isEmpty()) inicio = Long.parseLong(m.group(1));
+            if (!m.group(2).isEmpty()) fim = Long.parseLong(m.group(2));
         }
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("HTTP/1.1 ").append(codigo == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
-        sb.append("Content-Type: ").append(tipo).append("\r\n");
-        // *`fim` vale -1 quando o cliente pediu aberto -- e `bytes 0--1/...` e'
-        // um header MALFORMADO que parte o `<audio>`.* *Usa-se o fim efectivo.*
-        long fimEfetivo = (fim >= 0) ? fim : Math.min(inicio + 524288 - 1, total > 0 ? total - 1 : inicio + 524288 - 1);
-        if (total > 0) sb.append("Content-Range: bytes ").append(inicio).append("-").append(fimEfetivo).append("/").append(total).append("\r\n");
-        sb.append("Accept-Ranges: bytes\r\n");
-        sb.append("Cache-Control: no-store\r\n");
-        sb.append("Connection: close\r\n\r\n");
-        saida.write(sb.toString().getBytes(StandardCharsets.UTF_8));
-
-        // *Repassar os bytes.* *Sem `Content-Length` fixo: o browser le' ate' ao
-        // fim, e o `Content-Range` ja' diz o tamanho.*
-        try (InputStream in = c.getInputStream()) {
-            byte[] buf = new byte[65536];
-            int n;
-            long enviados = 0;
-            while ((n = in.read(buf)) > 0) {
-                saida.write(buf, 0, n);
-                enviados += n;
+        long fimPedido = (fim >= 0L) ? fim : (inicio + 524288L - 1L);
+        String rangeUpstream = "bytes=" + inicio + "-" + fimPedido;
+        HttpURLConnection c = null;
+        try {
+            c = abrirConexaoAudioUpstream(urlAudio, rangeUpstream);
+            int codigo = c.getResponseCode();
+            if (codigo == 401 || codigo == 403 || codigo == 410) {
+                android.util.Log.i(TAG, "proxyAudio: " + codigo + " -- a renovar visitorData e URL");
+                c.disconnect();
+                c = null;
+                invalidarVisitorData(visitorGen);
+                cacheUrlAudio.clear();
+                String nova = urlDeAudio(videoId, preferirM4a);
+                if (nova != null && !nova.isEmpty()) {
+                    c = abrirConexaoAudioUpstream(nova, rangeUpstream);
+                    codigo = c.getResponseCode();
+                    android.util.Log.i(TAG, "proxyAudio (renovada) -> HTTP " + codigo);
+                }
             }
-            android.util.Log.i(TAG, "proxyAudio enviou " + enviados + " bytes");
+            if (c == null) {
+                jsonErro(saida, 502, "googlevideo indisponivel apos renovacao");
+                return;
+            }
+
+            String lenHeader = c.getHeaderField("Content-Length");
+            android.util.Log.i(TAG, "proxyAudio -> HTTP " + codigo
+                    + "  " + rangeUpstream
+                    + "  len=" + lenHeader);
+
+            if (codigo != 200 && codigo != 206) {
+                jsonErro(saida, 502, "googlevideo respondeu " + codigo);
+                return;
+            }
+
+            String tipo = c.getContentType();
+            if (tipo == null || (!tipo.startsWith("audio") && !tipo.startsWith("video"))) tipo = "audio/mp4";
+            long total = extrairTotalContentRange(c.getHeaderField("Content-Range"));
+
+            StringBuilder sb = new StringBuilder(192);
+            sb.append("HTTP/1.1 ").append(codigo == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
+            sb.append("Content-Type: ").append(tipo).append("\r\n");
+            long fimEfetivo = (fim >= 0L)
+                    ? (total > 0L ? Math.min(fim, total - 1L) : fim)
+                    : Math.min(inicio + 524288L - 1L, total > 0L ? total - 1L : inicio + 524288L - 1L);
+            if (codigo == 206 && total > 0L) {
+                sb.append("Content-Range: bytes ").append(inicio).append("-").append(fimEfetivo).append("/").append(total).append("\r\n");
+            }
+            long cl = c.getContentLengthLong();
+            if (cl > 0L) {
+                sb.append("Content-Length: ").append(cl).append("\r\n");
+            }
+            sb.append("Accept-Ranges: bytes\r\n");
+            sb.append("Cache-Control: no-store\r\n");
+            sb.append("Connection: close\r\n\r\n");
+            saida.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+
+            try (InputStream in = c.getInputStream()) {
+                byte[] buf = new byte[65536];
+                int n;
+                long enviados = 0L;
+                while ((n = in.read(buf)) > 0) {
+                    saida.write(buf, 0, n);
+                    enviados += n;
+                }
+                android.util.Log.i(TAG, "proxyAudio enviou " + enviados + " bytes");
+            }
+        } finally {
+            if (c != null) c.disconnect();
         }
+    }
+
+    private static String chaveCacheUrlAudio(String videoId, boolean preferirM4a) {
+        return (videoId == null ? "" : videoId.trim()) + (preferirM4a ? "|m4a" : "|any");
+    }
+
+    void invalidarUrlDeAudioCache(String videoId, boolean preferirM4a) {
+        if (videoId == null || videoId.isEmpty()) return;
+        cacheUrlAudio.remove(chaveCacheUrlAudio(videoId, preferirM4a));
     }
 
     private String urlDeAudio(String videoId) {
@@ -7171,6 +7675,14 @@ final class ServidorLocal {
     }
 
     private String urlDeAudio(String videoId, boolean preferirM4a) {
+        if (videoId == null || videoId.isEmpty()) return null;
+        String chave = chaveCacheUrlAudio(videoId, preferirM4a);
+        long agora = System.currentTimeMillis();
+        UrlAudioCacheada cached = cacheUrlAudio.get(chave);
+        if (cached != null && cached.expiraEm > agora && cached.url != null && !cached.url.isEmpty()) {
+            uaDoAudio = cached.ua;
+            return cached.url;
+        }
         String[][] clientes = new String[][] {
             { "VISIONOS", "1.02",     "101", UA_VISIONOS },
             { "IOS",      "20.11.6",  "5",   "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)" },
@@ -7181,6 +7693,10 @@ final class ServidorLocal {
                 String r = player(videoId, c[0], c[1], c[2], c[3], preferirM4a, true);
                 if (r != null) {
                     uaDoAudio = c[3];
+                    if (cacheUrlAudio.size() > 64) {
+                        cacheUrlAudio.clear();
+                    }
+                    cacheUrlAudio.put(chave, new UrlAudioCacheada(r, c[3], System.currentTimeMillis() + URL_AUDIO_CACHE_TTL_MS));
                     return r;
                 }
             } catch (Exception e) {
@@ -7198,10 +7714,10 @@ final class ServidorLocal {
                           boolean preferirM4a, boolean podeRenovar) throws IOException {
         String vd = obterVisitorData();
         int genUsada = visitorGen;
-        String ctxExtra = vd.isEmpty() ? "" : ",\"visitorData\":\"" + vd + "\"";
+        String ctxExtra = vd.isEmpty() ? "" : ",\"visitorData\":\"" + escaparJson(vd) + "\"";
         if ("VISIONOS".equals(nome)) {
             ctxExtra += ",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\""
-                    + ",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"platform\":\"MOBILE\"";
+                    + ",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\"";
         } else if ("IOS".equals(nome)) {
             ctxExtra += ",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone10,4\""
                     + ",\"osName\":\"iOS\",\"osVersion\":\"16.7.7.20H330\",\"platform\":\"MOBILE\"";
@@ -7223,10 +7739,12 @@ final class ServidorLocal {
         c.setRequestProperty("User-Agent", ua);
         c.setRequestProperty("X-YouTube-Client-Name", num);
         c.setRequestProperty("X-YouTube-Client-Version", versao);
+        if ("VISIONOS".equals(nome)) {
+            c.setRequestProperty("Origin", "https://music.youtube.com");
+        }
         if (!vd.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", vd);
         c.setRequestProperty("X-Goog-Api-Format-Version", "2");
         c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
-        // Sem Origin: e' isso que faz passar no Android.
 
         try (OutputStream os = c.getOutputStream()) {
             os.write(corpo.getBytes(StandardCharsets.UTF_8));
@@ -7298,7 +7816,9 @@ final class ServidorLocal {
             totalItags++;
             int itag = Integer.parseInt(mi.group(1));
             int de = mi.end();
-            int ate = Math.min(resposta.length(), de + 1500);
+            int ate = Math.min(resposta.length(), de + 2600);
+            int proxItag = resposta.indexOf("\"itag\"", de);
+            if (proxItag > de && proxItag < ate) ate = proxItag;
             String janela = resposta.substring(de, ate);
             if (!janela.contains("audio/")) continue;
             String u = lerUrl(janela);
@@ -7431,7 +7951,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.5");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.6");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -7545,7 +8065,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.5");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.6");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }
@@ -7853,7 +8373,8 @@ final class ServidorLocal {
         java.util.regex.Pattern.compile("(?i)\\b(nightcore|slowed|sped ?up|speed ?up|reverb|8d(?: ?audio)?|bass ?boost(?:ed)?)\\b"),
         java.util.regex.Pattern.compile("(?i)\\b(live|ao vivo)\\b"),
         java.util.regex.Pattern.compile("(?i)\\b(acoustic|ac[u\\u00fa]stico|unplugged)\\b"),
-        java.util.regex.Pattern.compile("(?i)\\btribut[eo]\\b")
+        java.util.regex.Pattern.compile("(?i)\\btribut[eo]\\b"),
+        ColecaoMusical.PAT_VERSAO_ESTILO_ALTERADA
     };
 
     private static java.util.Set<Integer> classesDeVariante(String textoBruto) {
@@ -7865,31 +8386,113 @@ final class ServidorLocal {
         return set;
     }
 
-    private static int pontuarCandidatoResolve(String obj, String titulo, String artista,
-                                               int duracaoEsperada, boolean emIsrc) {
+    private static final java.util.regex.Pattern PAT_MARCADORES_SEQUENCIA_TITULO =
+            java.util.regex.Pattern.compile(
+                    "(?iu)\\b(?:(?:original|album|single|deluxe)\\s+version"
+                    + "|ver(?:s[a\\u00e3]o|sion|\\.)?\\s*[1-9]\\d*(?:\\.0)?"
+                    + "|v\\.?\\s*[1-9]\\d*(?:\\.0)?"
+                    + "|(?:pt\\.?|part(?:e)?)\\s*(?:[1-9]\\d*|x|ix|viii|vii|vi|v|iv|iii|ii|i))\\b"
+                    + "|(?:^|[^.\\d])[2-9]\\.0\\b"
+            );
+
+    static String deduplicarCreditosArtista(String artista) {
+        if (artista == null) return "";
+        String t = artista.trim();
+        if (t.isEmpty() || (t.indexOf(',') < 0 && t.indexOf(';') < 0)) return t;
+        String[] partes = t.split("\\s*[,;]+\\s*");
+        java.util.List<String> unicos = new java.util.ArrayList<>();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        for (String p : partes) {
+            String limpo = p.trim();
+            String chave = normalizarTexto(limpo);
+            if (!limpo.isEmpty() && !chave.isEmpty() && vistos.add(chave)) {
+                unicos.add(limpo);
+            }
+        }
+        if (unicos.isEmpty()) return t;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < unicos.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(unicos.get(i));
+        }
+        return sb.toString();
+    }
+
+    static boolean temPalavrasObrigatoriasDeTitulo(String tituloPedido, String candNomeBruto) {
+        String limpo = limparRuidoDeTitulo(tituloPedido);
+        String trab = limpo;
+        for (java.util.regex.Pattern pat : PAT_VARIANTES) {
+            trab = pat.matcher(trab).replaceAll(" ");
+        }
+        trab = PAT_MARCADORES_SEQUENCIA_TITULO.matcher(trab).replaceAll(" ");
+        String trabNorm = normalizarTexto(trab);
+        String titNorm = normalizarTexto(limpo);
+        if (trabNorm.isEmpty()) trabNorm = titNorm;
+        if (trabNorm.isEmpty()) return true;
+
+        String nomeNorm = normalizarTexto(limparRuidoDeTitulo(candNomeBruto));
+        String brutoNorm = normalizarTexto(candNomeBruto);
+        String espacoCand = " " + nomeNorm + " " + brutoNorm + " ";
+
+        java.util.Set<String> palavrasSig = new java.util.LinkedHashSet<>();
+        for (String p : trabNorm.split(" ")) {
+            if (p.length() >= 2) palavrasSig.add(p);
+        }
+        if (palavrasSig.isEmpty()) {
+            return espacoCand.contains(" " + trabNorm + " ");
+        }
+        int achadas = 0;
+        for (String p : palavrasSig) {
+            if (espacoCand.contains(" " + p + " ")) achadas++;
+        }
+        int total = palavrasSig.size();
+        int minimo = (total <= 3) ? total : (int) Math.ceil(total * 0.75);
+        return achadas >= minimo;
+    }
+
+    private static boolean artistaCasaComCanal(String artNorm, String quemNorm) {
+        if (artNorm == null || artNorm.isEmpty() || quemNorm == null || quemNorm.isEmpty()) return false;
+        String compactArt = artNorm.replace(" ", "");
+        String compactQuem = quemNorm.replace(" ", "");
+        return (" " + quemNorm + " ").contains(" " + artNorm + " ")
+                || (compactArt.length() >= 3 && (compactQuem.equals(compactArt)
+                || compactQuem.equals(compactArt + "vevo")
+                || compactQuem.equals(compactArt + "topic")
+                || compactQuem.equals(compactArt + "official")
+                || compactQuem.equals(compactArt + "oficial")));
+    }
+
+    static int pontuarCandidatoResolve(String obj, String titulo, String artista,
+                                       int duracaoEsperada, boolean emIsrc) {
         String candNomeBruto = campoStr(obj, "name");
         String candQuemBruto = campoStr(obj, "creator");
         String nomeNorm = normalizarTexto(limparRuidoDeTitulo(candNomeBruto));
         String quemNorm = normalizarTexto(candQuemBruto);
         String titNorm = normalizarTexto(limparRuidoDeTitulo(titulo));
-        String artNorm = normalizarTexto(artista);
+        String artDedup = deduplicarCreditosArtista(artista);
+        String artNorm = normalizarTexto(artDedup);
+        String artLeadNorm = normalizarTexto(artistaPrincipalParaLetra(artDedup));
 
         int nota = emIsrc ? 35 : 0;
+        if (!ColecaoMusical.versoesCompativeis(titulo, candNomeBruto)) {
+            nota -= 260;
+        } else if (!ColecaoMusical.extrairMarcadorDeSequencia(titulo).isEmpty()
+                || ColecaoMusical.temVersaoEstiloAlterada(titulo)) {
+            nota += 35;
+        }
         if (!artNorm.isEmpty()) {
-            String compactArt = artNorm.replace(" ", "");
-            String compactQuem = quemNorm.replace(" ", "");
-            if ((" " + quemNorm + " ").contains(" " + artNorm + " ")
-                    || (compactArt.length() >= 3 && (compactQuem.equals(compactArt)
-                    || compactQuem.equals(compactArt + "vevo")
-                    || compactQuem.equals(compactArt + "topic")
-                    || compactQuem.equals(compactArt + "official")
-                    || compactQuem.equals(compactArt + "oficial")))) {
+            if (artistaCasaComCanal(artNorm, quemNorm)
+                    || (!artLeadNorm.isEmpty() && artistaCasaComCanal(artLeadNorm, quemNorm))) {
                 nota += 55;
-            } else if ((" " + nomeNorm + " ").contains(" " + artNorm + " ")) {
+            } else if ((" " + nomeNorm + " ").contains(" " + artNorm + " ")
+                    || (!artLeadNorm.isEmpty() && (" " + nomeNorm + " ").contains(" " + artLeadNorm + " "))) {
                 nota += 25;
             }
         }
         if (!titNorm.isEmpty()) {
+            if (!temPalavrasObrigatoriasDeTitulo(titulo, candNomeBruto)) {
+                nota -= 200;
+            }
             if (nomeNorm.equals(titNorm)) {
                 nota += 45;
             } else if (nomeNorm.contains(titNorm)) {
@@ -7968,78 +8571,159 @@ final class ServidorLocal {
         return principal.length() >= 2 ? principal : limpo;
     }
 
+    private static final java.util.regex.Pattern PAT_VARIANTE_AO_VIVO_PAREN =
+            java.util.regex.Pattern.compile("(?iu)\\s*[\\(\\[]\\s*(?:ao\\s+vivo|live|ac[u\\u00fa]stico|acoustic|unplugged)[^\\)\\]]*[\\)\\]]");
+    private static final java.util.regex.Pattern PAT_VARIANTE_AO_VIVO_SUFIXO =
+            java.util.regex.Pattern.compile("(?iu)\\s+[-\\u2013\\u2014/:]\\s*(?:ao\\s+vivo|live|ac[u\\u00fa]stico|acoustic|unplugged)\\b.*$");
+
+    /** Remove marcadores `(Ao Vivo)`, `(Live)`, `(Acustico)` para fallback de letra de estudio. */
+    static String removerVarianteAoVivoParaLetra(String titulo) {
+        if (titulo == null || titulo.isEmpty()) return "";
+        String t = PAT_VARIANTE_AO_VIVO_PAREN.matcher(titulo).replaceAll(" ");
+        t = PAT_VARIANTE_AO_VIVO_SUFIXO.matcher(t).replaceAll("");
+        t = limparTituloCanonica(t).replaceAll("\\s+", " ").trim();
+        return t;
+    }
+
+    private static String guardarCacheLetra(String chave, String json, boolean positiva) {
+        if (chave == null || chave.isEmpty() || json == null) return json;
+        long ttl = positiva ? CACHE_LETRA_TTL_MS : CACHE_LETRA_NEGATIVO_TTL_MS;
+        synchronized (cacheLetras) {
+            cacheLetras.put(chave, new EntradaCacheJson(json, System.currentTimeMillis() + ttl));
+        }
+        return json;
+    }
+
+    private static boolean lrclibJsonCompativelComSequencia(String corpoObj, String tituloPedido) {
+        if (corpoObj == null || corpoObj.isEmpty()) return false;
+        String candTit = campoStr(corpoObj, "trackName");
+        if (candTit.isEmpty()) candTit = campoStr(corpoObj, "name");
+        if (candTit.isEmpty()) return true;
+        return ColecaoMusical.sequenciasCompativeis(tituloPedido, candTit);
+    }
+
     private String letra(String artista, String titulo, String album, int duracao) {
+        String bruto = titulo == null ? "" : titulo.trim();
+        if (bruto.isEmpty()) return "{\"lyrics\":null}";
+        String artChave = (artista == null ? "" : artista.trim()).toLowerCase(Locale.ROOT);
+        String albChave = (album == null ? "" : album.trim()).toLowerCase(Locale.ROOT);
+        int durNorm = Math.max(0, duracao);
+        String chaveCache = artChave + "|" + bruto.toLowerCase(Locale.ROOT) + "|" + albChave + "|" + durNorm;
+        long agoraInicio = System.currentTimeMillis();
+        synchronized (cacheLetras) {
+            EntradaCacheJson hit = cacheLetras.get(chaveCache);
+            if (hit != null) {
+                if (hit.expiraEm > agoraInicio) {
+                    return hit.json;
+                }
+                cacheLetras.remove(chaveCache);
+            }
+        }
+
         String artistaLimpo = limparArtistaParaLetra(artista);
         String artistaUso = artistaLimpo.isEmpty() ? (artista == null ? "" : artista.trim()) : artistaLimpo;
         String artistaLead = artistaPrincipalParaLetra(artistaUso);
-        String bruto = titulo == null ? "" : titulo.trim();
         String semArtista = removerPrefixoArtista(bruto, artistaUso);
         String limpo = limparTituloCanonica(semArtista);
         boolean temFallbackLimpo = !limpo.isEmpty() && !limpo.equalsIgnoreCase(bruto);
+        String baseLimpo = !limpo.isEmpty() ? limpo : bruto;
+        String estudio = removerVarianteAoVivoParaLetra(baseLimpo);
+        boolean temFallbackEstudio = !estudio.isEmpty()
+                && !estudio.equalsIgnoreCase(baseLimpo)
+                && !estudio.equalsIgnoreCase(bruto);
 
-        // 1. lrclib /api/get com titulo bruto (com duracao/album -> sem album -> sem duracao)
-        RespostaHttp r1 = pedirLrcLibGet(artistaUso, bruto, album, duracao);
-        if (r1.codigo == 200 && r1.corpo != null) {
-            String l = letraDoJsonDoLrcLib(r1.corpo);
-            if (l != null) return l;
-        }
-        boolean sobrecarregado = (r1.codigo == 503);
-        if (r1.codigo == 404 && album != null && !album.isEmpty()) {
-            RespostaHttp r1b = pedirLrcLibGet(artistaUso, bruto, "", duracao);
-            if (r1b.codigo == 200 && r1b.corpo != null) {
-                String l = letraDoJsonDoLrcLib(r1b.corpo);
-                if (l != null) return l;
-            }
-            if (r1b.codigo == 503) sobrecarregado = true;
-            r1 = r1b;
-        }
-        if (r1.codigo == 404 && duracao > 0 && !sobrecarregado) {
-            RespostaHttp r1c = pedirLrcLibGet(artistaUso, bruto, "", 0);
-            if (r1c.codigo == 200 && r1c.corpo != null) {
-                String l = letraDoJsonDoLrcLib(r1c.corpo);
-                if (l != null) return l;
-            }
-            if (r1c.codigo == 503) sobrecarregado = true;
-            r1 = r1c;
-        }
+        long prazoLrcLib = agoraInicio + 8500L;
+        boolean houveRespostaHttp = false;
+        boolean sobrecarregado = false;
 
-        // 1b. Fallback em /api/get com titulo limpo se o bruto falhou
-        if (!sobrecarregado && temFallbackLimpo) {
-            RespostaHttp r2 = pedirLrcLibGet(artistaUso, limpo, "", duracao);
-            if (r2.codigo == 200 && r2.corpo != null) {
-                String l = letraDoJsonDoLrcLib(r2.corpo);
-                if (l != null) return l;
+        // 1. lrclib /api/get com titulo bruto (somente quando artista nao esta vazio)
+        if (!artistaUso.isEmpty()) {
+            RespostaHttp r1 = pedirLrcLibGet(artistaUso, bruto, album, durNorm);
+            if (r1.codigo > 0) houveRespostaHttp = true;
+            if (r1.codigo == 200 && r1.corpo != null && lrclibJsonCompativelComSequencia(r1.corpo, bruto)) {
+                String l = letraDoJsonDoLrcLib(r1.corpo);
+                if (l != null) return guardarCacheLetra(chaveCache, l, true);
             }
-            if (r2.codigo == 503) sobrecarregado = true;
-            if (r2.codigo == 404 && duracao > 0 && !sobrecarregado) {
-                RespostaHttp r2b = pedirLrcLibGet(artistaUso, limpo, "", 0);
-                if (r2b.codigo == 200 && r2b.corpo != null) {
-                    String l = letraDoJsonDoLrcLib(r2b.corpo);
-                    if (l != null) return l;
+            sobrecarregado = (r1.codigo == 503);
+            if ((r1.codigo == 404 || (r1.codigo == 200 && !lrclibJsonCompativelComSequencia(r1.corpo, bruto)))
+                    && album != null && !album.isEmpty() && System.currentTimeMillis() < prazoLrcLib) {
+                RespostaHttp r1b = pedirLrcLibGet(artistaUso, bruto, "", durNorm);
+                if (r1b.codigo > 0) houveRespostaHttp = true;
+                if (r1b.codigo == 200 && r1b.corpo != null && lrclibJsonCompativelComSequencia(r1b.corpo, bruto)) {
+                    String l = letraDoJsonDoLrcLib(r1b.corpo);
+                    if (l != null) return guardarCacheLetra(chaveCache, l, true);
                 }
-                if (r2b.codigo == 503) sobrecarregado = true;
+                if (r1b.codigo == 503) sobrecarregado = true;
+                r1 = r1b;
+            }
+            if ((r1.codigo == 404 || (r1.codigo == 200 && !lrclibJsonCompativelComSequencia(r1.corpo, bruto)))
+                    && durNorm > 0 && !sobrecarregado && System.currentTimeMillis() < prazoLrcLib) {
+                RespostaHttp r1c = pedirLrcLibGet(artistaUso, bruto, "", 0);
+                if (r1c.codigo > 0) houveRespostaHttp = true;
+                if (r1c.codigo == 200 && r1c.corpo != null && lrclibJsonCompativelComSequencia(r1c.corpo, bruto)) {
+                    String l = letraDoJsonDoLrcLib(r1c.corpo);
+                    if (l != null) return guardarCacheLetra(chaveCache, l, true);
+                }
+                if (r1c.codigo == 503) sobrecarregado = true;
+                r1 = r1c;
+            }
+
+            // 1b. Fallback em /api/get com titulo limpo se o bruto falhou
+            if (!sobrecarregado && temFallbackLimpo && System.currentTimeMillis() < prazoLrcLib) {
+                RespostaHttp r2 = pedirLrcLibGet(artistaUso, limpo, "", durNorm);
+                if (r2.codigo > 0) houveRespostaHttp = true;
+                if (r2.codigo == 200 && r2.corpo != null && lrclibJsonCompativelComSequencia(r2.corpo, bruto)) {
+                    String l = letraDoJsonDoLrcLib(r2.corpo);
+                    if (l != null) return guardarCacheLetra(chaveCache, l, true);
+                }
+                if (r2.codigo == 503) sobrecarregado = true;
+                if (r2.codigo == 404 && durNorm > 0 && !sobrecarregado && System.currentTimeMillis() < prazoLrcLib) {
+                    RespostaHttp r2b = pedirLrcLibGet(artistaUso, limpo, "", 0);
+                    if (r2b.codigo > 0) houveRespostaHttp = true;
+                    if (r2b.codigo == 200 && r2b.corpo != null && lrclibJsonCompativelComSequencia(r2b.corpo, bruto)) {
+                        String l = letraDoJsonDoLrcLib(r2b.corpo);
+                        if (l != null) return guardarCacheLetra(chaveCache, l, true);
+                    }
+                    if (r2b.codigo == 503) sobrecarregado = true;
+                }
+            }
+
+            // 1c. Fallback de versao de estudio (sem `(Ao Vivo)` / `(Acustico)` / `(Live)`)
+            if (!sobrecarregado && temFallbackEstudio && System.currentTimeMillis() < prazoLrcLib) {
+                RespostaHttp rEst = pedirLrcLibGet(artistaUso, estudio, "", 0);
+                if (rEst.codigo > 0) houveRespostaHttp = true;
+                if (rEst.codigo == 200 && rEst.corpo != null && lrclibJsonCompativelComSequencia(rEst.corpo, estudio)) {
+                    String l = letraDoJsonDoLrcLib(rEst.corpo);
+                    if (l != null) return guardarCacheLetra(chaveCache, l, true);
+                }
+                if (rEst.codigo == 503) sobrecarregado = true;
             }
         }
 
-        // 2. lrclib /api/search estruturado (sem `q`) SOMENTE em 404, NUNCA apos 503
+        // 2. lrclib /api/search estruturado (sem `q`) SOMENTE quando nao houve 503
         String encontrada = null;
-        if (!sobrecarregado) {
-            encontrada = letraDoLrcLibPorBusca(artistaUso, bruto, duracao);
-            if (encontrada != null) return encontrada;
-            if (temFallbackLimpo) {
-                encontrada = letraDoLrcLibPorBusca(artistaUso, limpo, duracao);
-                if (encontrada != null) return encontrada;
+        if (!sobrecarregado && System.currentTimeMillis() < prazoLrcLib) {
+            encontrada = letraDoLrcLibPorBusca(artistaUso, bruto, durNorm);
+            if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
+            if (temFallbackLimpo && System.currentTimeMillis() < prazoLrcLib) {
+                encontrada = letraDoLrcLibPorBusca(artistaUso, limpo, durNorm);
+                if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
             }
-            if (!artistaLead.isEmpty() && !artistaLead.equalsIgnoreCase(artistaUso)) {
-                encontrada = letraDoLrcLibPorBusca(artistaLead, temFallbackLimpo ? limpo : bruto, duracao);
-                if (encontrada != null) return encontrada;
+            if (!artistaLead.isEmpty() && !artistaLead.equalsIgnoreCase(artistaUso)
+                    && System.currentTimeMillis() < prazoLrcLib) {
+                encontrada = letraDoLrcLibPorBusca(artistaLead, temFallbackLimpo ? limpo : bruto, durNorm);
+                if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
+            }
+            if (temFallbackEstudio && System.currentTimeMillis() < prazoLrcLib) {
+                String artEst = !artistaLead.isEmpty() ? artistaLead : artistaUso;
+                encontrada = letraDoLrcLibPorBusca(artEst, estudio, 0);
+                if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
             }
         }
 
         // 2a. Split "Artista Real - Titulo Real" no titulo (uploaders/canais YT)
         String splitArtista = "";
         String splitTitulo = "";
-        String baseLimpo = !limpo.isEmpty() ? limpo : bruto;
         if (baseLimpo != null && !baseLimpo.isEmpty()) {
             String normDash = baseLimpo.replace('\u2013', '-').replace('\u2014', '-');
             int sep = normDash.indexOf(" - ");
@@ -8049,45 +8733,55 @@ final class ServidorLocal {
             }
         }
         if (encontrada == null && !sobrecarregado && !splitArtista.isEmpty() && !splitTitulo.isEmpty()
-                && !splitArtista.equalsIgnoreCase(splitTitulo)) {
-            encontrada = letraDoLrcLibPorBusca(splitArtista, splitTitulo, duracao);
-            if (encontrada != null) return encontrada;
+                && !splitArtista.equalsIgnoreCase(splitTitulo) && System.currentTimeMillis() < prazoLrcLib) {
+            encontrada = letraDoLrcLibPorBusca(splitArtista, splitTitulo, durNorm);
+            if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
         }
 
-        // 2b. Fallback LRCLIB apenas por titulo limpo + duracao (para uploaders/handles YT)
-        if (encontrada == null && !sobrecarregado) {
+        // 2b. Fallback LRCLIB apenas por titulo limpo + duracao (para uploaders/handles YT ou busca manual sem artista)
+        if (encontrada == null && !sobrecarregado && System.currentTimeMillis() < prazoLrcLib) {
             String normBase = normalizarTextoMusical(baseLimpo);
             int numPalavras = normBase.isEmpty() ? 0 : normBase.split(" ").length;
             if (numPalavras >= 2 || baseLimpo.length() >= 10) {
-                encontrada = lrclibSearchPorTituloEDuracao(baseLimpo, duracao);
-                if (encontrada != null) return encontrada;
+                encontrada = lrclibSearchPorTituloEDuracao(baseLimpo, durNorm);
+                if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
             }
             if ((artista == null || artista.trim().isEmpty() || ehProvavelUploaderHandle(artista))
-                    && !splitTitulo.isEmpty()) {
+                    && !splitTitulo.isEmpty() && System.currentTimeMillis() < prazoLrcLib) {
                 String subNorm = normalizarTextoMusical(splitTitulo);
                 int subPalavras = subNorm.isEmpty() ? 0 : subNorm.split(" ").length;
                 if (!splitTitulo.equalsIgnoreCase(baseLimpo)
                         && !contemVariantePreservada(subNorm)
                         && (subPalavras >= 2 || splitTitulo.length() >= 10)) {
-                    encontrada = lrclibSearchPorTituloEDuracao(splitTitulo, duracao);
-                    if (encontrada != null) return encontrada;
+                    encontrada = lrclibSearchPorTituloEDuracao(splitTitulo, durNorm);
+                    if (encontrada != null) return guardarCacheLetra(chaveCache, encontrada, true);
                 }
             }
         }
 
-        // 3. lyrics.ovh em qualquer falha do LRCLIB — com artista/titulo limpos + split/lead
+        // 3. lyrics.ovh em qualquer falha do LRCLIB — com artista/titulo limpos + split/lead/estudio
         String tituloOvh = temFallbackLimpo ? limpo : bruto;
-        String l3 = letraDoLyricsOvh(artistaUso, tituloOvh);
-        if (l3 != null) return l3;
+        if (!artistaUso.isEmpty()) {
+            String l3 = letraDoLyricsOvh(artistaUso, tituloOvh);
+            if (l3 != null) return guardarCacheLetra(chaveCache, l3, true);
+        }
         if (!splitArtista.isEmpty() && !splitTitulo.isEmpty()) {
-            l3 = letraDoLyricsOvh(splitArtista, splitTitulo);
-            if (l3 != null) return l3;
+            String l3 = letraDoLyricsOvh(splitArtista, splitTitulo);
+            if (l3 != null) return guardarCacheLetra(chaveCache, l3, true);
         }
         if (!artistaLead.isEmpty() && !artistaLead.equalsIgnoreCase(artistaUso)) {
-            l3 = letraDoLyricsOvh(artistaLead, tituloOvh);
-            if (l3 != null) return l3;
+            String l3 = letraDoLyricsOvh(artistaLead, tituloOvh);
+            if (l3 != null) return guardarCacheLetra(chaveCache, l3, true);
+        }
+        if (temFallbackEstudio && !artistaUso.isEmpty()) {
+            String artEst = !artistaLead.isEmpty() ? artistaLead : artistaUso;
+            String l3 = letraDoLyricsOvh(artEst, estudio);
+            if (l3 != null) return guardarCacheLetra(chaveCache, l3, true);
         }
 
+        if (houveRespostaHttp) {
+            guardarCacheLetra(chaveCache, "{\"lyrics\":null}", false);
+        }
         return "{\"lyrics\":null}";
     }
 
@@ -8179,8 +8873,10 @@ final class ServidorLocal {
             int close = rest.indexOf(closer, open + 1);
             if (close < 0) break;
             String inner = rest.substring(open + 1, close);
-            boolean ruidoso = inner.matches("(?i)^\\s*part\\.\\s+[^0-9].*");
-            if (!ruidoso) {
+            boolean preservarInner = !ColecaoMusical.extrairMarcadorDeSequencia(inner).isEmpty()
+                    || ColecaoMusical.temVersaoEstiloAlterada(inner);
+            boolean ruidoso = !preservarInner && inner.matches("(?i)^\\s*part\\.\\s+[^0-9].*");
+            if (!ruidoso && !preservarInner) {
                 for (String w : RUIDO_PARENTESES) {
                     if (contemFraseRuido(inner, w)) { ruidoso = true; break; }
                 }
@@ -8201,11 +8897,15 @@ final class ServidorLocal {
             int dash = normalDash.indexOf(" - ", pos);
             if (dash < 0) break;
             String tail = normalDash.substring(dash + 3).trim();
+            boolean preservarTail = !ColecaoMusical.extrairMarcadorDeSequencia(tail).isEmpty()
+                    || ColecaoMusical.temVersaoEstiloAlterada(tail);
             boolean ruidoso = false;
-            for (String p : RUIDO_SUFIXO) {
-                if (contemFraseRuido(tail, p)) { ruidoso = true; break; }
+            if (!preservarTail) {
+                for (String p : RUIDO_SUFIXO) {
+                    if (contemFraseRuido(tail, p)) { ruidoso = true; break; }
+                }
             }
-            if (!ruidoso) {
+            if (!ruidoso && !preservarTail) {
                 String[] toks = tail.split("\\s+");
                 if (toks.length > 0 && toks[0].matches("\\d{4}")
                         && (contemFraseRuido(tail, "version")
@@ -8237,12 +8937,16 @@ final class ServidorLocal {
 
     /** GET JSON com status HTTP, User-Agent e Lrclib-Client. */
     private RespostaHttp pedirJsonComStatus(String url, boolean tentar503) {
+        return pedirJsonComStatus(url, tentar503, 8000, 9000);
+    }
+
+    private RespostaHttp pedirJsonComStatus(String url, boolean tentar503, int connectTimeoutMs, int readTimeoutMs) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod("GET");
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(9000);
+            c.setConnectTimeout(connectTimeoutMs);
+            c.setReadTimeout(readTimeoutMs);
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("User-Agent", "Roquetify/5.1.0 (Android)");
             c.setRequestProperty("Lrclib-Client", "Roquetify/5.1.0 (Android)");
@@ -8258,7 +8962,7 @@ final class ServidorLocal {
                 c.disconnect();
                 c = null;
                 try { Thread.sleep(esperaMs); } catch (InterruptedException ignored) { }
-                return pedirJsonComStatus(url, false);
+                return pedirJsonComStatus(url, false, connectTimeoutMs, readTimeoutMs);
             }
             if (codigo != 200) return new RespostaHttp(codigo, null);
             try (InputStream in = c.getInputStream()) {
@@ -8278,7 +8982,7 @@ final class ServidorLocal {
                 .append("&track_name=").append(urlEnc(titulo));
         if (album != null && !album.isEmpty()) sb.append("&album_name=").append(urlEnc(album));
         if (duracao >= 1 && duracao <= 3600) sb.append("&duration=").append(duracao);
-        return pedirJsonComStatus(sb.toString(), true);
+        return pedirJsonComStatus(sb.toString(), true, 4500, 5500);
     }
 
     /** /api/search estruturado (sem `q`) com scanner seguro de objetos e tolerancia +-2s/+-4s. */
@@ -8287,10 +8991,14 @@ final class ServidorLocal {
         StringBuilder sb = new StringBuilder("https://lrclib.net/api/search?track_name=")
                 .append(urlEnc(titulo));
         if (artista != null && !artista.isEmpty()) sb.append("&artist_name=").append(urlEnc(artista));
-        RespostaHttp resp = pedirJsonComStatus(sb.toString(), false);
+        RespostaHttp resp = pedirJsonComStatus(sb.toString(), false, 4500, 5500);
         if (resp.codigo != 200 || resp.corpo == null) return null;
+        return escolherLetraLrcLibPorBuscaJson(resp.corpo, artista, titulo, duracao);
+    }
 
-        java.util.List<String> objs = dividirObjetosJson(resp.corpo);
+    static String escolherLetraLrcLibPorBuscaJson(String corpoJson, String artista, String titulo, int duracao) {
+        if (corpoJson == null || corpoJson.isEmpty() || titulo == null || titulo.isEmpty()) return null;
+        java.util.List<String> objs = dividirObjetosJson(corpoJson);
         String alvoTit = normalizarTexto(limparRuidoDeTitulo(titulo));
         String alvoArt = normalizarTexto(artista);
         String melhorJson = null;
@@ -8306,6 +9014,7 @@ final class ServidorLocal {
 
             String candTitBruto = campoStr(obj, "trackName");
             if (candTitBruto.isEmpty()) candTitBruto = campoStr(obj, "name");
+            if (!ColecaoMusical.sequenciasCompativeis(titulo, candTitBruto)) continue;
             String candTit = normalizarTexto(limparRuidoDeTitulo(candTitBruto));
             String candArt = normalizarTexto(campoStr(obj, "artistName"));
             if (!alvoTit.isEmpty() && !candTit.isEmpty() && !candTit.contains(alvoTit) && !alvoTit.contains(candTit)) continue;
@@ -8328,10 +9037,12 @@ final class ServidorLocal {
                                               .trim();
                         if (!plainTexto.isEmpty()) {
                             resgateScore = score;
-                            resgatePlainJson = "{\"lyrics\":{\"id\":null,\"trackName\":\"" + escapar(candTitBruto.isEmpty() ? titulo : candTitBruto)
-                                    + "\",\"artistName\":\"" + escapar(campoStr(obj, "artistName").isEmpty() ? artista : campoStr(obj, "artistName"))
-                                    + "\",\"instrumental\":false,\"plainLyrics\":\"" + escapar(plainTexto)
-                                    + "\",\"syncedLyrics\":null},\"provider\":\"LRCLIB\"}";
+                            String nomeFaixaResg = candTitBruto.isEmpty() ? titulo : candTitBruto;
+                            String nomeArtResg = campoStr(obj, "artistName").isEmpty() ? artista : campoStr(obj, "artistName");
+                            resgatePlainJson = "{\"lyrics\":{\"id\":null,\"trackName\":\"" + escaparJson(nomeFaixaResg)
+                                    + "\",\"artistName\":\"" + escaparJson(nomeArtResg)
+                                    + "\",\"instrumental\":false,\"plainLyrics\":\"" + escaparLetra(plainTexto)
+                                    + "\",\"syncedLyrics\":null,\"hasWordSync\":false},\"provider\":\"LRCLIB\"}";
                         }
                     }
                     continue;
@@ -8414,13 +9125,18 @@ final class ServidorLocal {
         if (dur <= 0 && palavras < 3) return null;
 
         String url = "https://lrclib.net/api/search?track_name=" + urlEnc(tituloLimpo);
-        RespostaHttp resp = pedirJsonComStatus(url, false);
+        RespostaHttp resp = pedirJsonComStatus(url, false, 4500, 5500);
         if (resp.codigo != 200 || resp.corpo == null) return null;
-        return escolherCandidatoLrcLibPorTituloEDuracao(resp.corpo, alvoNorm, palavras, dur);
+        return escolherCandidatoLrcLibPorTituloEDuracao(resp.corpo, tituloLimpo, alvoNorm, palavras, dur);
     }
 
-    /** Seleciona o melhor candidato do array JSON do LRCLIB por titulo canonico + duracao. */
     static String escolherCandidatoLrcLibPorTituloEDuracao(String corpoJson, String alvoNorm, int palavras, int dur) {
+        return escolherCandidatoLrcLibPorTituloEDuracao(corpoJson, "", alvoNorm, palavras, dur);
+    }
+
+    /** Seleciona o melhor candidato do array JSON do LRCLIB por titulo canonico + sequencia + duracao. */
+    static String escolherCandidatoLrcLibPorTituloEDuracao(String corpoJson, String tituloPedidoBruto,
+                                                           String alvoNorm, int palavras, int dur) {
         if (corpoJson == null || corpoJson.isEmpty() || alvoNorm == null || alvoNorm.isEmpty()) return null;
         java.util.List<String> objs = dividirObjetosJson(corpoJson);
         String melhorJson = null;
@@ -8435,6 +9151,10 @@ final class ServidorLocal {
 
             String candTitBruto = campoTextoNivelTopo(obj, "trackName");
             if (candTitBruto.isEmpty()) candTitBruto = campoTextoNivelTopo(obj, "name");
+            if (tituloPedidoBruto != null && !tituloPedidoBruto.isEmpty()
+                    && !ColecaoMusical.sequenciasCompativeis(tituloPedidoBruto, candTitBruto)) {
+                continue;
+            }
             String candNorm = normalizarTextoMusical(limparTituloCanonica(candTitBruto));
             if (!candNorm.equals(alvoNorm)) continue;
 
@@ -9354,7 +10074,9 @@ final class ServidorLocal {
             String inner = rest.substring(open + 1, close);
             String innerNorm = normalizarTextoMusical(inner);
             boolean ruidoso = false;
-            if (!contemVariantePreservada(innerNorm)) {
+            if (!contemVariantePreservada(innerNorm)
+                    && ColecaoMusical.extrairMarcadorDeSequencia(inner).isEmpty()
+                    && !ColecaoMusical.temVersaoEstiloAlterada(inner)) {
                 ruidoso = ehBlocoProdOuFeat(inner, innerNorm);
                 if (!ruidoso) {
                     for (String w : RUIDO_CANONICO_COLCHETES) {
@@ -9375,7 +10097,9 @@ final class ServidorLocal {
         if (pipeIdx > 0) {
             String tail = res.substring(pipeIdx + 3).trim();
             String tailNorm = normalizarTextoMusical(tail);
-            if (!contemVariantePreservada(tailNorm) && ehSufixoRuidoCanonico(tail, tailNorm)) {
+            if (!contemVariantePreservada(tailNorm)
+                    && !ColecaoMusical.temVersaoEstiloAlterada(tail)
+                    && ehSufixoRuidoCanonico(tail, tailNorm)) {
                 res = res.substring(0, pipeIdx).trim();
             }
         }
@@ -9387,7 +10111,10 @@ final class ServidorLocal {
             if (dash < 0) break;
             String tail = normalDash.substring(dash + 3).trim();
             String tailNorm = normalizarTextoMusical(tail);
-            if (!contemVariantePreservada(tailNorm) && ehSufixoRuidoCanonico(tail, tailNorm)) {
+            if (!contemVariantePreservada(tailNorm)
+                    && ColecaoMusical.extrairMarcadorDeSequencia(tail).isEmpty()
+                    && !ColecaoMusical.temVersaoEstiloAlterada(tail)
+                    && ehSufixoRuidoCanonico(tail, tailNorm)) {
                 res = res.substring(0, dash).trim();
                 break;
             }
@@ -9905,16 +10632,31 @@ final class ServidorLocal {
                 + ",\"artistId\":\"" + idResolvido + "\",\"provider\":\"Deezer (local)\"}";
     }
 
-    /** 3. lyrics.ovh -- ultimo recurso (agora rotulado corretamente como provider lyrics.ovh). */
+    /** Extrai e higieniza o payload JSON do lyrics.ovh sem regex fragil, decodificando escapes Unicode JSON e removendo cabecalho frances. */
+    static String extrairLetraDeJsonLyricsOvh(String corpoJson) {
+        if (corpoJson == null || corpoJson.isEmpty()) return null;
+        String bruto = campoDeTextoLongo(corpoJson, "lyrics");
+        if (bruto == null || bruto.isEmpty()) return null;
+        String norm = bruto.replace("\r\n", "\n").replace('\r', '\n').trim();
+        norm = norm.replaceFirst("(?iu)^paroles\\s+de\\s+la\\s+chanson\\b[^\\n]*\\n+", "").trim();
+        if (norm.isEmpty()) return null;
+        int linhasNaoVazias = 0;
+        for (String ln : norm.split("\n")) {
+            if (!ln.trim().isEmpty()) linhasNaoVazias++;
+        }
+        if (linhasNaoVazias < 3 && norm.length() < 60) return null;
+        return "{\"lyrics\":{\"plainLyrics\":\"" + escaparLetra(norm)
+                + "\",\"syncedLyrics\":null,\"instrumental\":false,\"hasWordSync\":false},\"provider\":\"lyrics.ovh\"}";
+    }
+
+    /** 3. lyrics.ovh -- ultimo recurso (rotulado corretamente como provider lyrics.ovh). */
     private String letraDoLyricsOvh(String artista, String titulo) {
-        RespostaHttp resp = pedirJsonComStatus("https://api.lyrics.ovh/v1/" + urlEnc(artista) + "/" + urlEnc(titulo), false);
+        if (artista == null || artista.trim().isEmpty() || titulo == null || titulo.trim().isEmpty()) return null;
+        RespostaHttp resp = pedirJsonComStatus(
+                "https://api.lyrics.ovh/v1/" + urlEnc(artista.trim()) + "/" + urlEnc(titulo.trim()),
+                false, 4500, 5000);
         if (resp.codigo != 200 || resp.corpo == null) return null;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\"lyrics\"\\s*:\\s*\"((?:[^\"\\]|\\.)*)\"").matcher(resp.corpo);
-        if (!m.find()) return null;
-        String texto = m.group(1).replace("\\n", "\n").replace("\\r", "").replace("\\\"", "\"");
-        if (texto.trim().isEmpty()) return null;
-        return "{\"lyrics\":{\"plainLyrics\":\"" + escaparLetra(texto) + "\",\"syncedLyrics\":null,\"instrumental\":false,\"hasWordSync\":false},\"provider\":\"lyrics.ovh\"}";
+        return extrairLetraDeJsonLyricsOvh(resp.corpo);
     }
 
     /** *`URI.encode` que nao lanca excepcao.* */
@@ -10001,8 +10743,13 @@ final class ServidorLocal {
         java.util.List<Thread> threads = new java.util.ArrayList<>();
         for (String v : vids) {
             Thread t = new Thread(() -> {
-                try { player(v, "VISIONOS", "1.02", "101", uaDoAudio); }
-                catch (Exception ignored) { }
+                try {
+                    String u = player(v, "VISIONOS", "1.02", "101", UA_VISIONOS);
+                    if (u != null && !u.isEmpty() && cacheUrlAudio.size() <= 64) {
+                        cacheUrlAudio.put(chaveCacheUrlAudio(v, false),
+                                new UrlAudioCacheada(u, UA_VISIONOS, System.currentTimeMillis() + URL_AUDIO_CACHE_TTL_MS));
+                    }
+                } catch (Exception ignored) { }
             }, "dur-" + v);
             t.setDaemon(true);
             t.start();
@@ -10079,9 +10826,19 @@ final class ServidorLocal {
                 try {
                     String consulta = artista.isEmpty() ? titulo : titulo + " " + artista;
                     String res = buscarYoutubeMusic(consulta);
-                    java.util.regex.Matcher mv = java.util.regex.Pattern
-                            .compile("\"videoId\"\\s*:\\s*\"([\\w-]{6,})\"").matcher(res);
-                    if (mv.find()) vids[idx] = mv.group(1);
+                    String melhorVid = null;
+                    int melhorNota = -99999;
+                    for (String obj : dividirObjetosJson(res)) {
+                        if (!ColecaoMusical.versoesCompativeis(titulo, campoStr(obj, "name"))) continue;
+                        int nota = pontuarCandidatoResolve(obj, titulo, artista, 0, false);
+                        if (nota > melhorNota) {
+                            melhorNota = nota;
+                            melhorVid = campoStr(obj, "videoId");
+                        }
+                    }
+                    if (melhorVid != null && !melhorVid.isEmpty() && melhorNota >= 55) {
+                        vids[idx] = melhorVid;
+                    }
                 } catch (Exception ignored) { }
             }, "feed-" + k);
             t.setDaemon(true);
@@ -10467,6 +11224,15 @@ final class ServidorLocal {
             }
         }
 
+        static String limparNomeBaseDownload(String nome) {
+            String limpo = (nome == null ? "faixa" : nome)
+                    .replaceAll("[\\\\/:*?\"<>|]", "_")
+                    .replaceAll("\\s+", " ").trim();
+            if (limpo.isEmpty()) limpo = "faixa";
+            if (limpo.length() > 80) limpo = limpo.substring(0, 80);
+            return limpo;
+        }
+
         /**
          * Pipeline unificado de download completo (.m4a ou .mp3 via LAME + ID3v2.4),
          * partilhado por `/api/download` e `MainActivity.RoquetifyDownload`.
@@ -10498,6 +11264,7 @@ final class ServidorLocal {
             String yr = ano == null ? "" : ano.trim();
             String ext = (extensao == null || extensao.trim().isEmpty()) ? "m4a" : extensao.trim();
             String nome = art.isEmpty() ? tit : (art + " - " + tit);
+            String nomeBaseLimpo = limparNomeBaseDownload(nome);
             String urlInterno = origem + "/api/ytmusic-stream?videoId=" + urlEnc(vid) + "&formato=m4a";
 
             java.io.File temporario = null;
@@ -10519,26 +11286,28 @@ final class ServidorLocal {
                         }
                         boolean marcou = TagId3Lite.escreverEmFicheiro(mp3, tit, art, alb, yr, "youtube-music");
                         android.util.Log.i("Roquetify", "mp3: id3v2.4=" + marcou + ", " + mp3.length() + " bytes");
-                        String caminhoMp3 = gravarFicheiro(contexto, mp3, nome, "mp3");
+                        String caminhoMp3 = gravarFicheiro(contexto, mp3, nomeBaseLimpo, "mp3");
                         if (caminhoMp3 == null) {
                             throw new java.io.IOException("o MediaStore recusou o mp3");
                         }
-                        return "{\"ok\":true,\"caminho\":\"" + escapar(caminhoMp3)
-                                + "\",\"titulo\":\"" + escapar(tit)
-                                + "\",\"artista\":\"" + escapar(art)
+                        return "{\"ok\":true,\"nome\":\"" + escaparJson(nomeBaseLimpo + ".mp3")
+                                + "\",\"caminho\":\"" + escaparJson(caminhoMp3)
+                                + "\",\"titulo\":\"" + escaparJson(tit)
+                                + "\",\"artista\":\"" + escaparJson(art)
                                 + "\",\"formato\":\"mp3\",\"bytes\":" + mp3.length() + "}";
                     } catch (Throwable t) {
                         android.util.Log.w("Roquetify", "mp3 falhou, a gravar m4a completo: " + t);
                     }
                 }
 
-                String caminhoM4a = gravarFicheiro(contexto, temporario, nome, "m4a");
+                String caminhoM4a = gravarFicheiro(contexto, temporario, nomeBaseLimpo, "m4a");
                 if (caminhoM4a == null) {
                     return "{\"ok\":false,\"erro\":\"o Android nao gravou o ficheiro\"}";
                 }
-                return "{\"ok\":true,\"caminho\":\"" + escapar(caminhoM4a)
-                        + "\",\"titulo\":\"" + escapar(tit)
-                        + "\",\"artista\":\"" + escapar(art)
+                return "{\"ok\":true,\"nome\":\"" + escaparJson(nomeBaseLimpo + ".m4a")
+                        + "\",\"caminho\":\"" + escaparJson(caminhoM4a)
+                        + "\",\"titulo\":\"" + escaparJson(tit)
+                        + "\",\"artista\":\"" + escaparJson(art)
                         + "\",\"formato\":\"m4a\",\"bytes\":" + temporario.length() + "}";
             } catch (Throwable t) {
                 android.util.Log.w("Roquetify", "executarDownloadCompleto falhou: " + t);

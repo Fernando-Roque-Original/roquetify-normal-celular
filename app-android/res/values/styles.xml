@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="TemaRoquetify" parent="@android:style/Theme.NoTitleBar">
+        <item name="android:windowBackground">@color/roquetify_boot_bg</item>
+        <item name="android:colorBackground">@color/roquetify_boot_bg</item>
+    </style>
+</resources>

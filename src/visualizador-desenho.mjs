@@ -5349,38 +5349,32 @@ export function desenharOHalo(ctx, {
   // **Os 5 aneis** — *cada um com o SEU raio e a SUA cobertura.*
   const circunferencia = 2 * Math.PI * raio;
   const passos = Math.max(180, Math.min(1440, Math.round(circunferencia)));
+  const invPassosDoisPi = (Math.PI * 2) / passos;
+  if (haloPassosCacheados !== passos) {
+    for (let i = 0; i <= passos; i++) {
+      const t = i * invPassosDoisPi;
+      HALO_COS_TABELA[i] = Math.cos(t);
+      HALO_SIN_TABELA[i] = Math.sin(t);
+    }
+    haloPassosCacheados = passos;
+  }
+  const ampHalo = m.amplitude;
+  const ondasPorPasso = m.ondas * invPassosDoisPi;
+  for (let i = 0; i <= passos; i++) {
+    HALO_ONDA_BASE[i] = ampHalo * Math.sin(ondasPorPasso * i + fase);
+  }
+  const sigmaEscala = HALO.sigmaDaEspessura * sigmaDoAnel;
+  const brilhoAgudosHalo = agudos > 0 ? (1 + 0.14 * Math.max(0, Math.min(1, agudos))) : 1;
   for (let anel = 0; anel < HALO.offsets.length; anel++) {
-    // =====================================================================
-    // 2026-10-25 — O `sigma` E' A FAIXA, NAO A ESPESSURA
-    // =====================================================================
-    // ***O `bater` existia para INCHAR o halo com o grave*** *(`faixa = base x
-    // (1 + 0.4 * bater)`).* **Com o `sigma = m.espessura` o `bater` deixou de ter
-    // efeito nenhum** — *`m.espessura` nao sabe do `bater`.*
-    //
-    // ***E o `3` testes falharam por isso:*** *o `o bater INCHA o halo` mediu
-    // `razao = 1.000`, e estava certo a exigir `1.4`.*
-    //
-    // **O `sigma` passa a ser `faixa / 2.2`** — *a mesma relacao que a faixa
-    // antiga tinha com a espessura (`espessura x 2.2`).* **Logo os 5 aneis
-    // espalham-se com o `bater` e continuam a caber: `+-2 sigma = +-faixa/1.1`,
-    // e a faixa e' o que o desenho prometia.**
-    // =====================================================================
-    // 2026-10-27: o sigma vem da geometria (fonte unica), limitado pelo que cabe.
-    const sigma = sigmaDoAnel;
-    const raioDoAnel = raio + HALO.offsets[anel] * HALO.sigmaDaEspessura * sigma;
-    const brilhoAgudosHalo = agudos > 0 ? (1 + 0.14 * Math.max(0, Math.min(1, agudos))) : 1;
+    const raioDoAnel = raio + HALO.offsets[anel] * sigmaEscala;
     // **A cobertura gaussiana** — *o alfa do anel, e a razao de o brilho «respirar».*
     ctx.globalAlpha = Math.max(0, Math.min(1, opacidade * HALO.cobertura[anel] * brilhoAgudosHalo));
     ctx.beginPath();
-    for (let i = 0; i <= passos; i++) {
-      const t = (i / passos) * Math.PI * 2;
-      // **A MESMA curva das barras** - *`meio + amplitude Â· sin(ondas Â· t)`,
-      // *deslocada para fora pela borda do anel.*
-      const r = raioDoAnel + m.amplitude * Math.sin(m.ondas * t + fase);
-      const x = cx + Math.cos(t) * r;
-      const y = cy + Math.sin(t) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+    const rInicial = raioDoAnel + HALO_ONDA_BASE[0];
+    ctx.moveTo(cx + HALO_COS_TABELA[0] * rInicial, cy + HALO_SIN_TABELA[0] * rInicial);
+    for (let i = 1; i <= passos; i++) {
+      const r = raioDoAnel + HALO_ONDA_BASE[i];
+      ctx.lineTo(cx + HALO_COS_TABELA[i] * r, cy + HALO_SIN_TABELA[i] * r);
     }
     ctx.closePath();
     ctx.stroke();
@@ -5388,5 +5382,10 @@ export function desenharOHalo(ctx, {
   ctx.restore();
   return passos + 1;
 }
+
+const HALO_COS_TABELA = new Float32Array(1441);
+const HALO_SIN_TABELA = new Float32Array(1441);
+const HALO_ONDA_BASE = new Float32Array(1441);
+let haloPassosCacheados = 0;
 
 export { faseDoGiro };

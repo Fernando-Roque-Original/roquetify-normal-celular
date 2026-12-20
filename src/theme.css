@@ -8263,6 +8263,536 @@ html[data-theme="mint"] body.is-mini-player .player-dock {
   }
 }
 
+/* ============================================================================
+   30. ONDA 19 — ESTADOS VISUAIS DE MINIATURA E LINHA DE FAIXA
+   (hover ▶ / ❚❚, selecionado, carregando via WAAPI e tocando EQ 4 barras)
+   ============================================================================ */
+
+.track-row,
+.library-row {
+  position: relative;
+  transition: background-color 150ms cubic-bezier(0.3, 0, 0, 1),
+              box-shadow 150ms cubic-bezier(0.3, 0, 0, 1);
+}
+
+.track-row:focus-visible,
+.library-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--brand, #1ed760);
+}
+
+.track-thumb-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: fit-content;
+  height: fit-content;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  line-height: 0;
+  cursor: pointer;
+  isolation: isolate;
+}
+
+.track-thumb-wrap > img {
+  display: block;
+}
+
+.library-list.is-grid .library-row .track-thumb-wrap {
+  display: grid;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+}
+
+.track-row .track-thumb-wrap .track-thumb-overlay,
+.library-row .track-thumb-wrap .track-thumb-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background-color: rgba(8, 10, 16, 0.56);
+  color: #ffffff !important;
+  line-height: 0 !important;
+  opacity: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 2;
+  transition: opacity 150ms cubic-bezier(0.3, 0, 0, 1),
+              background-color 150ms cubic-bezier(0.3, 0, 0, 1);
+}
+
+html[data-theme="paper"] .track-row .track-thumb-wrap .track-thumb-overlay,
+html[data-theme="paper"] .library-row .track-thumb-wrap .track-thumb-overlay,
+html[data-theme="hazy"] .track-row .track-thumb-wrap .track-thumb-overlay,
+html[data-theme="hazy"] .library-row .track-thumb-wrap .track-thumb-overlay,
+html[data-theme="mint"] .track-row .track-thumb-wrap .track-thumb-overlay,
+html[data-theme="mint"] .library-row .track-thumb-wrap .track-thumb-overlay {
+  background-color: rgba(14, 18, 28, 0.60);
+}
+
+.track-thumb-overlay > .track-thumb-icon,
+.track-thumb-overlay > .track-thumb-eq {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: scale(0.88);
+  transition: opacity 140ms cubic-bezier(0.3, 0, 0, 1),
+              transform 140ms cubic-bezier(0.3, 0, 0, 1);
+}
+
+.track-thumb-overlay > .track-thumb-icon {
+  display: block;
+  color: #ffffff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
+.track-thumb-overlay > .track-thumb-icon--spinner {
+  color: #ffffff;
+  transform: none;
+  transition: opacity 140ms cubic-bezier(0.3, 0, 0, 1);
+}
+
+.track-row .track-thumb-wrap .track-thumb-eq,
+.library-row .track-thumb-wrap .track-thumb-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2.5px;
+  width: 18px;
+  height: 16px;
+  overflow: visible !important;
+}
+
+.track-thumb-eq > .track-thumb-eq-bar {
+  display: block;
+  width: 3px;
+  height: 15px;
+  border-radius: 999px;
+  background-color: var(--brand, #1ed760);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
+  transform-origin: center bottom;
+}
+
+.track-thumb-eq > .track-thumb-eq-bar--1 { transform: scaleY(0.46); }
+.track-thumb-eq > .track-thumb-eq-bar--2 { transform: scaleY(0.88); }
+.track-thumb-eq > .track-thumb-eq-bar--3 { transform: scaleY(0.62); }
+.track-thumb-eq > .track-thumb-eq-bar--4 { transform: scaleY(0.96); }
+
+/* 30.1 Estado Selecionado (.is-selected / aria-selected="true") */
+.track-row.is-selected,
+.library-list:not(.is-grid) .library-row.is-selected {
+  background-color: color-mix(in srgb, var(--brand, #1ed760) 11%, var(--veu, rgba(255, 255, 255, 0.06)));
+  box-shadow: inset 3px 0 0 0 var(--brand, #1ed760),
+              inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 32%, transparent);
+}
+
+.library-list.is-grid .library-row.is-selected {
+  box-shadow: inset 0 0 0 2px var(--brand, #1ed760);
+}
+
+html[data-theme="paper"] .track-row.is-selected,
+html[data-theme="paper"] .library-list:not(.is-grid) .library-row.is-selected,
+html[data-theme="hazy"] .track-row.is-selected,
+html[data-theme="hazy"] .library-list:not(.is-grid) .library-row.is-selected,
+html[data-theme="mint"] .track-row.is-selected,
+html[data-theme="mint"] .library-list:not(.is-grid) .library-row.is-selected {
+  background-color: color-mix(in srgb, var(--brand, #1ed760) 15%, rgba(0, 0, 0, 0.04));
+  box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--brand, #1ed760) 70%, #0f172a),
+              inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 42%, rgba(0, 0, 0, 0.12));
+}
+
+.track-row.is-selected .track-thumb-wrap,
+.library-row.is-selected .track-thumb-wrap {
+  box-shadow: 0 0 0 2px var(--brand, #1ed760);
+}
+
+.track-row.is-selected .track-thumb-wrap::after,
+.library-row.is-selected .track-thumb-wrap::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background-color: var(--brand, #1ed760);
+  border: 2px solid rgba(10, 12, 18, 0.92);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 140ms cubic-bezier(0.3, 0, 0, 1),
+              transform 140ms cubic-bezier(0.3, 0, 0, 1);
+}
+
+.track-row.is-selected:is(.is-playing, .is-loading, .is-paused) .track-thumb-wrap::after,
+.library-row.is-selected:is(.is-playing, .is-loading, .is-paused) .track-thumb-wrap::after {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+/* 30.2 Estado Carregando (.is-loading / data-estado-faixa="carregando") */
+.track-row.is-loading .track-thumb-wrap .track-thumb-overlay,
+.library-row.is-loading .track-thumb-wrap .track-thumb-overlay,
+.track-row[data-estado-faixa="carregando"] .track-thumb-wrap .track-thumb-overlay,
+.library-row[data-estado-faixa="carregando"] .track-thumb-wrap .track-thumb-overlay {
+  opacity: 1;
+  background-color: rgba(8, 10, 16, 0.64);
+}
+
+.track-row.is-loading .track-thumb-overlay > .track-thumb-icon--spinner,
+.library-row.is-loading .track-thumb-overlay > .track-thumb-icon--spinner,
+.track-row[data-estado-faixa="carregando"] .track-thumb-overlay > .track-thumb-icon--spinner,
+.library-row[data-estado-faixa="carregando"] .track-thumb-overlay > .track-thumb-icon--spinner {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* 30.3 Estado Tocando / Pausada (.is-playing, .is-paused) */
+.track-row.is-playing,
+.library-list:not(.is-grid) .library-row.is-playing {
+  background-color: color-mix(in srgb, var(--brand, #1ed760) 9%, var(--veu-suave, rgba(255, 255, 255, 0.04)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 26%, transparent);
+}
+
+.track-row.is-playing.is-selected,
+.library-list:not(.is-grid) .library-row.is-playing.is-selected {
+  box-shadow: inset 3px 0 0 0 var(--brand, #1ed760),
+              inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 36%, transparent);
+}
+
+.track-row.is-paused,
+.library-list:not(.is-grid) .library-row.is-paused {
+  background-color: color-mix(in srgb, var(--brand, #1ed760) 5%, var(--veu-suave, rgba(255, 255, 255, 0.03)));
+}
+
+html[data-theme="paper"] .track-row.is-playing,
+html[data-theme="paper"] .library-list:not(.is-grid) .library-row.is-playing,
+html[data-theme="hazy"] .track-row.is-playing,
+html[data-theme="hazy"] .library-list:not(.is-grid) .library-row.is-playing,
+html[data-theme="mint"] .track-row.is-playing,
+html[data-theme="mint"] .library-list:not(.is-grid) .library-row.is-playing {
+  background-color: color-mix(in srgb, var(--brand, #1ed760) 13%, rgba(0, 0, 0, 0.03));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 34%, rgba(0, 0, 0, 0.08));
+}
+
+.track-row.is-playing .track-copy strong,
+.library-row.is-playing .library-row-copy strong,
+.track-row.is-paused .track-copy strong,
+.library-row.is-paused .library-row-copy strong,
+.track-row.is-playing .track-index,
+.library-row.is-playing > span:first-child {
+  color: var(--brand, #1ed760) !important;
+}
+
+html[data-theme="paper"] .track-row.is-playing .track-copy strong,
+html[data-theme="paper"] .library-row.is-playing .library-row-copy strong,
+html[data-theme="paper"] .track-row.is-paused .track-copy strong,
+html[data-theme="paper"] .library-row.is-paused .library-row-copy strong,
+html[data-theme="paper"] .track-row.is-playing .track-index,
+html[data-theme="paper"] .library-row.is-playing > span:first-child,
+html[data-theme="hazy"] .track-row.is-playing .track-copy strong,
+html[data-theme="hazy"] .library-row.is-playing .library-row-copy strong,
+html[data-theme="hazy"] .track-row.is-paused .track-copy strong,
+html[data-theme="hazy"] .library-row.is-paused .library-row-copy strong,
+html[data-theme="hazy"] .track-row.is-playing .track-index,
+html[data-theme="hazy"] .library-row.is-playing > span:first-child,
+html[data-theme="mint"] .track-row.is-playing .track-copy strong,
+html[data-theme="mint"] .library-row.is-playing .library-row-copy strong,
+html[data-theme="mint"] .track-row.is-paused .track-copy strong,
+html[data-theme="mint"] .library-row.is-paused .library-row-copy strong,
+html[data-theme="mint"] .track-row.is-playing .track-index,
+html[data-theme="mint"] .library-row.is-playing > span:first-child {
+  color: color-mix(in srgb, var(--brand, #1ed760) 48%, #0f172a) !important;
+}
+
+.track-row.is-playing .track-index:hover::after {
+  content: "❚❚";
+  font-size: 0.66rem;
+  letter-spacing: -1px;
+}
+
+.track-row.is-playing .track-thumb-wrap .track-thumb-overlay,
+.library-row.is-playing .track-thumb-wrap .track-thumb-overlay,
+.track-row[data-estado-faixa="tocando"] .track-thumb-wrap .track-thumb-overlay,
+.library-row[data-estado-faixa="tocando"] .track-thumb-wrap .track-thumb-overlay {
+  opacity: 1;
+}
+
+.track-row.is-playing:not(.is-loading) .track-thumb-overlay > .track-thumb-eq,
+.library-row.is-playing:not(.is-loading) .track-thumb-overlay > .track-thumb-eq,
+.track-row[data-estado-faixa="tocando"] .track-thumb-overlay > .track-thumb-eq,
+.library-row[data-estado-faixa="tocando"] .track-thumb-overlay > .track-thumb-eq {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.track-row.is-paused .track-thumb-wrap .track-thumb-overlay,
+.library-row.is-paused .track-thumb-wrap .track-thumb-overlay,
+.track-row[data-estado-faixa="pausada"] .track-thumb-wrap .track-thumb-overlay,
+.library-row[data-estado-faixa="pausada"] .track-thumb-wrap .track-thumb-overlay {
+  opacity: 1;
+  background-color: rgba(8, 10, 16, 0.48);
+}
+
+.track-row.is-paused:not(.is-loading) .track-thumb-overlay > .track-thumb-icon--pause,
+.library-row.is-paused:not(.is-loading) .track-thumb-overlay > .track-thumb-icon--pause,
+.track-row[data-estado-faixa="pausada"] .track-thumb-overlay > .track-thumb-icon--pause,
+.library-row[data-estado-faixa="pausada"] .track-thumb-overlay > .track-thumb-icon--pause {
+  opacity: 0.92;
+  transform: scale(0.92);
+}
+
+/* 30.4 Hover & Teclado Desktop (@media (hover: hover)) */
+@media (hover: hover) {
+  .track-row:hover,
+  .track-row:focus-visible,
+  .library-list:not(.is-grid) .library-row:hover,
+  .library-list:not(.is-grid) .library-row:focus-visible {
+    background-color: var(--veu-forte);
+    box-shadow: inset 0 0 0 1px var(--line, rgba(255, 255, 255, 0.12));
+  }
+
+  .track-row.is-selected:hover,
+  .track-row.is-selected:focus-visible,
+  .library-list:not(.is-grid) .library-row.is-selected:hover,
+  .library-list:not(.is-grid) .library-row.is-selected:focus-visible {
+    background-color: color-mix(in srgb, var(--brand, #1ed760) 16%, var(--veu-forte));
+    box-shadow: inset 3px 0 0 0 var(--brand, #1ed760),
+                inset 0 0 0 1px color-mix(in srgb, var(--brand, #1ed760) 42%, var(--line, rgba(255, 255, 255, 0.14)));
+  }
+
+  .track-row.is-selected:hover .track-thumb-wrap::after,
+  .track-row.is-selected:focus-visible .track-thumb-wrap::after,
+  .library-row.is-selected:hover .track-thumb-wrap::after,
+  .library-row.is-selected:focus-visible .track-thumb-wrap::after {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+
+  .track-row:hover .track-thumb-wrap .track-thumb-overlay,
+  .track-row:focus-visible .track-thumb-wrap .track-thumb-overlay,
+  .library-row:hover .track-thumb-wrap .track-thumb-overlay,
+  .library-row:focus-visible .track-thumb-wrap .track-thumb-overlay {
+    opacity: 1;
+    background-color: rgba(8, 10, 16, 0.58);
+  }
+
+  /* Linha parada ou pausada em hover/foco: mostra ▶ Play centralizado na miniatura */
+  .track-row:not(.is-playing):not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--play,
+  .track-row:not(.is-playing):not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--play,
+  .library-row:not(.is-playing):not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--play,
+  .library-row:not(.is-playing):not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--play {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .track-row.is-paused:not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--pause,
+  .track-row.is-paused:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--pause,
+  .library-row.is-paused:not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--pause,
+  .library-row.is-paused:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--pause {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+
+  /* Linha tocando em hover/foco: oculta barras EQ e exibe ❚❚ Pause centralizado */
+  .track-row.is-playing:not(.is-loading):hover .track-thumb-overlay > .track-thumb-eq,
+  .track-row.is-playing:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-eq,
+  .library-row.is-playing:not(.is-loading):hover .track-thumb-overlay > .track-thumb-eq,
+  .library-row.is-playing:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-eq {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+
+  .track-row.is-playing:not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--pause,
+  .track-row.is-playing:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--pause,
+  .library-row.is-playing:not(.is-loading):hover .track-thumb-overlay > .track-thumb-icon--pause,
+  .library-row.is-playing:not(.is-loading):focus-visible .track-thumb-overlay > .track-thumb-icon--pause {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track-row,
+  .library-row,
+  .track-row .track-thumb-wrap .track-thumb-overlay,
+  .library-row .track-thumb-wrap .track-thumb-overlay,
+  .track-thumb-overlay > .track-thumb-icon,
+  .track-thumb-overlay > .track-thumb-eq,
+  .track-row.is-selected .track-thumb-wrap::after,
+  .library-row.is-selected .track-thumb-wrap::after {
+    transition: none !important;
+  }
+}
+
+/* 30.5 Topbar .source-status sem truncamento prematuro ("A reprodução foi bloq…") */
+@media (min-width: 1100px) {
+  .source-status,
+  .topbar .source-status {
+    display: block;
+    flex: 0 1 280px;
+    max-width: 280px;
+  }
+}
+
+@media (min-width: 1380px) {
+  .source-status,
+  .topbar .source-status {
+    flex: 0 1 360px;
+    max-width: 360px;
+  }
+}
+
+/* 30.6 Splash Animado de Abertura (#roquetify-boot-splash — movimento finito via WAAPI) */
+#roquetify-boot-splash,
+.roquetify-boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  background-color: #080a10;
+  background-image:
+    radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--brand, #1ed760) 20%, transparent) 0%, transparent 54%),
+    radial-gradient(circle at 64% 62%, rgba(99, 102, 241, 0.14) 0%, transparent 52%);
+}
+
+.roquetify-boot-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 28px 32px;
+  text-align: center;
+}
+
+.roquetify-boot-emblema {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 20px 18px;
+  background: linear-gradient(180deg, #131824 0%, #0b0e15 100%);
+  border: 1.5px solid color-mix(in srgb, var(--brand, #1ed760) 40%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.52),
+    0 0 34px color-mix(in srgb, var(--brand, #1ed760) 22%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.roquetify-boot-barra {
+  display: block;
+  width: 6px;
+  border-radius: 999px;
+  transform-origin: center center;
+  background: linear-gradient(180deg, #6df79e 0%, var(--brand, #1ed760) 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--brand, #1ed760) 32%, transparent);
+}
+
+.roquetify-boot-barra:nth-child(1) {
+  height: 20px;
+  opacity: 0.86;
+}
+
+.roquetify-boot-barra:nth-child(2) {
+  height: 34px;
+}
+
+.roquetify-boot-barra:nth-child(3) {
+  height: 44px;
+}
+
+.roquetify-boot-barra:nth-child(4) {
+  height: 28px;
+}
+
+.roquetify-boot-barra:nth-child(5) {
+  height: 18px;
+  opacity: 0.86;
+}
+
+.roquetify-boot-titulo {
+  margin: 4px 0 0;
+  font-size: 1.44rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #f5f7fa;
+}
+
+.roquetify-boot-subtitulo {
+  margin: -6px 0 2px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #98a2b3;
+}
+
+.roquetify-boot-trilha {
+  position: relative;
+  width: 148px;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: #1b2230;
+}
+
+.roquetify-boot-capsula {
+  display: block;
+  width: 58px;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, var(--brand, #1ed760) 42%, #6df79e 100%);
+}
+
+html[data-theme="paper"] #roquetify-boot-splash,
+html[data-theme="hazy"] #roquetify-boot-splash,
+html[data-theme="mint"] #roquetify-boot-splash {
+  background-color: #f4f6fb;
+  background-image:
+    radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--brand, #1ed760) 18%, transparent) 0%, transparent 54%),
+    radial-gradient(circle at 64% 62%, rgba(99, 102, 241, 0.10) 0%, transparent 52%);
+}
+
+html[data-theme="paper"] .roquetify-boot-emblema,
+html[data-theme="hazy"] .roquetify-boot-emblema,
+html[data-theme="mint"] .roquetify-boot-emblema {
+  background: linear-gradient(180deg, #ffffff 0%, #eef2f9 100%);
+  border-color: color-mix(in srgb, var(--brand, #1ed760) 38%, rgba(15, 23, 42, 0.12));
+  box-shadow:
+    0 16px 36px rgba(15, 23, 42, 0.12),
+    0 0 28px color-mix(in srgb, var(--brand, #1ed760) 18%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="paper"] .roquetify-boot-titulo,
+html[data-theme="hazy"] .roquetify-boot-titulo,
+html[data-theme="mint"] .roquetify-boot-titulo {
+  color: #111827;
+}
+
+html[data-theme="paper"] .roquetify-boot-subtitulo,
+html[data-theme="hazy"] .roquetify-boot-subtitulo,
+html[data-theme="mint"] .roquetify-boot-subtitulo {
+  color: #4b5563;
+}
+
+html[data-theme="paper"] .roquetify-boot-trilha,
+html[data-theme="hazy"] .roquetify-boot-trilha,
+html[data-theme="mint"] .roquetify-boot-trilha {
+  background-color: rgba(15, 23, 42, 0.10);
+}
+
+
 
 
 

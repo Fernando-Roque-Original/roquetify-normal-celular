@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="TemaRoquetify" parent="@android:style/Theme.NoTitleBar">
+        <item name="android:windowBackground">@color/roquetify_boot_bg</item>
+        <item name="android:colorBackground">@color/roquetify_boot_bg</item>
+        <item name="android:windowSplashScreenBackground">@color/roquetify_boot_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/avd_splash_roquetify</item>
+        <item name="android:windowSplashScreenAnimationDuration">850</item>
+    </style>
+</resources>
