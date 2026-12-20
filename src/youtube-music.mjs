@@ -88,7 +88,7 @@ const UA_NAVEGADOR =
 const TTL_DO_VISITOR_DATA_MS = 4 * 60 * 60 * 1000;
 // Limita somente uma requisição travada, nunca o tempo de uso do app.
 const PRAZO_DE_REQUISICAO_MS = 10_000;
-const PRAZO_PRODUCAO_RAPIDO_MS = 3_500;
+const PRAZO_PRODUCAO_RAPIDO_MS = 6_500;
 
 function decodificarVisitorData(bruto) {
   let valor = String(bruto ?? "").trim();
@@ -366,150 +366,155 @@ export async function resolveYouTubeAudio(videoId, signal, preferirParaGravar = 
 async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirParaGravar = false) {
   for (const client of CLIENTS) {
     if (signal?.aborted) return null;
-    try {
-      // O visitorData vai DENTRO do contexto do cliente, ao lado das outras
-      // marcas dele. O Liner confirma, de forma independente, que ele também
-      // vai no cabeçalho `x-goog-visitor-id` — ver abaixo.
-      const contexto = client.exigirVisitorData
-        ? { ...(client.contextoEstatico ?? {}), visitorData: await visitorDataAtual(signal) }
-        : { ...(client.context ?? {}) };
-      const credencialDoPedido = { valor: contexto.visitorData, geracao: visitorDataGeracao };
+    const maxPassos = (ehFetchNativoYt() && client.name === "VISIONOS") ? 2 : 1;
+    for (let passoCliente = 0; passoCliente < maxPassos; passoCliente += 1) {
       if (signal?.aborted) return null;
+      try {
+        // O visitorData vai DENTRO do contexto do cliente, ao lado das outras
+        // marcas dele. O Liner confirma, de forma independente, que ele também
+        // vai no cabeçalho `x-goog-visitor-id` — ver abaixo.
+        const contexto = client.exigirVisitorData
+          ? { ...(client.contextoEstatico ?? {}), visitorData: await visitorDataAtual(signal) }
+          : { ...(client.context ?? {}) };
+        const credencialDoPedido = { valor: contexto.visitorData, geracao: visitorDataGeracao };
+        if (signal?.aborted) return null;
 
-      // Cliente que exige visitorData e não conseguiu nenhum não tem como
-      // funcionar: cai fora agora em vez de gastar um pedido para receber
-      // LOGIN_REQUIRED.
-      if (client.exigirVisitorData && !contexto.visitorData) continue;
+        // Cliente que exige visitorData e não conseguiu nenhum não tem como
+        // funcionar: cai fora agora em vez de gastar um pedido para receber
+        // LOGIN_REQUIRED.
+        if (client.exigirVisitorData && !contexto.visitorData) break;
 
-      const cabecalhos = {
-        "content-type": "application/json",
-        "user-agent": client.userAgent,
-        "x-goog-api-format-version": "2",
-        "accept-language": "en-US,en;q=0.9"
-      };
-      // O número do cliente no cabeçalho tem de bater com o nome no corpo.
-      // `origin` fica restrito ao VISIONOS (medido em runtime).
-      if (client.clientNameNum) {
-        cabecalhos["x-youtube-client-name"] = String(client.clientNameNum);
-        cabecalhos["x-youtube-client-version"] = client.clientVersion;
-        if (client.name === "VISIONOS") cabecalhos.origin = "https://music.youtube.com";
-      }
-      // O MESMO valor, agora também no cabeçalho.
-      //
-      // Medido não é suposição: o Liner manda nos dois lugares
-      // (`headers["x-goog-visitor-id"] = localVisitorData` E
-      // `body.context.client.visitorData = localVisitorData`). Aqui o teste
-      // mostrou que só o corpo já basta — mas mandar nos dois é o que o
-      // cliente de referência faz, e um pedido que declara a mesma identidade
-      // duas vezes é menos ambíguo para o servidor que um que declara uma.
-      if (contexto.visitorData) cabecalhos["x-goog-visitor-id"] = contexto.visitorData;
+        const cabecalhos = {
+          "content-type": "application/json",
+          "user-agent": client.userAgent,
+          "x-goog-api-format-version": "2",
+          "accept-language": "en-US,en;q=0.9"
+        };
+        // O número do cliente no cabeçalho tem de bater com o nome no corpo.
+        // `origin` fica restrito ao VISIONOS (medido em runtime).
+        if (client.clientNameNum) {
+          cabecalhos["x-youtube-client-name"] = String(client.clientNameNum);
+          cabecalhos["x-youtube-client-version"] = client.clientVersion;
+          if (client.name === "VISIONOS") cabecalhos.origin = "https://music.youtube.com";
+        }
+        // O MESMO valor, agora também no cabeçalho.
+        //
+        // Medido não é suposição: o Liner manda nos dois lugares
+        // (`headers["x-goog-visitor-id"] = localVisitorData` E
+        // `body.context.client.visitorData = localVisitorData`). Aqui o teste
+        // mostrou que só o corpo já basta — mas mandar nos dois é o que o
+        // cliente de referência faz, e um pedido que declara a mesma identidade
+        // duas vezes é menos ambíguo para o servidor que um que declara uma.
+        if (contexto.visitorData) cabecalhos["x-goog-visitor-id"] = contexto.visitorData;
 
-      const corpo = {
-        context: {
-          client: {
-            clientName: client.name,
-            clientVersion: client.clientVersion,
-            hl: "en",
-            gl: "US",
-            ...contexto
+        const corpo = {
+          context: {
+            client: {
+              clientName: client.name,
+              clientVersion: client.clientVersion,
+              hl: "en",
+              gl: "US",
+              ...contexto
+            }
+          },
+          videoId,
+          contentCheckOk: true,
+          racyCheckOk: true
+        };
+        // Defensivo, e hoje é no-op: este corpo é montado do zero e NUNCA teve
+        // `serviceIntegrityDimensions`. O Liner apaga o campo antes de mandar
+        // porque o PO token dele é de datacenter e quebra o BotGuard quando o IP
+        // é residencial. A linha fica como guarda: se algum dia passarmos a
+        // reutilizar um corpo vindo de outro backend (proxy, cache, plano
+        // gravado), o campo indesejado não vaza para o YouTube.
+        if (corpo.context.serviceIntegrityDimensions) delete corpo.context.serviceIntegrityDimensions;
+
+        const prazoPlayerMs = ehFetchNativoYt() ? PRAZO_PRODUCAO_RAPIDO_MS : PRAZO_DE_REQUISICAO_MS;
+        const response = await fetch(`${PLAYER_URL}?key=${INNERTUBE_KEY}&prettyPrint=false&alt=json`, {
+          method: "POST",
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(prazoPlayerMs)])
+            : AbortSignal.timeout(prazoPlayerMs),
+          headers: cabecalhos,
+          body: JSON.stringify(corpo)
+        });
+
+        if (!response.ok) {
+          if (contexto.visitorData && (response.status === 401 || response.status === 403)) {
+            if (aoRejeitarCredencial(credencialDoPedido)) return null;
           }
-        },
-        videoId,
-        contentCheckOk: true,
-        racyCheckOk: true
-      };
-      // Defensivo, e hoje é no-op: este corpo é montado do zero e NUNCA teve
-      // `serviceIntegrityDimensions`. O Liner apaga o campo antes de mandar
-      // porque o PO token dele é de datacenter e quebra o BotGuard quando o IP
-      // é residencial. A linha fica como guarda: se algum dia passarmos a
-      // reutilizar um corpo vindo de outro backend (proxy, cache, plano
-      // gravado), o campo indesejado não vaza para o YouTube.
-      if (corpo.context.serviceIntegrityDimensions) delete corpo.context.serviceIntegrityDimensions;
-
-      const prazoPlayerMs = ehFetchNativoYt() ? PRAZO_PRODUCAO_RAPIDO_MS : PRAZO_DE_REQUISICAO_MS;
-      const response = await fetch(`${PLAYER_URL}?key=${INNERTUBE_KEY}&prettyPrint=false&alt=json`, {
-        method: "POST",
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(prazoPlayerMs)])
-          : AbortSignal.timeout(prazoPlayerMs),
-        headers: cabecalhos,
-        body: JSON.stringify(corpo)
-      });
-
-      if (!response.ok) {
-        if (contexto.visitorData && (response.status === 401 || response.status === 403)) {
+          break;
+        }
+        const payload = await response.json();
+        if (contexto.visitorData && payload?.playabilityStatus?.status === "LOGIN_REQUIRED") {
           if (aoRejeitarCredencial(credencialDoPedido)) return null;
         }
-        continue;
-      }
-      const payload = await response.json();
-      if (contexto.visitorData && payload?.playabilityStatus?.status === "LOGIN_REQUIRED") {
-        if (aoRejeitarCredencial(credencialDoPedido)) return null;
-      }
-      if (payload?.playabilityStatus?.status !== "OK") continue;
+        if (payload?.playabilityStatus?.status !== "OK") break;
 
-      const formats = payload?.streamingData?.adaptiveFormats ?? [];
-      const todosAudio = formats
-        .filter((format) => String(format.mimeType ?? "").startsWith("audio/"))
-        .filter((format) => format.url);
-      // Preferir trilha original/padrao (anti-dublagem automatica, adaptado de YouTube.js FormatUtils).
-      const originais = todosAudio.filter((format) => !format.audioTrack
-        || format.audioTrack.audioIsDefault === true
-        || /original/i.test(String(format.audioTrack.displayName ?? "")));
-      const audio = (originais.length ? originais : todosAudio)
-        .sort((left, right) => Number(right.bitrate ?? 0) - Number(left.bitrate ?? 0));
-      if (!audio.length) continue;
+        const formats = payload?.streamingData?.adaptiveFormats ?? [];
+        const todosAudio = formats
+          .filter((format) => String(format.mimeType ?? "").startsWith("audio/"))
+          .filter((format) => format.url);
+        // Preferir trilha original/padrao (anti-dublagem automatica, adaptado de YouTube.js FormatUtils).
+        const originais = todosAudio.filter((format) => !format.audioTrack
+          || format.audioTrack.audioIsDefault === true
+          || /original/i.test(String(format.audioTrack.displayName ?? "")));
+        const audio = (originais.length ? originais : todosAudio)
+          .sort((left, right) => Number(right.bitrate ?? 0) - Number(left.bitrate ?? 0));
+        if (!audio.length) break;
 
-      // ***O `(7)`:*** *para GRAVAR, o criterio nao e o bitrate — *e sim um
-      // container que abra em qualquer lado.* *Para TOCAR, continua a ser o de
-      // maior bitrate, *que e o que a qualidade quer.*
-      const best = preferirParaGravar ? (escolherParaGravar(audio) ?? audio[0]) : audio[0];
-      const details = payload?.videoDetails ?? {};
-      return {
-        url: best.url,
-        mimeType: String(best.mimeType).split(";")[0],
-        bitrate: Number(best.bitrate ?? 0),
-        itag: best.itag,
-        client: client.name,
-        // O User-Agent que ASSINOU esta URL.
-        //
-        // Precisa sair daqui junto com a URL, e nao ficar só no pedido ao
-        // Innertube: o googlevideo assina o link para o cliente que o pediu,
-        // e quem for buscar os bytes tem de se identificar igual. Sem isso o
-        // proxy busca com o UA padrão do Node — que não é o do iOS nem o do
-        // Android — e o servidor pode recusar.
-        //
-        // (Achei isso escrevendo um teste meu, onde mandei UA de iPhone para
-        // todos os clientes e levei 403 em zero bytes. O erro era meu; a
-        // lição é que URL e UA são um par e não podem se separar.)
-        userAgent: client.userAgent,
-        videoId,
-        title: String(details.title ?? ""),
-        author: String(details.author ?? ""),
-        isLive: Boolean(details.isLiveContent),
-        duration: Number(details.lengthSeconds ?? 0) || readDuration(payload),
-        // O TAMANHO REAL DO ARQUIVO, declarado pelo próprio YouTube.
-        //
-        // Este campo é o que dispensa o proxy de MEDIR o teto. Medido em seis
-        // faixas (incluindo uma de 430 s): `clen` bateu byte a byte com o que
-        // `Range: bytes=0-` entrega em 6 de 6 casos.
-        //
-        //   o6bSuclgy5w  430 s  clen 7289512  entregue 7289512  HTTP 206
-        //   QnUTYxSbarc  244 s  clen 3922418  entregue 3922418  HTTP 206
-        //   fHI8X4OXluQ  203 s  clen 3342889  entregue 3342889  HTTP 206
-        //
-        // O `contentLength` do próprio Innertube é a fonte preferida; o `clen`
-        // da URL é o mesmo número por outro caminho, e fica como reserva.
-        contentLength:
-          Number(best.contentLength ?? 0) ||
-          (() => {
-            try { return Number(new URL(best.url).searchParams.get("clen") ?? 0); }
-            catch { return 0; }
-          })() ||
-          0
-      };
-    } catch (error) {
-      if (error?.name === "AbortError") return null;
+        // ***O `(7)`:*** *para GRAVAR, o criterio nao e o bitrate — *e sim um
+        // container que abra em qualquer lado.* *Para TOCAR, continua a ser o de
+        // maior bitrate, *que e o que a qualidade quer.*
+        const best = preferirParaGravar ? (escolherParaGravar(audio) ?? audio[0]) : audio[0];
+        const details = payload?.videoDetails ?? {};
+        return {
+          url: best.url,
+          mimeType: String(best.mimeType).split(";")[0],
+          bitrate: Number(best.bitrate ?? 0),
+          itag: best.itag,
+          client: client.name,
+          // O User-Agent que ASSINOU esta URL.
+          //
+          // Precisa sair daqui junto com a URL, e nao ficar só no pedido ao
+          // Innertube: o googlevideo assina o link para o cliente que o pediu,
+          // e quem for buscar os bytes tem de se identificar igual. Sem isso o
+          // proxy busca com o UA padrão do Node — que não é o do iOS nem o do
+          // Android — e o servidor pode recusar.
+          //
+          // (Achei isso escrevendo um teste meu, onde mandei UA de iPhone para
+          // todos os clientes e levei 403 em zero bytes. O erro era meu; a
+          // lição é que URL e UA são um par e não podem se separar.)
+          userAgent: client.userAgent,
+          videoId,
+          title: String(details.title ?? ""),
+          author: String(details.author ?? ""),
+          isLive: Boolean(details.isLiveContent),
+          duration: Number(details.lengthSeconds ?? 0) || readDuration(payload),
+          // O TAMANHO REAL DO ARQUIVO, declarado pelo próprio YouTube.
+          //
+          // Este campo é o que dispensa o proxy de MEDIR o teto. Medido em seis
+          // faixas (incluindo uma de 430 s): `clen` bateu byte a byte com o que
+          // `Range: bytes=0-` entrega em 6 de 6 casos.
+          //
+          //   o6bSuclgy5w  430 s  clen 7289512  entregue 7289512  HTTP 206
+          //   QnUTYxSbarc  244 s  clen 3922418  entregue 3922418  HTTP 206
+          //   fHI8X4OXluQ  203 s  clen 3342889  entregue 3342889  HTTP 206
+          //
+          // O `contentLength` do próprio Innertube é a fonte preferida; o `clen`
+          // da URL é o mesmo número por outro caminho, e fica como reserva.
+          contentLength:
+            Number(best.contentLength ?? 0) ||
+            (() => {
+              try { return Number(new URL(best.url).searchParams.get("clen") ?? 0); }
+              catch { return 0; }
+            })() ||
+            0
+        };
+      } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) return null;
+        if (passoCliente + 1 < maxPassos) continue;
+      }
     }
   }
   return null;

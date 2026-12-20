@@ -2351,6 +2351,12 @@ function youTubeByteRange(resolved, pedido) {
   // Fonte do trecho: RFC 9110 §15.3.7 — *"The 206 status code indicates that
   // the server is successfully fulfilling a range request"*.
   const parcial = Boolean(match);
+  // Clientes fallback sem visitorData (ex.: IOS) recusam Range > 1 MiB com HTTP 403.
+  // Quando o navegador envia Range aberto `bytes=N-`, fechar em blocos de 512 KB evita 403
+  // preservando o streaming contínuo; VISIONOS e fixtures sem `client` mantêm `0..total-1`.
+  if (parcial && match[1] !== "" && match[2] === "" && resolved?.client && resolved.client !== "VISIONOS") {
+    fim = Math.min(fim, inicio + 524288 - 1);
+  }
   return {
     total, inicio, fim, parcial,
     header: Number.isFinite(fim) ? `bytes=${inicio}-${fim}` : `bytes=${inicio}-`,
@@ -2408,20 +2414,29 @@ async function youTubeMusicProxy(url, request, response) {
   // sempre.*
   // =========================================================================
   const preferirMp4 = String(url.searchParams.get("formato") ?? "").toLowerCase() === "m4a";
+  const forcarRenovar = url.searchParams.get("renovar") === "1";
 
   const controller = new AbortController();
   const disconnected = () => { if (!response.writableEnded) controller.abort(); };
   response.once("close", disconnected);
-  try { return await serveYouTubeAudio(videoId, request, response, controller.signal, preferirMp4); }
+  try { return await serveYouTubeAudio(videoId, request, response, controller.signal, preferirMp4, forcarRenovar); }
   finally {
     response.removeListener("close", disconnected);
     controller.abort();
   }
 }
 
-async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4 = false) {
+async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4 = false, forcarRenovar = false) {
   // **A chave leva a preferencia** - *senao a gravacao reusava o `webm` da escuta.*
   const key = preferirMp4 ? `ytmusic-audio:m4a:${videoId}` : `ytmusic-audio:${videoId}`;
+  if (forcarRenovar) {
+    esquece(key);
+    const emVooAntigo = inFlightAudioResolves.get(key);
+    if (emVooAntigo) {
+      inFlightAudioResolves.delete(key);
+      emVooAntigo.interno.abort();
+    }
+  }
   let resolved = cachedYouTubeAudio(key);
   if (!resolved) {
     try { resolved = await obterOuResolverYouTubeAudio(videoId, signal, preferirMp4); }
@@ -2540,9 +2555,11 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
   try {
     upstream = await openUpstream();
     if (signal.aborted) { await upstream.body?.cancel(); return; }
-    if ([401, 403, 410].includes(upstream.status)) {
+    if (!upstream.ok && upstream.status !== 206) {
       await upstream.body?.cancel();
-      limparVisitorData();
+      if ([401, 403, 410].includes(upstream.status)) {
+        limparVisitorData();
+      }
       esquece(key);
       const emVooAntigo = inFlightAudioResolves.get(key);
       if (emVooAntigo) {

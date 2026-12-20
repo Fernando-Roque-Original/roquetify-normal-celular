@@ -10773,6 +10773,7 @@ async function buscarCandidatoAlternativoDiferente(faixa, streamUrlQueFalhou, si
 
 async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate, preResolved } = {}) {
   retomarContextoAudioNoGesto();
+  const jaEraTentativaDeFallback = Boolean(item?._tentouFallbackPublico);
   const streamOriginalAntesDeResolver = (typeof item?.streamUrl === "string" && !item.streamUrl.startsWith("resolve:"))
     ? item.streamUrl
     : String(item?._streamUrlQueFalhou ?? "");
@@ -10954,13 +10955,16 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
         ?? (typeof consumirPreResolucaoDeHover === "function" ? await consumirPreResolucaoDeHover(item, request.signal) : null)
         ?? (request.isCurrent() ? await remoteService.resolve(item, request.signal) : null);
       if (!request.isCurrent()) return;
-      if (item._tentouFallbackPublico && item._streamUrlQueFalhou && resolved?.streamUrl === item._streamUrlQueFalhou) {
+      if (jaEraTentativaDeFallback && item._streamUrlQueFalhou && resolved?.streamUrl === item._streamUrlQueFalhou) {
         const substituto = await buscarCandidatoAlternativoDiferente(item, item._streamUrlQueFalhou, request.signal);
         if (!request.isCurrent()) return;
-        if (!substituto) {
+        if (substituto) {
+          resolved = substituto;
+        } else if (typeof resolved?.streamUrl === "string" && resolved.streamUrl.startsWith("ytmusic:") && !item._tentouRenovarMesmoVideo) {
+          resolved = { ...resolved, _forcarRenovarStream: true, _tentouRenovarMesmoVideo: true };
+        } else {
           throw new Error("A fonte de áudio desta faixa falhou. Tente outra gravação.");
         }
-        resolved = substituto;
       }
       if (item.fullOnly && (isPreviewPlayback(resolved, audioScopes) || isPartialPlayback(resolved, audioScopes))) {
         throw new Error("Só foi encontrada uma prévia ou fonte parcial. Ela não substituiu a faixa completa solicitada.");
@@ -11045,7 +11049,7 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
     sourceStatus.textContent = `Amostra de ${segundos}s — esta fonte não libera a faixa inteira.`;
   }
   item = setQueue(sourceQueue, item);
-  if (restoring || !sameOccurrence(currentTrack, item) || currentTrack?.streamUrl !== item.streamUrl || currentTrack?.videoId !== item.videoId || currentTrack?.spotifyUri !== item.spotifyUri || Boolean(currentTrack?.offlinePlayback) !== Boolean(item.offlinePlayback)) {
+  if (restoring || Boolean(item._forcarRenovarStream) || !sameOccurrence(currentTrack, item) || currentTrack?.streamUrl !== item.streamUrl || currentTrack?.videoId !== item.videoId || currentTrack?.spotifyUri !== item.spotifyUri || Boolean(currentTrack?.offlinePlayback) !== Boolean(item.offlinePlayback)) {
     currentTrack = item;
     if (!isYouTubeTrack(item)) {
       youtubePlayer?.pauseVideo?.();
@@ -11067,7 +11071,7 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
       // os bytes da mesma origem, o que também evita o bloqueio ORB.
       //
       // A sessão visitorData permite a entrega completa; o proxy anuncia clen.
-      source = `/api/ytmusic-stream?videoId=${encodeURIComponent(videoId)}`;
+      source = `/api/ytmusic-stream?videoId=${encodeURIComponent(videoId)}${item._forcarRenovarStream ? "&renovar=1" : ""}`;
     }
     if (typeof source === "string" && source.startsWith("soundcloud:")) {
       const trackId = source.slice("soundcloud:".length);
@@ -11226,24 +11230,40 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
     const falhaDeFonteAudio = !isSpotifyTrack(item) && !isYouTubeTrack(item);
     if (falhaDeFonteAudio) {
       if (typeof invalidarPreResolucaoDeHover === "function") invalidarPreResolucaoDeHover(item);
-      if (!item._tentouFallbackPublico && !jaResolveuNestaTentativa && !item.offlinePlayback && !item.isLive && Boolean(item.name)) {
-        const idFallback = item.id || item.remoteId || item.videoId || item.name;
-        const criadorFallback = String(item.creator || item.artist || item.sourceCreator || item.name).trim();
-        sourceStatus.textContent = `Buscando fonte alternativa para ${item.name}…`;
-        return await playTrack(
-          {
-            ...item,
-            id: idFallback,
-            creator: criadorFallback,
-            streamUrl: `resolve:${idFallback}`,
-            playbackType: "youtube-resolve",
-            fullOnly: true,
-            _tentouFallbackPublico: true,
-            _streamUrlQueFalhou: streamOriginalAntesDeResolver,
-          },
-          sourceQueue,
-          { candidate }
-        );
+      if (!jaEraTentativaDeFallback && !item.offlinePlayback && !item.isLive && Boolean(item.name)) {
+        if (!jaResolveuNestaTentativa) {
+          const idFallback = item.id || item.remoteId || item.videoId || item.name;
+          const criadorFallback = String(item.creator || item.artist || item.sourceCreator || item.name).trim();
+          sourceStatus.textContent = `Buscando fonte alternativa para ${item.name}…`;
+          return await playTrack(
+            {
+              ...item,
+              id: idFallback,
+              creator: criadorFallback,
+              streamUrl: `resolve:${idFallback}`,
+              playbackType: "youtube-resolve",
+              fullOnly: true,
+              _tentouFallbackPublico: true,
+              _streamUrlQueFalhou: streamOriginalAntesDeResolver,
+            },
+            sourceQueue,
+            { candidate }
+          );
+        }
+        if (typeof item.streamUrl === "string" && item.streamUrl.startsWith("ytmusic:") && !item._tentouRenovarMesmoVideo) {
+          sourceStatus.textContent = `Renovando stream de ${item.name}…`;
+          return await playTrack(
+            {
+              ...item,
+              playbackType: "audio",
+              _tentouFallbackPublico: true,
+              _tentouRenovarMesmoVideo: true,
+              _forcarRenovarStream: true,
+            },
+            sourceQueue,
+            { candidate, preResolved: { ...item, _forcarRenovarStream: true, _tentouRenovarMesmoVideo: true } }
+          );
+        }
       }
       const msgFalhaFonte = item.isLive
         ? "A rádio não respondeu ou usa um formato incompatível. Tente outra estação."
@@ -11270,6 +11290,9 @@ async function playTrack(item, sourceQueue = visiblePlayableTracks, { candidate,
         restaurarRotuloDockDaFaixaAtual();
       } else if (!dockEstavaVisivelAntes && playerDock) {
         playerDock.hidden = true;
+      }
+      if (typeof pintarOPlayDeTodos === "function" && activePaused()) {
+        pintarOPlayDeTodos("play", currentTrack ? "Continuar" : "Reproduzir");
       }
       atualizarGleamDoDock(false);
       atualizarSpotlightTocando();
