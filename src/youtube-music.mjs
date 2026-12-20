@@ -153,7 +153,7 @@ async function pegarVisitorDataViaWebRemix(signal) {
       if (response.ok) {
         const payload = await response.json();
         const valor = decodificarVisitorData(payload?.responseContext?.visitorData ?? "");
-        if (valor.length >= 16 && valor.length <= 120) return valor;
+        if (valor.length >= 16 && valor.length <= 600) return valor;
       }
     } catch (erroWebRemixVd) {
       if (signal?.aborted) return "";
@@ -175,11 +175,13 @@ async function pegarVisitorDataViaWebRemix(signal) {
  */
 export async function pegarVisitorData(signal) {
   if (signal?.aborted) return "";
-  if (ehFetchNativoYt()) {
+  const emProducao = ehFetchNativoYt();
+  if (emProducao) {
     const viaWebRemix = await pegarVisitorDataViaWebRemix(signal);
     if (viaWebRemix) return viaWebRemix;
   }
-  for (const fonte of FONTES_DE_VISITOR_DATA) {
+  const fontes = emProducao ? FONTES_DE_VISITOR_DATA.slice(1) : FONTES_DE_VISITOR_DATA;
+  for (const fonte of fontes) {
     if (signal?.aborted) return "";
     try {
       const resposta = await fetch(fonte.url, {
@@ -218,7 +220,7 @@ export async function pegarVisitorData(signal) {
 async function visitorDataAtual(signal) {
   if (signal?.aborted) return "";
   const idade = Date.now() - visitorDataObtidoEm;
-  if (visitorDataCache && idade < TTL_DO_VISITOR_DATA_MS && (!ehFetchNativoYt() || visitorDataCache.length <= 120)) {
+  if (visitorDataCache && idade < TTL_DO_VISITOR_DATA_MS) {
     return visitorDataCache;
   }
 

@@ -2429,6 +2429,7 @@ async function youTubeMusicProxy(url, request, response) {
 async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4 = false, forcarRenovar = false) {
   // **A chave leva a preferencia** - *senao a gravacao reusava o `webm` da escuta.*
   const key = preferirMp4 ? `ytmusic-audio:m4a:${videoId}` : `ytmusic-audio:${videoId}`;
+  const anteriorEmCache = cachedYouTubeAudio(key);
   if (forcarRenovar) {
     esquece(key);
     const emVooAntigo = inFlightAudioResolves.get(key);
@@ -2445,6 +2446,9 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
       resolved = null;
     }
     if (signal.aborted) return;
+    if (!resolved && forcarRenovar && anteriorEmCache) {
+      resolved = remember(key, anteriorEmCache);
+    }
     if (!resolved) return sendJson(response, 502, { error: "Nenhum áudio disponível para esta faixa." });
   }
 
