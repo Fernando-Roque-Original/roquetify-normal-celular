@@ -2559,7 +2559,12 @@ async function serveYouTubeAudio(videoId, request, response, signal, preferirMp4
   try {
     upstream = await openUpstream();
     if (signal.aborted) { await upstream.body?.cancel(); return; }
-    if (!upstream.ok && upstream.status !== 206) {
+    const maxRenovacoesUpstream = ehFetchNativoDeProducao() ? 3 : 1;
+    for (
+      let tentativaUpstream = 0;
+      tentativaUpstream < maxRenovacoesUpstream && !upstream.ok && upstream.status !== 206;
+      tentativaUpstream += 1
+    ) {
       await upstream.body?.cancel();
       if ([401, 403, 410].includes(upstream.status)) {
         limparVisitorData();

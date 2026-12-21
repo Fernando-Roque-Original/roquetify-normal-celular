@@ -5,8 +5,8 @@ import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 export const APP_BUILD_INFO = Object.freeze({
-  version: '5.2.8',
-  builtAt: '2026-12-20T21:50:00Z',
+  version: '5.2.9',
+  builtAt: '2026-12-21T04:15:00Z',
 });
 
 const GITHUB_OWNER = 'Fernando-Roque-Original';

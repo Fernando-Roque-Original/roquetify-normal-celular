@@ -4162,8 +4162,8 @@ final class ServidorLocal {
     // ONDA 16 — ATUALIZADOR IN-APP ANDROID (OTA ZIP + RELEASE APK)
     // =========================================================================
     private static final String APP_UPDATE_OWNER = "Fernando-Roque-Original";
-    private static final String APP_UPDATE_VERSION = "5.2.8";
-    private static final String APP_UPDATE_BUILT_AT = "2026-12-20T21:50:00Z";
+    private static final String APP_UPDATE_VERSION = "5.2.9";
+    private static final String APP_UPDATE_BUILT_AT = "2026-12-21T04:15:00Z";
     private static final long APP_UPDATE_CLOCK_SKEW_MS = 60_000L;
     private static final int APP_UPDATE_MAX_OTA_BYTES = 40 * 1024 * 1024;
     private static final long APP_UPDATE_MAX_APK_BYTES = 200L * 1024L * 1024L;
@@ -7506,18 +7506,16 @@ final class ServidorLocal {
                 try {
                     c = abrirConexaoAudioUpstream(urlAtual, rangeUpstream);
                     int codigo = c.getResponseCode();
-                    if (codigo == 401 || codigo == 403 || codigo == 410) {
-                        android.util.Log.i(TAG, "proxyAudio(full): " + codigo + " em bloco " + blocos + " -- a renovar visitorData e URL");
-                        c.disconnect();
-                        c = null;
+                    for (int tentRenov = 0; tentRenov < 6 && (codigo == 401 || codigo == 403 || codigo == 410); tentRenov++) {
+                        android.util.Log.i(TAG, "proxyAudio(full): " + codigo + " em bloco " + blocos + " (tent " + (tentRenov + 1) + ") -- a renovar visitorData e URL");
+                        if (c != null) { c.disconnect(); c = null; }
                         invalidarVisitorData(visitorGen);
                         cacheUrlAudio.clear();
                         String nova = urlDeAudio(videoId, preferirM4a);
-                        if (nova != null && !nova.isEmpty()) {
-                            urlAtual = nova;
-                            c = abrirConexaoAudioUpstream(urlAtual, rangeUpstream);
-                            codigo = c.getResponseCode();
-                        }
+                        if (nova == null || nova.isEmpty()) break;
+                        urlAtual = nova;
+                        c = abrirConexaoAudioUpstream(urlAtual, rangeUpstream);
+                        codigo = c.getResponseCode();
                     }
                     if (codigo == 416 && cursor > 0L) {
                         break;
@@ -7596,18 +7594,16 @@ final class ServidorLocal {
         try {
             c = abrirConexaoAudioUpstream(urlAudio, rangeUpstream);
             int codigo = c.getResponseCode();
-            if (codigo == 401 || codigo == 403 || codigo == 410) {
-                android.util.Log.i(TAG, "proxyAudio: " + codigo + " -- a renovar visitorData e URL");
-                c.disconnect();
-                c = null;
+            for (int tentRenov = 0; tentRenov < 6 && (codigo == 401 || codigo == 403 || codigo == 410); tentRenov++) {
+                android.util.Log.i(TAG, "proxyAudio: " + codigo + " (tent " + (tentRenov + 1) + ") -- a renovar visitorData e URL");
+                if (c != null) { c.disconnect(); c = null; }
                 invalidarVisitorData(visitorGen);
                 cacheUrlAudio.clear();
                 String nova = urlDeAudio(videoId, preferirM4a);
-                if (nova != null && !nova.isEmpty()) {
-                    c = abrirConexaoAudioUpstream(nova, rangeUpstream);
-                    codigo = c.getResponseCode();
-                    android.util.Log.i(TAG, "proxyAudio (renovada) -> HTTP " + codigo);
-                }
+                if (nova == null || nova.isEmpty()) break;
+                c = abrirConexaoAudioUpstream(nova, rangeUpstream);
+                codigo = c.getResponseCode();
+                android.util.Log.i(TAG, "proxyAudio (renovada) -> HTTP " + codigo);
             }
             if (c == null) {
                 jsonErro(saida, 502, "googlevideo indisponivel apos renovacao");
@@ -7710,6 +7706,48 @@ final class ServidorLocal {
         return player(videoId, nome, versao, num, ua, false, true);
     }
 
+    /** POST do VISIONOS em music.youtube.com e www.youtube.com com Connection: close; devolve so resposta OK. */
+    private String playerConexaoNova(String corpo, String versao, String num, String ua, String vd) {
+        String[] hosts = new String[]{"music.youtube.com", "www.youtube.com"};
+        for (int rodada = 0; rodada < 2; rodada++) {
+            for (String host : hosts) {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL("https://" + host + "/youtubei/v1/player?key=" + CHAVE_YOUTUBE + "&prettyPrint=false&alt=json").openConnection();
+                    c.setRequestMethod("POST");
+                    c.setDoOutput(true);
+                    c.setConnectTimeout(10000);
+                    c.setReadTimeout(15000);
+                    c.setRequestProperty("Connection", "close");
+                    c.setRequestProperty("Content-Type", "application/json");
+                    c.setRequestProperty("User-Agent", ua);
+                    c.setRequestProperty("X-YouTube-Client-Name", num);
+                    c.setRequestProperty("X-YouTube-Client-Version", versao);
+                    c.setRequestProperty("Origin", "https://music.youtube.com");
+                    if (!vd.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", vd);
+                    c.setRequestProperty("X-Goog-Api-Format-Version", "2");
+                    c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                    try (OutputStream os = c.getOutputStream()) {
+                        os.write(corpo.getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (c.getResponseCode() != 200) continue;
+                    String r;
+                    try (InputStream in = c.getInputStream()) {
+                        r = new String(lerTudo(in), StandardCharsets.UTF_8);
+                    }
+                    boolean bloqueado = r.contains("\"LOGIN_REQUIRED\"");
+                    android.util.Log.i(TAG, "player VISIONOS resgate conexao nova (" + host + ") -> " + (bloqueado ? "LOGIN_REQUIRED" : "ok"));
+                    if (!bloqueado) return r;
+                } catch (Exception e) {
+                    android.util.Log.w(TAG, "resgate VISIONOS (" + host + ") falhou: " + e.getMessage());
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }
+        }
+        return null;
+    }
+
     private String player(String videoId, String nome, String versao, String num, String ua,
                           boolean preferirM4a, boolean podeRenovar) throws IOException {
         String vd = obterVisitorData();
@@ -7761,6 +7799,12 @@ final class ServidorLocal {
         String resposta;
         try (InputStream in = c.getInputStream()) {
             resposta = new String(lerTudo(in), StandardCharsets.UTF_8);
+        }
+        // Conexao reutilizada marcada pelo BotGuard devolve LOGIN_REQUIRED em toda
+        // chamada; outro host abre conexao nova (medido no PC: 31/32 resgatadas).
+        if ("VISIONOS".equals(nome) && resposta.contains("\"LOGIN_REQUIRED\"")) {
+            String resgate = playerConexaoNova(corpo, versao, num, ua, vd);
+            if (resgate != null) resposta = resgate;
         }
         if (podeRenovar && !vd.isEmpty() && resposta.contains("\"LOGIN_REQUIRED\"")) {
             invalidarVisitorData(genUsada);
@@ -7951,7 +7995,7 @@ final class ServidorLocal {
         c.setRequestMethod("GET");
         c.setConnectTimeout(timeoutMs);
         c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.8");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.9");
         c.setRequestProperty("Accept", "application/json");
         if (authBearer != null && !authBearer.isEmpty()) {
             c.setRequestProperty("Authorization", "Bearer " + authBearer);
@@ -8065,7 +8109,7 @@ final class ServidorLocal {
         c.setInstanceFollowRedirects(true);
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", "Roquetify/5.2.8");
+        c.setRequestProperty("User-Agent", "Roquetify/5.2.9");
         if (rangeHeader != null && !rangeHeader.trim().isEmpty()) {
             c.setRequestProperty("Range", rangeHeader.trim());
         }

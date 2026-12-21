@@ -13,6 +13,8 @@
  * o ANDROID_VR ainda serve para parte do acervo.
  */
 
+import https from "node:https";
+
 const INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 const PLAYER_URL = "https://www.youtube.com/youtubei/v1/player";
 const SEARCH_URL = "https://music.youtube.com/youtubei/v1/search";
@@ -65,6 +67,7 @@ let visitorDataCache = "";
 let visitorDataObtidoEm = 0;
 let visitorDataEmVoo = null;
 let visitorDataGeracao = 0;
+let visitorDataValidadoGeracao = -1;
 
 const UA_NAVEGADOR =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
@@ -255,7 +258,13 @@ async function visitorDataAtual(signal) {
  */
 export async function aquecerVisitorData() {
   try {
-    return await visitorDataAtual();
+    const vd = await visitorDataAtual();
+    if (vd && ehFetchNativoYt() && visitorDataValidadoGeracao !== visitorDataGeracao) {
+      await resolveYouTubeAudio("SYj3rhFex48", AbortSignal.timeout(10000)).catch((erroWarm) => {
+        void erroWarm;
+      });
+    }
+    return visitorDataCache || vd;
   } catch (erro) {
     void erro;
     return "";
@@ -273,6 +282,7 @@ export function limparVisitorData() {
   visitorDataCache = "";
   visitorDataObtidoEm = 0;
   visitorDataEmVoo = null;
+  visitorDataValidadoGeracao = -1;
 }
 
 /** Só para os testes: diz se há valor em cache e quantos segundos ele tem. */
@@ -319,6 +329,91 @@ export const CLIENTS = [
   }
 ];
 
+const HOSTS_DE_RESGATE = ["music.youtube.com", "www.youtube.com"];
+
+/**
+ * POST ao /player numa conexao TLS nova, sem keep-alive e sem retomada de
+ * sessao TLS. Devolve o primeiro payload com status OK, ou null.
+ */
+export async function resgatarPorConexaoNova(
+  cabecalhos,
+  corpoJson,
+  signal,
+  prazoMs,
+  postImpl = postConexaoNova,
+  rodadas = (postImpl === postConexaoNova ? 2 : 1)
+) {
+  for (let rodada = 0; rodada < rodadas; rodada += 1) {
+    for (const host of HOSTS_DE_RESGATE) {
+      if (signal?.aborted) return null;
+      const payload = await postImpl(host, cabecalhos, corpoJson, signal, prazoMs).catch((erroResgate) => {
+        void erroResgate;
+        return null;
+      });
+      if (payload?.playabilityStatus?.status === "OK") return payload;
+    }
+  }
+  return null;
+}
+
+/**
+ * Confirma uma unica vez por geracao de visitorData que o googlevideo aceita
+ * o intervalo completo (`bytes=0-(clen-1)`, acima de 1 MiB) em vez de devolver
+ * HTTP 403 num token anonimo limitado a 1 MiB.
+ */
+export async function validarEntregaCompletaVisionos(url, contentLength, userAgent, signal, fetchImpl = fetch) {
+  const total = Number(contentLength) || 0;
+  const rangeHeader = total > 0 ? `bytes=0-${total - 1}` : "bytes=0-";
+  try {
+    const resp = await fetchImpl(url, {
+      headers: {
+        Range: rangeHeader,
+        ...(userAgent ? { "user-agent": userAgent } : {})
+      },
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(4500)])
+        : AbortSignal.timeout(4500)
+    });
+    await resp.body?.cancel?.().catch((erroCancel) => { void erroCancel; });
+    if (resp.status === 401 || resp.status === 403 || resp.status === 410) return false;
+    return true;
+  } catch (erroProbe) {
+    void erroProbe;
+    return true;
+  }
+}
+
+function postConexaoNova(host, cabecalhos, corpoJson, signal, prazoMs) {
+  return new Promise((resolve, reject) => {
+    const agente = new https.Agent({ keepAlive: false, maxCachedSessions: 0 });
+    const req = https.request(`https://${host}/youtubei/v1/player?key=${INNERTUBE_KEY}&prettyPrint=false&alt=json`, {
+      method: "POST",
+      agent: agente,
+      timeout: prazoMs,
+      signal,
+      headers: { ...cabecalhos, connection: "close", "content-length": Buffer.byteLength(corpoJson) }
+    }, (res) => {
+      const partes = [];
+      let tamanho = 0;
+      res.on("data", (c) => {
+        tamanho += c.length;
+        if (tamanho > 8 * 1024 * 1024) { req.destroy(new Error("resposta grande demais")); return; }
+        partes.push(c);
+      });
+      res.on("end", () => {
+        agente.destroy();
+        if (res.statusCode !== 200) return resolve(null);
+        try { resolve(JSON.parse(Buffer.concat(partes).toString("utf8"))); }
+        catch (erroJson) { void erroJson; resolve(null); }
+      });
+      res.on("error", (e) => { agente.destroy(); reject(e); });
+    });
+    req.on("timeout", () => req.destroy(new Error("tempo esgotado")));
+    req.on("error", (e) => { agente.destroy(); reject(e); });
+    req.end(corpoJson);
+  });
+}
+
 const SEARCH_CLIENT = { clientName: "WEB_REMIX", clientVersion: "1.20250219.01.00", hl: "en", gl: "US" };
 
 /** Filtro "somente músicas" do YouTube Music. */
@@ -339,21 +434,23 @@ export async function resolveYouTubeAudio(videoId, signal, preferirParaGravar = 
   // máximo: a primeira com o valor que já temos, a segunda com um recém-buscado.
   // Sem este laço, um visitorData que expirou no meio da sessão deixaria o app
   // cortando música até alguém reiniciar o processo.
-  for (let tentativa = 0; tentativa < 2; tentativa += 1) {
+  const maxTentativas = ehFetchNativoYt() ? 7 : 2;
+  for (let tentativa = 0; tentativa < maxTentativas; tentativa += 1) {
     let credencialRejeitada = null;
     const resultado = await tentarClientes(videoId, signal, (credencial) => {
       credencialRejeitada = credencial;
       // A primeira recusa renova antes dos fallbacks potencialmente parciais.
       // Se a credencial nova também for recusada, a cascata pode prosseguir.
-      return tentativa === 0;
+      return tentativa + 1 < maxTentativas;
     }, preferirParaGravar);
     if (resultado) return resultado;
-    if (tentativa === 1 || signal?.aborted || !credencialRejeitada) break;
+    if (tentativa + 1 >= maxTentativas || signal?.aborted || !credencialRejeitada) break;
     // Uma resposta atrasada não invalida a geração que outra faixa renovou,
     // mesmo se a fonte repetir o identificador. Preserva o pedido em voo.
     if (visitorDataCache === credencialRejeitada.valor && visitorDataGeracao === credencialRejeitada.geracao) {
       visitorDataCache = "";
       visitorDataObtidoEm = 0;
+      visitorDataValidadoGeracao = -1;
     }
   }
   return null;
@@ -447,7 +544,14 @@ async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirPar
           }
           break;
         }
-        const payload = await response.json();
+        let payload = await response.json();
+        // Conexao keep-alive marcada pelo BotGuard devolve LOGIN_REQUIRED em toda
+        // chamada (medido: 26/26 resgatadas por TLS novo em music.youtube.com).
+        if (ehFetchNativoYt() && client.name === "VISIONOS" && payload?.playabilityStatus?.status === "LOGIN_REQUIRED") {
+          const resgatado = await resgatarPorConexaoNova(cabecalhos, JSON.stringify(corpo), signal, prazoPlayerMs);
+          if (resgatado) payload = resgatado;
+          if (signal?.aborted) return null;
+        }
         if (contexto.visitorData && payload?.playabilityStatus?.status === "LOGIN_REQUIRED") {
           if (aoRejeitarCredencial(credencialDoPedido)) return null;
         }
@@ -470,6 +574,32 @@ async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirPar
         // maior bitrate, *que e o que a qualidade quer.*
         const best = preferirParaGravar ? (escolherParaGravar(audio) ?? audio[0]) : audio[0];
         const details = payload?.videoDetails ?? {};
+        const resolvedContentLength =
+          Number(best.contentLength ?? 0) ||
+          (() => {
+            try { return Number(new URL(best.url).searchParams.get("clen") ?? 0); }
+            catch { return 0; }
+          })() ||
+          0;
+        if (
+          ehFetchNativoYt()
+          && client.name === "VISIONOS"
+          && contexto.visitorData
+          && visitorDataValidadoGeracao !== credencialDoPedido.geracao
+        ) {
+          const aceitouCompleto = await validarEntregaCompletaVisionos(
+            best.url,
+            resolvedContentLength,
+            client.userAgent,
+            signal
+          );
+          if (signal?.aborted) return null;
+          if (!aceitouCompleto) {
+            if (aoRejeitarCredencial(credencialDoPedido)) return null;
+            break;
+          }
+          visitorDataValidadoGeracao = credencialDoPedido.geracao;
+        }
         return {
           url: best.url,
           mimeType: String(best.mimeType).split(";")[0],
@@ -505,13 +635,7 @@ async function tentarClientes(videoId, signal, aoRejeitarCredencial, preferirPar
           //
           // O `contentLength` do próprio Innertube é a fonte preferida; o `clen`
           // da URL é o mesmo número por outro caminho, e fica como reserva.
-          contentLength:
-            Number(best.contentLength ?? 0) ||
-            (() => {
-              try { return Number(new URL(best.url).searchParams.get("clen") ?? 0); }
-              catch { return 0; }
-            })() ||
-            0
+          contentLength: resolvedContentLength
         };
       } catch (error) {
         if (error?.name === "AbortError" || signal?.aborted) return null;
